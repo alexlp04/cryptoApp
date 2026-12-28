@@ -122,7 +122,8 @@ class AIOptimizationServiceTest {
         data.put("best_win_rate_cv", 0.55);
         data.put("overfit_gap", 0.02);
         data.put("best_params", Map.of("n_estimators", 200));
-        data.put("final_metrics", Map.of("accuracy", 79.0, "precision", 80.0, "recall", 78.0, "f1", 79.0));
+        data.put("final_metrics", Map.of("accuracy", 79.0, "precision", 80.0, "recall", 78.0, "f1", 79.0,
+                "f1_train", 91.0, "f1_baseline", 33.0));
         return new OptimizationResult(data, true, null);
     }
 
@@ -711,6 +712,8 @@ class AIOptimizationServiceTest {
                         MODELO, TIMEFRAME, SYMBOL, DIAS, STRATEGY, MIN_COMPOSITE, N_TRIALS, CV_FOLDS);
 
                 assertThat(resultado, containsString("Trials"));
+                assertThat(resultado, containsString("F1 train  : 91.0%"));
+                assertThat(resultado, containsString("F1 base   : 33.0%"));
             }
         }
 
