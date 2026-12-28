@@ -230,6 +230,9 @@ optimize -model lightgbm -tf 1h -coins BTCUSDT -strategy StressTestStrategy -d 3
 
 # Lanzar paper trading en tiempo real
 trade -v -strategy StressTestStrategy -tf 1h -coins BTCUSDT
+
+# Ruptura de maximos: siempre en velas de 12h
+trade -v -strategy BreakoutStrategy -tf 12h -coins BTCUSDT ETHUSDT SOLUSDT
 ```
 
 ## Validacion Y Calidad

@@ -59,7 +59,7 @@ mvn test          # JUnit + H2 (572 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 421 tests
+pytest code/scripts/tests -q   # 428 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
 ```
@@ -177,6 +177,11 @@ Puntos que suelen malinterpretarse:
   de la posición. Una señal de compra sin stop válido se descarta, no se opera con tamaño fijo.
 - Las features de contexto (ATR, ROC, Bollinger) alimentan al modelo aunque no las use
   `should_buy` — dan señales ortogonales.
+
+Estrategias incluidas: `StressTestStrategy` (solo para probar la app) y `BreakoutStrategy` (ruptura de máximos, **solo
+con `-tf 12h`**: sus periodos van en velas). La segunda se eligió con datos hasta 2024; 2025-2026 ya se usó como examen
+único (0 % de media, frente a -56 % de mantener), así que no la ajustes mirando ese tramo: se valida con paper trading.
+Ojo: `should_close` solo lo aplica el backtest, el motor en vivo no; con un stop que cambie en cada vela darían distinto.
 
 ## Gestión de riesgo (backtest y vivo, mismas reglas)
 
