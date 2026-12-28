@@ -69,10 +69,11 @@ def test_la_ultima_fila_de_train_se_descarta_para_no_tocar_el_test(entrenar):
     assert info["velas_entrenamiento"] + info["velas_prueba"] <= info["total_velas_usadas"] - 1
 
 
-def test_con_tres_clases_las_metricas_dicen_que_son_ponderadas(entrenar):
+def test_con_tres_clases_las_metricas_son_la_media_por_clase_e_incluyen_train_y_baseline(entrenar):
     claves = list(entrenar(_payload())["body"]["metrics"])
 
-    assert any("ponderada" in k for k in claves if k.startswith("Precision"))
+    assert any("media por clase" in k for k in claves if k.startswith("Precision"))
+    assert any("train" in k for k in claves) and any("baseline" in k for k in claves)
 
 
 @pytest.mark.parametrize(("cambio", "mensaje"), [

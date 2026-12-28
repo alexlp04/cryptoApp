@@ -271,11 +271,34 @@ def encode_labels(y_train_raw: Any, y_test_raw: Any) -> tuple[Any, Any, Any, Any
 
 
 def metric_average(*labels: Any) -> str:
-    """'binary' solo si todas las etiquetas son 0/1 (pos_label=1 existe); si no, 'weighted'."""
+    """'binary' solo si todas las etiquetas son 0/1 (pos_label=1 existe); si no, 'macro'.
+
+    No 'weighted': con casi todo en la clase neutral, predecir siempre neutral daba el mejor F1.
+    """
     import numpy as np
 
     present = set(np.unique(np.concatenate([np.asarray(x).ravel() for x in labels])).tolist())
-    return "binary" if present <= {0, 1} else "weighted"
+    return "binary" if present <= {0, 1} else "macro"
+
+
+def baseline_f1(y_train: Any, y_test: Any, average: str) -> float:
+    """F1 en test del mejor predictor que no mira las features: siempre la mayoritaria, o al azar según el train."""
+    import numpy as np
+    from sklearn.dummy import DummyClassifier
+    from sklearn.metrics import f1_score
+
+    x_train, x_test = np.zeros((len(y_train), 1)), np.zeros((len(y_test), 1))
+    return max(
+        float(f1_score(y_test, DummyClassifier(strategy=s, random_state=42).fit(x_train, y_train).predict(x_test),
+                       average=average, zero_division=0))
+        for s in ("most_frequent", "stratified")
+    )
+
+
+def warn_if_not_better_than_baseline(f1: float, baseline: float) -> None:
+    if f1 <= baseline:
+        logging.getLogger(__name__).warning(
+            "El modelo NO mejora a predecir sin mirar los datos: F1 %.4f frente a %.4f del baseline", f1, baseline)
 
 
 def atomic_save(path: str, save_fn: Any) -> None:
@@ -961,6 +984,19 @@ def fit_sklearn_model(
         return cpu_model
 
 
+def _predict_labels(model: Any, x: np.ndarray) -> np.ndarray:
+    """Etiquetas codificadas de un modelo Keras: argmax si es softmax, umbral 0,5 si es sigmoid.
+
+    Decide por la forma de la salida, así que no puede usarse la rama binaria con 3 clases.
+    """
+    import numpy as np
+
+    raw = model.predict(x, batch_size=1024, verbose=0)
+    if raw.ndim == 2 and raw.shape[1] > 1:
+        return np.argmax(raw, axis=1)
+    return (raw > 0.5).astype(int).flatten()
+
+
 def build_and_train_neural_network(
     X_train: np.ndarray,
     y_train: np.ndarray,
@@ -977,7 +1013,6 @@ def build_and_train_neural_network(
     Dropout → Dense(16) → output. Para arquitecturas configurables (Optuna) usar
     los helpers internos de engine_optimize.
     """
-    import numpy as np
 
     _logger = logging.getLogger(__name__)
     _logger.info("Importando TensorFlow/Keras para Deep Learning...")
@@ -1056,10 +1091,5 @@ def build_and_train_neural_network(
         class_weight=class_weight,
     )
 
-    if is_multiclass:
-        y_pred = np.argmax(model.predict(X_test, batch_size=1024, verbose=0), axis=1)
-    else:
-        y_pred = (model.predict(X_test, batch_size=1024, verbose=0) > 0.5).astype(int).flatten()
-
-    return model, y_pred
+    return model, _predict_labels(model, X_test)
 

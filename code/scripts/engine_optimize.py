@@ -60,7 +60,9 @@ from ipc_protocol import read_request_payload, write_error, write_response
 from optuna.pruners import MedianPruner
 from shared_utils import (
     PROJECT_ROOT,
+    _predict_labels,
     apply_strategy_features,
+    baseline_f1,
     configure_tensorflow_runtime,
     encode_labels,
     fit_sklearn_model,
@@ -71,6 +73,7 @@ from shared_utils import (
     require_timeframe,
     save_model,
     setup_engine_logging,
+    warn_if_not_better_than_baseline,
 )
 from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
 from sklearn.model_selection import TimeSeriesSplit
@@ -341,12 +344,6 @@ def _build_and_eval_neural_network(
 
     n_classes_nn = len(np.unique(y))
 
-    # class_weight para compensar el desbalanceo de etiquetas (problema 1)
-    raw_classes = np.unique(y)
-    cw = compute_class_weight("balanced", classes=raw_classes, y=y)
-    class_weight_dict = dict(zip(raw_classes.tolist(), cw.tolist()))
-    logger.debug("class_weight (NN): %s", class_weight_dict)
-
     # TimeSeriesSplit garantiza que cada fold de validación es siempre posterior
     # al conjunto de entrenamiento, respetando la causalidad de las series temporales.
     tss = TimeSeriesSplit(n_splits=cv_folds, gap=1)  # gap=1: la label de t usa la vela t+1
@@ -368,7 +365,7 @@ def _build_and_eval_neural_network(
         x_tr, x_val = X[train_idx], X[val_idx]
         y_tr, y_val = y[train_idx], y[val_idx]
 
-        model = _fit_keras_mlp(x_tr, y_tr, params, n_classes_nn, class_weight_dict)
+        model = _fit_keras_mlp(x_tr, y_tr, params, n_classes_nn, _balanced_class_weight(y_tr))
         y_pred_fold = _predict_labels(model, x_val)
 
         fold_acc = float(accuracy_score(y_val, y_pred_fold))
@@ -456,17 +453,6 @@ def _fit_keras_mlp(
     return model
 
 
-def _predict_labels(model: Any, x: np.ndarray) -> np.ndarray:
-    """Etiquetas codificadas de un modelo Keras: argmax si es softmax, umbral 0,5 si es sigmoid.
-
-    Decide por la forma de la salida, así que no puede usarse la rama binaria con 3 clases.
-    """
-    raw = model.predict(x, verbose=0)
-    if raw.ndim == 2 and raw.shape[1] > 1:
-        return np.argmax(raw, axis=1)
-    return (raw > 0.5).astype(int).flatten()
-
-
 def _balanced_class_weight(y: np.ndarray) -> dict[int, float]:
     """Pesos 'balanced' por clase: los mismos con los que se puntúan los trials."""
     clases = np.unique(y)
@@ -519,14 +505,6 @@ def _make_objective(
     # TimeSeriesSplit garantiza que la validación siempre es posterior al entrenamiento
     tss = TimeSeriesSplit(n_splits=cv_folds, gap=1)  # gap=1: la label de t usa la vela t+1
 
-    # Invariantes de todo el estudio: no dependen del trial ni del fold, así que se
-    # calculan una sola vez en lugar de una por fold y por trial.
-    clases_search = np.unique(search_y)
-    cw_search_dict = dict(zip(
-        clases_search.tolist(),
-        compute_class_weight("balanced", classes=clases_search, y=search_y).tolist(),
-    ))
-
     # tss.split() es determinista y search_x no cambia entre trials: los df de validación de cada
     # fold son siempre los mismos, así que se construyen una sola vez.
     df_val_por_fold = {
@@ -578,13 +556,13 @@ def _make_objective(
                                        fold_idx + 1)
                         continue
 
-                    # class_weight para compensar desbalanceo (problema 1)
+                    # Pesos solo con el train del fold: con todo search_y se colaba la validación.
                     model_fold = fit_sklearn_model(
                         model_type,
                         trial_params,
                         x_tr,
                         y_tr,
-                        class_weight=cw_search_dict,
+                        class_weight=_balanced_class_weight(y_tr),
                     )
                     y_pred_val = model_fold.predict(x_val)
 
@@ -821,13 +799,19 @@ def _train_final_model(
 
     logger.info("Modelo final guardado en: %s/%s", models_dir, model_filename)
 
-    avg = metric_average(y_test, y_pred)
+    if model_type == "svm":  # el SVM solo entrena con las últimas filas: el train es lo que vio
+        X, y = X[-OPTUNA_SVM_MAX_SAMPLES:], y[-OPTUNA_SVM_MAX_SAMPLES:]
+    y_pred_train = _predict_labels(model, X) if is_neural else model.predict(X)
+    avg = metric_average(y, y_test, y_pred, y_pred_train)
     metrics = {
         "accuracy": round(float(accuracy_score(y_test, y_pred)), 6),
         "precision": round(float(precision_score(y_test, y_pred, average=avg, zero_division=0)), 6),
         "recall": round(float(recall_score(y_test, y_pred, average=avg, zero_division=0)), 6),
         "f1": round(float(f1_score(y_test, y_pred, average=avg, zero_division=0)), 6),
+        "f1_train": round(float(f1_score(y, y_pred_train, average=avg, zero_division=0)), 6),
+        "f1_baseline": round(baseline_f1(y, y_test, avg), 6),
     }
+    warn_if_not_better_than_baseline(metrics["f1"], metrics["f1_baseline"])
     return model, model_filename, metrics
 
 
@@ -1058,6 +1042,8 @@ def _construir_payload_respuesta(
             "precision": round(final_metrics["precision"] * 100, 2),
             "recall": round(final_metrics["recall"] * 100, 2),
             "f1": round(final_metrics["f1"] * 100, 2),
+            "f1_train": round(final_metrics["f1_train"] * 100, 2),
+            "f1_baseline": round(final_metrics["f1_baseline"] * 100, 2),
         },
         "trading_simulation_test": {
             "op_totales": test_stats["op_totales"],
