@@ -74,7 +74,7 @@ class TestOptimizationSearchSpaces:
     def test_should_build_svm_with_cpu_backend_by_default(self):
         model = build_sklearn_model("svm", {})
 
-        assert model.__class__.__name__ == "SVC"
+        assert model.named_steps["model"].__class__.__name__ == "SVC"
         assert type(model).__module__.startswith("sklearn.")
 
     def test_should_fit_random_forest_on_cpu_when_balancing_is_required(self):
@@ -105,7 +105,7 @@ class TestOptimizationSearchSpaces:
         optuna_params = _prepare_optuna_sklearn_params("svm", params)
 
         assert optuna_params["probability"] is False
-        assert optuna_params["max_iter"] == 2000
+        assert optuna_params["max_iter"] == 100_000
         assert optuna_params["cache_size"] == 512
         assert params["probability"] is True
 
@@ -124,10 +124,10 @@ class TestOptimizationSearchSpaces:
         params = _SUGGEST_FN["svm"](trial)
         model = build_sklearn_model("svm", params)
 
-        assert model.__class__.__name__ == "SVC"
-        assert model.get_params()["C"] == pytest.approx(1.5)
-        assert model.get_params()["kernel"] == "poly"
-        assert model.get_params()["degree"] == 3
+        assert model.named_steps["model"].__class__.__name__ == "SVC"
+        assert model.get_params()["model__C"] == pytest.approx(1.5)
+        assert model.get_params()["model__kernel"] == "poly"
+        assert model.get_params()["model__degree"] == 3
 
 # ── Clases ausentes y métricas (#79) ─────────────────────────────────────────
 

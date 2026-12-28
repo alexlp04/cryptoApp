@@ -574,6 +574,16 @@ def _fit_supports_sample_weight(model: Any) -> bool:
         return False
 
 
+def _sample_weight_fit_kwargs(model: Any, sample_weight: Any | None) -> dict[str, Any]:
+    """Argumentos de fit con los pesos; Pipeline.fit no los admite sin el prefijo de su último paso."""
+    if sample_weight is None:
+        return {}
+    name, estimator = model.steps[-1] if hasattr(model, "steps") else ("", model)
+    if not _fit_supports_sample_weight(estimator):
+        return {}
+    return {f"{name}__sample_weight" if name else "sample_weight": sample_weight}
+
+
 def _is_gpu_runtime_error(exc: Exception) -> bool:
     message = str(exc).lower()
     return any(token in message for token in GPU_ERROR_TOKENS)
@@ -844,12 +854,17 @@ def build_sklearn_model(
 
     GPU se usa solo para XGBoost. LightGBM, SVM y
     RandomForest quedan fijados a CPU para evitar rutas inestables o sin ventaja real.
+
+    SVM y regresión logística van en un Pipeline con StandardScaler: dependen de la escala, y así el escalado
+    se ajusta solo con el train, se guarda en el .pkl y es el mismo en backtest y en vivo.
     """
     try:
         import lightgbm as lgb
         import xgboost as xgb
         from sklearn.ensemble import RandomForestClassifier
         from sklearn.linear_model import LogisticRegression
+        from sklearn.pipeline import Pipeline
+        from sklearn.preprocessing import StandardScaler
         from sklearn.svm import SVC
     except ImportError as exc:
         raise ImportError(
@@ -889,12 +904,12 @@ def build_sklearn_model(
     if model_type == "svm":
         base = {"kernel": "rbf", "probability": True, "random_state": 42}
         base.update(clean)
-        return SVC(**base)
+        return Pipeline([("scaler", StandardScaler()), ("model", SVC(**base))])
 
     if model_type == "logistic_regression":
         base = {"max_iter": 1000, "random_state": 42}
         base.update(clean)
-        return LogisticRegression(**base)
+        return Pipeline([("scaler", StandardScaler()), ("model", LogisticRegression(**base))])
 
     if model_type == "random_forest":
         rf_keys = {"n_estimators", "max_depth", "min_samples_split",
@@ -926,12 +941,9 @@ def fit_sklearn_model(
     model = build_sklearn_model(model_type, params, prefer_gpu=True)
     _log_model_backend_once(model_type, model)
     sample_weight = _build_sample_weight(y_train, class_weight)
-    fit_kwargs: dict[str, Any] = {}
-    if sample_weight is not None and _fit_supports_sample_weight(model):
-        fit_kwargs["sample_weight"] = sample_weight
 
     try:
-        model.fit(x_train, y_train, **fit_kwargs)
+        model.fit(x_train, y_train, **_sample_weight_fit_kwargs(model, sample_weight))
         return model
     except Exception as exc:
         # random_forest/svm nunca usan GPU: reintentarlos "por GPU" entrenaba dos veces y desactivaba la GPU para todo el proceso
@@ -945,10 +957,7 @@ def fit_sklearn_model(
             prefer_gpu=False,
         )
         _log_model_backend_once(model_type, cpu_model)
-        cpu_fit_kwargs: dict[str, Any] = {}
-        if sample_weight is not None and _fit_supports_sample_weight(cpu_model):
-            cpu_fit_kwargs["sample_weight"] = sample_weight
-        cpu_model.fit(x_train, y_train, **cpu_fit_kwargs)
+        cpu_model.fit(x_train, y_train, **_sample_weight_fit_kwargs(cpu_model, sample_weight))
         return cpu_model
 
 
