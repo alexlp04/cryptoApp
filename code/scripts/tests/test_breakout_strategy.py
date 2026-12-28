@@ -10,7 +10,6 @@ import pytest
 from backtest_engine import run_backtest
 from consistency_check import check_consistency
 from shared_utils import INTERVAL_MS
-
 from strategies.BreakoutStrategy import BreakoutStrategy
 
 
