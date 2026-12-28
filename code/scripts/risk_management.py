@@ -131,6 +131,7 @@ class PositionTracker:
         self._levels: tuple[float, float] | None = None
         self._side: str | None = None
         self._stopped_at: int | None = None  # vela de la última salida por stop u objetivo
+        self._range_from = 0  # primera vela cuyo rango es posterior a la entrada
         if positions:
             self.open(float(positions["stop"]), float(positions["take_profit"]),
                       "short" if positions.get("side") == "SHORT" else "long")
@@ -144,9 +145,12 @@ class PositionTracker:
         """None sin posición, "long" o "short"."""
         return self._side
 
-    def open(self, stop: float, take_profit: float, side: str = "long") -> None:
+    def open(self, stop: float, take_profit: float, side: str = "long", range_from: int = 0) -> None:
+        """range_from: primer timestamp cuyo rango cuenta para el stop y el objetivo. Si se entra al cierre de una
+        vela es el suyo + 1: su rango es anterior a la entrada, y el backtest tampoco lo mira."""
         self._levels = (stop, take_profit)
         self._side = side
+        self._range_from = range_from
 
     def close(self, stopped_at: int | None = None) -> None:
         """stopped_at: timestamp de la vela en la que saltó el stop o el objetivo (None si cierra la estrategia)."""
@@ -161,13 +165,16 @@ class PositionTracker:
             return []
         return signal_actions(self._side, buy, sell, short, cover)
 
-    def protective_exit_in_candle(self, open_: float, high: float, low: float) -> tuple[float, str] | None:
+    def protective_exit_in_candle(
+        self, candle_ts: int, open_: float, high: float, low: float,
+    ) -> tuple[float, str] | None:
         """(precio de salida, motivo) si el rango de una vela ya cerrada tocó el stop o el objetivo.
 
         Misma regla que el backtest (si toca los dos gana el stop). Sirve para revisar las velas que
         el motor se perdió mientras el stream estuvo caído: en ellas no hubo ticks que vigilar.
+        El rango de una vela anterior a la entrada no cuenta.
         """
-        if self._levels is None:
+        if self._levels is None or candle_ts < self._range_from:
             return None
         stop, take_profit = self._levels
         hit = (protective_exit_short if self._side == "short" else protective_exit_long)(
