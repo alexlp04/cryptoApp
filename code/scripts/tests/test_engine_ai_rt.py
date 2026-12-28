@@ -472,6 +472,22 @@ def test_la_ia_sin_allow_short_ignora_la_prediccion_de_bajada_sin_posicion(monke
     assert _senales(monkeypatch, capsys, _ConStop(1.0), [_kline(100, 100.0, True)], ["SELL"]) == []
 
 
+@pytest.mark.parametrize(("strategy", "prediccion", "precio", "esperado"), [
+    (_ConStop(1.0), "BUY", 94.0, ["BUY", "SELL", "BUY"]),
+    (_ConStop(1.0), "BUY", 111.0, ["BUY", "SELL", "BUY"]),
+    (_ConStopYCortos(1.0), "SELL", 106.0, ["SHORT", "COVER", "SHORT"]),
+])
+def test_la_ia_no_reentra_en_la_vela_del_stop_o_del_objetivo(
+        monkeypatch, capsys, strategy, prediccion, precio, esperado):
+    """Como el backtest: la vela 2 (salida) no reabre aunque el modelo insista; la 3 sí (#157)."""
+    t1, t2, t3 = 60_000, 120_000, 180_000
+    mensajes = [_kline(t1, 100.0, True), _kline(t2, precio, False), _kline(t2, 100.0, True), _kline(t3, 100.0, True)]
+
+    senales = _senales(monkeypatch, capsys, strategy, mensajes, [prediccion] * 3)
+
+    assert [(s["action"], s["timestamp"]) for s in senales] == list(zip(esperado, (t1, t2, t3), strict=True))
+
+
 # ── Decodificación compartida con el backtest ───────────────────────────────
 
 def test_decode_deep_learning_cubre_softmax_3_clases_binaria_y_sigmoide():
