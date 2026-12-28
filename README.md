@@ -16,8 +16,8 @@
 </p>
 
 <p align="center">
-	<a href="https://github.com/alexlp04/cryptoapp/actions/workflows/ci.yml">
-		<img alt="CI" src="https://github.com/alexlp04/cryptoapp/actions/workflows/ci.yml/badge.svg">
+	<a href="https://github.com/alexlp04/cryptoApp/actions/workflows/ci.yml">
+		<img alt="CI" src="https://github.com/alexlp04/cryptoApp/actions/workflows/ci.yml/badge.svg">
 	</a>
 </p>
 
@@ -122,7 +122,7 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ### 1. Clonar el repositorio
 
 ```bash
-git clone https://github.com/alexlp04/cryptoapp.git
+git clone https://github.com/alexlp04/cryptoApp.git
 cd cryptoapp
 ```
 
@@ -153,9 +153,18 @@ Crea el archivo `code/backendBotTrading/.env` con las variables minimas requerid
 
 ```env
 DB_URL=jdbc:mysql://localhost:3306/bottradingdb?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
-DB_USER=tu_usuario
+DB_USER=admin
 DB_PASSWORD=tu_password
+DB_RO_USER=userro
+DB_RO_PASSWORD=tu_password_de_solo_lectura
 ```
+
+`DB_USER` / `DB_PASSWORD` es el usuario con el que escribe la aplicacion (lectura, escritura y las migraciones de
+Flyway sobre `bottradingdb`). `DB_RO_USER` / `DB_RO_PASSWORD` es un usuario de solo lectura, con `SELECT` y nada mas,
+para consultar desde fuera de la aplicacion (cliente `mysql`, el MCP de MySQL de `.mcp.json`...): la aplicacion no
+lo usa y, si falta, no pasa nada. Para que Claude Code lo vea, exporta esas dos variables antes de lanzarlo (no hagas `source .env`: el `&` de `DB_URL` o de una
+contrasena lo rompe):
+`export DB_RO_USER=$(grep -m1 '^DB_RO_USER=' code/backendBotTrading/.env | cut -d= -f2-)` y lo mismo con `DB_RO_PASSWORD`. Nunca uses `root` ni subas el `.env` (esta en `.gitignore`).
 
 **El esquema lo crea y versiona Flyway**, no Hibernate: `ddl-auto` esta en `validate`, asi que
 basta con una base vacia. Las migraciones viven en
@@ -245,19 +254,17 @@ cobertura de JaCoCo, que el CI publica como artefacto del run.
 
 ### Auditoria de dependencias
 
-OWASP dependency-check esta **deliberadamente fuera** de `mvn verify` (sus `executions` estan
-comentadas en el `pom.xml`): la API del NVD es intermitente y no debe tumbar la validacion de un
-PR. Corre en su propio workflow, `.github/workflows/security-audit.yml`, cada lunes y bajo
-demanda, junto a `pip-audit` sobre `requirements.txt`. Ninguno bloquea; ambos dejan su informe
-como artefacto.
+Los avisos de seguridad de las dependencias estan **fuera** de `mvn verify`: consultan APIs externas
+intermitentes y no deben tumbar la validacion de un PR. Corren en su propio workflow,
+`.github/workflows/security-audit.yml`, cada lunes y bajo demanda: las dependencias Java contra OSV
+(`.github/scripts/osv_audit.py`, sin clave) y las Python con `pip-audit` sobre `requirements.txt`. Ninguno
+bloquea PRs. Los avisos Java aceptados, con su motivo, estan en `.github/osv-ignore.txt`.
 
 ```bash
-# Manualmente, tal y como documenta el pom
-cd code/backendBotTrading && mvn dependency-check:check -N
+# En local
+cd code/backendBotTrading && mvn dependency:list -DincludeScope=runtime -DoutputFile=/tmp/deps.txt
+python ../../.github/scripts/osv_audit.py < /tmp/deps.txt
 ```
-
-> Define el secreto `NVD_API_KEY` en el repositorio para que el analisis no quede limitado por
-> el rate limit del NVD. Sin el funciona, pero mucho mas lento.
 
 ### Esquema de base de datos
 
@@ -286,9 +293,7 @@ bash code/backendBotTrading/src/test/resources/e2e/train_neural_network_e2e.sh
 - Configuracion Maven y calidad: `code/backendBotTrading/pom.xml`
 - Configuracion Sonar: `code/backendBotTrading/sonar-project.properties`
 
-> `info/tablas.sql` se conserva como **referencia historica y esta desactualizado** (le faltan
-> `instancia_estrategia.nombre_modelo` y `posicion.{precio_salida, pnl, fecha_cierre}`). La
-> fuente de verdad del esquema son las migraciones Flyway.
+> La fuente de verdad del esquema son las migraciones Flyway.
 
 > Nota: este snapshot del repositorio se centra en el codigo, los resultados y los artefactos de ejecucion. La memoria academica del TFG no forma parte de la raiz actual del proyecto.
 

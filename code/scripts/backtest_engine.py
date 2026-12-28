@@ -23,7 +23,13 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from risk_management import position_size, strategy_levels, valid_stop
+from risk_management import (
+    position_size,
+    protective_exit_long,
+    protective_exit_short,
+    strategy_levels,
+    valid_stop,
+)
 
 # =============================================================================
 # CONFIGURACIÓN DE RUTAS
@@ -32,8 +38,7 @@ current_dir = os.path.dirname(os.path.abspath(__file__))
 code_dir = os.path.dirname(current_dir)
 project_root = os.path.dirname(code_dir)
 
-results_root = os.path.join(project_root, "results")
-os.makedirs(results_root, exist_ok=True)
+results_root = os.path.join(project_root, "results")  # se crea al guardar (crear_carpeta_estrategia)
 
 if code_dir not in sys.path:
     sys.path.insert(0, code_dir)
@@ -42,7 +47,7 @@ if code_dir not in sys.path:
 logger = logging.getLogger(__name__)
 
 # Capital y riesgo por defecto cuando la estrategia no tiene valores explícitos
-_DEFAULT_CAPITAL: float = 10_000.0
+DEFAULT_CAPITAL: float = 10_000.0
 _DEFAULT_RISK: float = 0.02
 
 # Costes de ejecución por defecto (Binance spot: 0,1 % de comisión por lado y 0,05 % de slippage).
@@ -66,69 +71,6 @@ RESULTADO_NEUTRO: str = "NEUTRO"
 
 # =============================================================================
 # HELPERS PRIVADOS DE GESTIÓN DE POSICIÓN
-# =============================================================================
-
-def _protective_exit(
-    open_: float, high: float, low: float, stop: float, take_profit: float,
-) -> tuple[float, bool] | None:
-    """Salida por stop o por objetivo dentro de la vela: (precio, aplica_slippage), o None.
-
-    Orden pesimista: si la misma vela toca el stop y el objetivo, se asume que saltó primero el stop
-    (con velas no se sabe el orden real). Un hueco más allá del nivel se ejecuta a la apertura:
-    el stop es una orden a mercado (con slippage), el objetivo una orden límite (sin él).
-    """
-    if low <= stop:
-        return min(open_, stop), True
-    if high >= take_profit:
-        return max(open_, take_profit), False
-    return None
-
-
-def _protective_exit_short(
-    open_: float, high: float, low: float, stop: float, take_profit: float,
-) -> tuple[float, bool] | None:
-    """Como _protective_exit para un corto: el stop está por encima (compra a mercado) y el objetivo por debajo."""
-    if high >= stop:
-        return max(open_, stop), True
-    if low <= take_profit:
-        return min(open_, take_profit), False
-    return None
-
-
-def _close_long(
-    capital: float,
-    position_size: float,
-    entry_price: float,
-    exit_price: float,
-    op_ganadas: int,
-    op_perdidas: int,
-    pos_pnl: float,
-    neg_pnl: float,
-    peak_capital: float,
-    max_drawdown: float,
-    fee: float = 0.0,
-) -> tuple[float, int, int, float, float, float, float, float]:
-    """
-    Cierra un long y actualiza todos los acumuladores del backtest.
-    fee: comisión total (entrada + salida) en dinero, ya calculada por el llamador.
-    Devuelve: (capital, op_ganadas, op_perdidas, pos_pnl, neg_pnl,
-               peak_capital, max_drawdown, pnl)
-    """
-    pnl = position_size * (exit_price - entry_price) - fee
-    capital += pnl
-    peak_capital = max(peak_capital, capital)
-    max_drawdown = max(max_drawdown, peak_capital - capital)
-    if pnl > 0:
-        op_ganadas += 1
-        pos_pnl += pnl
-    elif pnl < 0:
-        op_perdidas += 1
-        neg_pnl += abs(pnl)
-    return capital, op_ganadas, op_perdidas, pos_pnl, neg_pnl, peak_capital, max_drawdown, pnl
-
-
-# =============================================================================
-# UTILIDADES DE CARPETA Y CSV
 # =============================================================================
 
 def crear_carpeta_estrategia(nombre_estrategia: str) -> str:
@@ -199,7 +141,7 @@ def _simulate(
     shorts = short_entry_signal is not None and short_exit_signal is not None
     if limit and shorts:
         raise ValueError("execution='limit' no admite cortos: usa 'market'")
-    capital = float(getattr(strategy, "capital", _DEFAULT_CAPITAL))
+    capital = float(getattr(strategy, "capital", DEFAULT_CAPITAL))
     risk_per_trade = float(getattr(strategy, "risk_per_trade", _DEFAULT_RISK))
     capital_history = [capital]
     equity: list[float] = []
@@ -246,11 +188,16 @@ def _simulate(
         fee = fee_rate * size * (entry_fill + exit_fill)
         # Un corto gana lo que baja el precio: el mismo cierre con entrada y salida intercambiadas.
         entry_leg, exit_leg = (exit_fill, entry_fill) if short else (entry_fill, exit_fill)
-        (capital, op_ganadas, op_perdidas, pos_pnl, neg_pnl,
-         peak_capital, max_drawdown, pnl) = _close_long(
-            capital, size, entry_leg, exit_leg,
-            op_ganadas, op_perdidas, pos_pnl, neg_pnl, peak_capital, max_drawdown, fee,
-        )
+        pnl = size * (exit_leg - entry_leg) - fee
+        capital += pnl
+        peak_capital = max(peak_capital, capital)
+        max_drawdown = max(max_drawdown, peak_capital - capital)
+        if pnl > 0:
+            op_ganadas += 1
+            pos_pnl += pnl
+        elif pnl < 0:
+            op_perdidas += 1
+            neg_pnl += -pnl
         in_position = False
         trade_count += 1
         capital_history.append(capital)
@@ -287,7 +234,7 @@ def _simulate(
             # no solo con su cierre. La señal de la estrategia se evalúa al cierre, como antes.
             hit = None
             if ohl_idx is not None:
-                protect = _protective_exit_short if short else _protective_exit
+                protect = protective_exit_short if short else protective_exit_long
                 hit = protect(open_, high, low, stop_price, take_profit)
             if hit is not None:
                 stopped = True
@@ -308,17 +255,17 @@ def _simulate(
         # Tras un stop no se reentra en la misma vela; tras una salida por señal solo si hay cortos (giro).
         if not in_position and not stopped and (shorts or len(capital_history) == closed_before):
             if entry_signal(i, row):
-                levels = strategy_levels(strategy, price, row())
+                new_levels = strategy_levels(strategy, price, row())
                 if limit:
-                    if levels and valid_stop(price, levels[0]):
-                        pending_buy = (price, levels)
+                    if new_levels and valid_stop(price, new_levels[0]):
+                        pending_buy = (price, new_levels)
                     else:
                         skipped_no_stop += 1
-                elif not (levels and open_position(price * (1 + slippage), levels, price, timestamp)):
+                elif not (new_levels and open_position(price * (1 + slippage), new_levels, price, timestamp)):
                     skipped_no_stop += 1
             elif short_entry_signal is not None and short_entry_signal(i, row):
-                levels = strategy_levels(strategy, price, row(), short=True)
-                if not (levels and open_position(price * (1 - slippage), levels, price, timestamp, is_short=True)):
+                new_levels = strategy_levels(strategy, price, row(), short=True)
+                if not (new_levels and open_position(price * (1 - slippage), new_levels, price, timestamp, is_short=True)):
                     skipped_no_stop += 1
 
         if not in_position:
@@ -423,6 +370,8 @@ def run_backtest_with_predictions(
     fee_rate: float = DEFAULT_FEE_RATE,
     slippage: float = DEFAULT_SLIPPAGE,
     execution: str = "market",
+    hold_on_neutral: bool = False,
+    on_trade: Callable[[str, float, int, float | None, float | None], None] | None = None,
 ) -> dict[str, Any]:
     """
     Simula trades usando predicciones de un modelo ML sobre un DataFrame ya
@@ -433,6 +382,8 @@ def run_backtest_with_predictions(
       - NO escribe trades a CSV.
       - Usa predictions[i] == 1 (etiqueta original) como señal de compra.
       - Cierra posición si predictions[i] != 1 O si strategy.should_close() es True.
+        Con hold_on_neutral (modelos de 3 clases) la predicción neutral no cierra: solo -1, como en el motor RT
+        con IA (engine_ai_rt: BUY con 1, SELL con -1, sin acción con 0). Los cortos son el espejo.
 
     Parámetros
     ----------
@@ -465,12 +416,14 @@ def run_backtest_with_predictions(
         df = df.iloc[:min_len].copy()
 
     preds = np.asarray(predictions).astype(int)
+    long_exit = (lambda i: preds[i] == -1) if hold_on_neutral else (lambda i: preds[i] != 1)
+    short_exit = (lambda i: preds[i] == 1) if hold_on_neutral else (lambda i: preds[i] != -1)
     _, stats = _simulate(
         strategy, df, symbol,
         entry_signal=lambda i, row: preds[i] == 1,
-        exit_signal=lambda i, row, entry: bool(preds[i] != 1 or strategy.should_close(row(), entry)),
-        fee_rate=fee_rate, slippage=slippage, execution=execution,
-        **_short_signals(strategy, lambda i, row: preds[i] == -1, lambda i, row, entry: bool(preds[i] != -1)),
+        exit_signal=lambda i, row, entry: bool(long_exit(i) or strategy.should_close(row(), entry)),
+        fee_rate=fee_rate, slippage=slippage, execution=execution, on_trade=on_trade,
+        **_short_signals(strategy, lambda i, row: preds[i] == -1, lambda i, row, entry: bool(short_exit(i))),
     )
     return stats
 
@@ -527,7 +480,7 @@ def _calculate_backtest_stats(
     y el Sharpe se anualiza; sin ella se usan los cierres de capital_history.
     """
     op_totales = max(trade_count // 2, 0)
-    initial_capital = float(getattr(strategy, "capital", _DEFAULT_CAPITAL))
+    initial_capital = float(getattr(strategy, "capital", DEFAULT_CAPITAL))
 
     retorno_total = final_capital - initial_capital
     retorno_acumulado = (retorno_total / initial_capital * 100) if initial_capital > 0 else 0.0

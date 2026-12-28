@@ -64,8 +64,24 @@ public final class PathConfig {
     public static final String ENGINE_OPTIMIZE_PATH = resolvePath("code", DIR_SCRIPTS, FILE_ENGINE_OPTIMIZE);
     public static final String ENGINE_AI_RT_PATH = resolvePath("code", DIR_SCRIPTS, FILE_ENGINE_AI_RT);
 
+    /** Variable de entorno (o propiedad del sistema) que fija la raíz del proyecto, p. ej. dentro de una imagen Docker. */
+    static final String PROJECT_ROOT_ENV = "CRYPTOAPP_PROJECT_ROOT";
+
     private static String calculateProjectRoot() {
-        String userDir = System.getProperty("user.dir");
+        String override = System.getenv(PROJECT_ROOT_ENV);
+        return calculateProjectRoot(override != null ? override : System.getProperty("cryptoapp.project-root"),
+                System.getProperty("user.dir"));
+    }
+
+    /**
+     * Raíz explícita si se indica; si no, la primera carpeta ascendente desde userDir que contiene
+     * code/backendBotTrading. Sin ninguna de las dos cae a userDir: shortcut, vale mientras la
+     * estructura del repositorio viaje con la aplicación (la imagen Docker la copia entera).
+     */
+    static String calculateProjectRoot(String override, String userDir) {
+        if (override != null && !override.isBlank()) {
+            return Paths.get(override.trim()).toAbsolutePath().toString();
+        }
         Path path = Paths.get(userDir);
         
         // Búsqueda recursiva hacia arriba hasta encontrar la carpeta que contiene "code/backendBotTrading"
@@ -152,21 +168,6 @@ public final class PathConfig {
         return false;
     }
 
-    public static String getValidModelPath(String nombreModelo, String timeframe, String symbol) {
-        if (contieneTraversal(nombreModelo, timeframe, symbol)) {
-            throw new IllegalArgumentException("Nombre de modelo inválido por seguridad.");
-        }
-
-        return findModelPath(nombreModelo, timeframe, symbol).orElseThrow(() -> new IllegalArgumentException(
-            "No existe el modelo '" + nombreModelo + "' para " + timeframe + ":" + symbol +
-            " en la carpeta: " + MODELS_DIR + "\n" +
-            "Buscado como: 1) nombre libre (.pkl/.keras/.h5), " +
-            "2) formato estándar ({modelo}_{timeframe}_{symbol}), " +
-            "3) variantes con sufijo de estrategia. " +
-            "¿Has ejecutado el comando 'train'?"
-        ));
-    }
-
     /**
      * Comprueba si el script de Python de la estrategia existe.
      */
@@ -177,7 +178,7 @@ public final class PathConfig {
 
     /**
      * Comprueba si el archivo del modelo entrenado existe para ese algoritmo, timeframe y símbolo.
-     * Aplica exactamente los mismos criterios de búsqueda que {@link #getValidModelPath}.
+     * Busca como nombre libre, en el formato estándar ({modelo}_{timeframe}_{symbol}) y con sufijo de estrategia.
      */
     public static boolean existeModelo(String modelo, String timeframe, String symbol) {
         return !contieneTraversal(modelo, timeframe, symbol)

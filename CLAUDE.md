@@ -55,20 +55,20 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (490 tests)
+mvn test          # JUnit + H2 (572 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 335 tests
+pytest code/scripts/tests -q   # 401 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
 ```
 
 Las cuatro comprobaciones corren solas en cada PR y en cada push a `main`
 (`.github/workflows/ci.yml`), más un job extra que valida las migraciones contra MySQL 8 real.
-La auditoría de dependencias (OWASP + `pip-audit`) va aparte en `security-audit.yml`, semanal y
-bajo demanda: está fuera de `mvn verify` a propósito porque la API del NVD es intermitente y no
-debe tumbar un PR.
+La auditoría de dependencias (Java contra OSV con `.github/scripts/osv_audit.py` + `pip-audit`) va aparte en
+`security-audit.yml`, semanal y bajo demanda: está fuera de `mvn verify` a propósito porque son APIs externas
+intermitentes y no deben tumbar un PR. Los avisos Java aceptados, con su motivo, viven en `.github/osv-ignore.txt`.
 `ruff` está **fijado a una versión concreta** en `requirements.txt`: su conjunto de reglas por
 defecto cambia entre versiones, y sin fijarlo el CI aplicaría un criterio distinto al local.
 
@@ -76,12 +76,38 @@ El intérprete se resuelve según el SO (`AppConstants.resolveDefaultPythonExecu
 `.venv/Scripts/python.exe` en Windows, `.venv/bin/python3` en POSIX. Override:
 `CRYPTOAPP_PYTHON`.
 
+## Despliegue (Docker, Raspberry Pi 5)
+
+`deploy/` tiene la imagen única (Java + motores Python), el `docker-compose.yml` con MySQL 8 y la guía
+(`deploy/README.md`). Decisiones que no deben deshacerse: ningún puerto publicado; la app usa un usuario de MySQL con
+permisos solo sobre `bottradingdb`; la clave de firma de modelos entra como secreto de Docker; los modelos son un
+volumen (se entrenan en el PC) y las estrategias van dentro de la imagen; las dependencias Python se instalan de
+`deploy/requirements.lock` (con hashes, solo ruedas; se regenera con `deploy/lock-requirements.sh` y un test vigila que
+siga a `requirements.txt`). TensorFlow no va en la imagen (no hay rueda de la versión fijada para arm64) y
+`PythonEnvironmentValidator` solo avisa si falta. Probado en x86
+con la pila completa (Flyway V13, registro, login, `fetch` por el motor Python, parada y reinicio con datos);
+arm64 no se ha podido ejecutar todavía.
+
+**Reanudación en el arranque** (`CRYPTOAPP_AUTORESUME`, apagada por defecto y activa en el compose): la columna
+`instancia_estrategia.reanudar_al_arrancar` se marca al activar o reanudar y se limpia al pausar a mano (`detenerEstrategia`);
+el apagado de la aplicación (`pausarPorApagado`) pausa sin limpiarla. Al arrancar, tras reconciliar las ACTIVA huérfanas
+(caída brusca), `reanudarMarcadas` reanuda las DETENIDA marcadas, y una que falla no impide las demás. Probado en Docker con
+`docker stop` y con SIGKILL.
+
+## API de solo lectura (`interfaces/api/`)
+
+Solo `GET`, JSON, para la UI y el móvil: `/api/v1/{health,status,strategies,strategies/{id}/positions|pnl|ledger,wallets}`
+(tabla en `deploy/README.md`). Decisiones que no deben deshacerse: **apagada por defecto**
+(`spring.main.web-application-type=none`: la CLI y los tests no abren puerto); se habilita con
+`SPRING_MAIN_WEBAPPLICATIONTYPE=servlet` y entonces `CRYPTOAPP_API_TOKEN` (32+ caracteres) es obligatorio, sin él no
+arranca; todo exige `Authorization: Bearer` salvo `/health` (solo UP/DOWN, 503 si una estrategia ACTIVA no tiene proceso
+o falla la base de datos); escucha en loopback y en Docker el puerto solo se publica en `127.0.0.1`; sin operaciones de
+escritura. Un solo token ve todo, también las estrategias de todos los usuarios.
+
 ## Esquema de base de datos
 
 Lo versiona **Flyway**, no `ddl-auto=update`. La baseline vive en
-`src/main/resources/db/migration/V1__baseline_schema.sql`; `info/tablas.sql` quedó
-como referencia histórica y **está desactualizado** (le faltan `instancia_estrategia.nombre_modelo`
-y `posicion.{precio_salida, pnl, fecha_cierre}`). No lo uses como fuente de verdad.
+`src/main/resources/db/migration/V1__baseline_schema.sql`; las migraciones son la única fuente de verdad del esquema.
 
 Al añadir o cambiar un campo de una entidad, crea una migración `V<n>__descripcion.sql`.
 `SchemaMigrationValidationTest` falla si entidades y migraciones divergen — los tests
@@ -140,7 +166,7 @@ get_take_profit(entry_price, row) -> float
 ```
 
 Concretos ya provistos (sobreescribibles): `get_warmup_period()`, `should_close()`,
-`get_feature_columns()`, `get_label()`, `max_open_trades()`.
+`get_feature_columns()`, `get_label()`.
 
 Puntos que suelen malinterpretarse:
 - `WARMUP_PERIOD` y `LABEL_RETURN_THRESHOLD` son atributos de clase; ajústalos al timeframe.
@@ -187,9 +213,60 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
 - **Nombres a rutas.** Símbolo (`[A-Z0-9]{2,20}`), timeframe y nombre de modelo o estrategia se validan en la CLI
   (`CommandParser.esSimboloValido`) **y** en la frontera de cada engine (`require_symbol`, `require_timeframe`,
   `require_name`): acaban en nombres de fichero y URLs.
-- **Dependencias.** Spring Boot se mantiene en una línea con soporte; `jackson-bom.version` y `log4j2.version` del
+- **Dependencias.** Spring Boot se mantiene en una línea con soporte; `jackson-bom.version`, `log4j2.version` y `tomcat.version` del
   `pom.xml` van por delante del BOM solo para parches GHSA: quítalos cuando Boot gestione una versión igual o mayor.
-  Antes de promocionar, consulta las versiones contra OSV (`api.osv.dev/v1/querybatch`).
+  Antes de promocionar, consulta las versiones contra OSV (`api.osv.dev/v1/querybatch`). Riesgo aceptado: dos avisos de
+  `spring-webmvc` 6.2 (SSE con fragmentos y `XsltView`) solo se corrigen en Spring 7; la API no usa ninguna de las dos
+  funciones.
+
+## Consistencia entre backtest y vivo
+
+Un backtest solo vale si el motor en vivo hace lo mismo. Dos herramientas (desde `code/scripts`, sobre un CSV
+de velas) lo comprueban antes de confiar en una estrategia:
+
+- `consistency_check.py estrategia.py velas.csv`: compara indicadores, señales y stops con el histórico completo,
+  con el prefijo (lookahead: usa el futuro) y con la ventana del buffer RT (un indicador que necesita más velas
+  que el buffer sale NaN o distinto en vivo).
+- `replay_check.py estrategia.py velas.csv`: pasa velas por `engine_rt.run_symbol` (el código real, con
+  trayectoria de precios por vela) y compara las señales con las del backtest. Con un modelo (`ai_model`) hace lo
+  mismo con `engine_ai_rt` contra el backtest con predicciones.
+- `BacktestParityTest` (Java): seis operaciones (largo y corto; cierre por señal, stop y objetivo) dan en
+  `PaperTradingService` el mismo PnL neto que `run_backtest`. Si cambian costes o dimensionado, regenera los
+  valores esperados en los dos lados.
+
+Regla de decisión de la IA (backtest = vivo): con un modelo de 3 clases, 1 abre un largo, -1 lo cierra (y abre un
+corto si la estrategia los permite) y la predicción neutral no hace nada. Antes el backtest cerraba con cualquier
+predicción distinta de 1. Diferencias conocidas que quedan: el motor RT exige probabilidad >= 0,52 en modelos
+binarios de scikit-learn y el backtest usa el argmax; el RT omite la predicción si algún feature es NaN y el
+backtest los rellena con 0; el SVM final se guarda sin `predict_proba` (`probability=False`), así que en RT decide
+sin umbral de confianza, igual que el backtest. Los modelos Keras decodifican su salida con una sola función
+(`model_loader.decode_deep_learning`) en backtest y RT; los modelos se cargan desde `model_loader.py`.
+
+Cada modelo entrenado deja en su `.metadata.json` un bloque `provenance` (git, momento, rango de datos, métricas).
+
+Hallazgo: el buffer RT es `max(100, WARMUP_PERIOD)`. Una estrategia sin `WARMUP_PERIOD` (como un cruce de EMA 20/50)
+con buffer 100 pierde entradas que el backtest sí hace; con 300 coincide. Fija siempre `WARMUP_PERIOD` al mayor
+periodo del indicador más lento (varias veces, para las medias exponenciales).
+
+## Conexión con Binance (REST y WebSocket)
+
+El stream de velas de los dos motores RT lo lleva `rt_stream.kline_events`; el REST de velas recientes,
+`shared_utils.fetch_recent_klines`. Qué hacen ante cada fallo (probado con un Binance falso, `tests/test_binance_faults.py`):
+
+- **REST:** reintenta 3 veces red caída, timeouts, 5xx, 429/418 (respeta `Retry-After`) y cuerpos que no son JSON o no
+  son una lista; un 4xx (símbolo inválido) falla a la primera. Más de 1000 velas se piden por páginas hacia atrás.
+- **WebSocket:** reconecta siempre (1 s al principio, doblando hasta 5 min; se reinicia con datos válidos). Cubre el
+  corte de las 24 h de Binance, cierres con error, cortes bruscos y servidor caído. Un stream conectado que no manda
+  nada en 120 s se da por muerto. JSON roto, mensajes que no son velas, velas incompletas y velas retrasadas se
+  descartan sin reconectar.
+- **Huecos:** al (re)conectar se resiembra el buffer por REST y se revisan las velas cerradas que se perdieron: si
+  en alguna saltó el stop o el objetivo de la posición abierta, se emite la salida con la fecha de esa vela. Si el REST
+  falla al resembrar, se reintenta en la siguiente vela, y mientras el buffer tenga huecos la estrategia **no se evalúa**
+  (los indicadores saldrían distintos a los del backtest).
+- **Java (`FetchService.fetchRange`, relleno de huecos de la base):** mismas reglas que el REST de Python — reintenta
+  red caída, 429/418/5xx (con `Retry-After`, sin esperar más de 60 s) y cuerpos que no son la lista de velas; un 4xx
+  falla a la primera con el `code`/`msg` de Binance; una fila rota es un `DataFetchException` y lo ya descargado se
+  guarda. La URL se puede cambiar con `-Dcryptoapp.binance.klines-url` (un espejo, o el servidor falso de los tests).
 
 ## Reglas de código
 

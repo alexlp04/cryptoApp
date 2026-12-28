@@ -17,15 +17,15 @@
 
     <properties>
         <java.version>21</java.version>
-        <!-- Parches de seguridad por delante del BOM de Spring Boot 3.5.16 (avisos GHSA de Jackson y Log4j).
+        <!-- Parches de seguridad por delante del BOM de Spring Boot 3.5.16 (avisos GHSA de Jackson, Log4j y Tomcat).
              Quitar cada propiedad en cuanto Boot gestione una versión igual o posterior. -->
         <jackson-bom.version>2.21.8</jackson-bom.version>
         <log4j2.version>2.26.1</log4j2.version>
+        <tomcat.version>10.1.61</tomcat.version>
         <maven.pmd.version>3.24.0</maven.pmd.version>
         <maven.spotbugs.version>4.8.6.2</maven.spotbugs.version>
         <spotbugs.version>4.8.6</spotbugs.version>
         <maven.jacoco.version>0.8.12</maven.jacoco.version>
-        <maven.dependency.check.version>10.0.4</maven.dependency.check.version>
     </properties>
 
     <dependencies>
@@ -37,6 +37,12 @@
         </dependency>
 
         <!-- JPA + Hibernate + @Transactional -->
+        <!-- API REST de solo lectura (interfaces/api). Solo arranca el servidor si se habilita el modo web. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-jpa</artifactId>
@@ -167,33 +173,6 @@
                         </goals>
                     </execution>
                 </executions>
-            </plugin>
-
-            <!-- OWASP Dependency-Check: Manual trigger only (transient NVD API unreliability) -->
-            <!-- Usage: mvn dependency-check:check -N -->
-            <plugin>
-                <groupId>org.owasp</groupId>
-                <artifactId>dependency-check-maven</artifactId>
-                <version>${maven.dependency.check.version}</version>
-                <configuration>
-                    <format>HTML</format>
-                    <failBuildOnCVSS>7</failBuildOnCVSS>
-                    <failOnError>false</failOnError>
-                    <nvdApiKeyEnvironmentVariable>NVD_API_KEY</nvdApiKeyEnvironmentVariable>
-                </configuration>
-                <!-- Executions commented: NVD API is unreliable in CI/CD context. -->
-                <!-- Unlock manually with: mvn dependency-check:check if setup changes or before releases. -->
-                <!-- 
-                <executions>
-                    <execution>
-                        <id>dependency-check</id>
-                        <phase>verify</phase>
-                        <goals>
-                            <goal>check</goal>
-                        </goals>
-                    </execution>
-                </executions>
-                -->
             </plugin>
 
             <plugin>

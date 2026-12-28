@@ -2,7 +2,6 @@ package com.bottrading.market.application;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.lang.reflect.Type;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -15,7 +14,6 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,11 +35,14 @@ import com.bottrading.trading.infrastructure.bridge.PythonBridgeExecutionExcepti
 import com.bottrading.trading.infrastructure.bridge.PythonBridgeFacade;
 import com.bottrading.trading.infrastructure.bridge.PythonBridgeRequest;
 import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessagePackCodec;
-import com.google.gson.Gson;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
-import com.google.gson.reflect.TypeToken;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -56,20 +57,24 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 public class FetchService implements FetchMarketDataUseCase {
 
-    private static final Type VELA_DTO_LIST_TYPE = new TypeToken<List<VelaDTO>>() {}.getType();
-
-    private final Gson gson = new Gson();
+    private static final TypeReference<List<VelaDTO>> VELA_DTO_LIST_TYPE = new TypeReference<>() {};
+    private static final ObjectMapper MAPPER = new ObjectMapper()
+            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    private static final long PROGRESS_LOG_EVERY = 100_000L;
 
     private final VelaRepositoryPort velaRepo;
     private final JdbcTemplate jdbcTemplate;
     private final PythonBridgeFacade pythonBridgeFacade;
 
-    private static final int BATCH_INSERT_SIZE = 50000;
+    // 10 000 filas por sentencia: un lote de 50 000 con 13 columnas tensaba memoria y max_allowed_packet de MySQL.
+    private static final int BATCH_INSERT_SIZE = 10_000;
     private static final int MAX_RETRIES = 3;
         private static final int BINANCE_PAGE_LIMIT = 1000;
-        private static final String BINANCE_KLINES_URL = "https://api.binance.com/api/v3/uiKlines";
+        private static final String BINANCE_KLINES_URL = "https://api.binance.com/api/v3/klines";
+        /** Sobrescribible con -Dcryptoapp.binance.klines-url (un espejo, o el servidor falso de los tests). */
+        private final String klinesUrl = System.getProperty("cryptoapp.binance.klines-url", BINANCE_KLINES_URL);
         private static final Duration BINANCE_HTTP_TIMEOUT = Duration.ofSeconds(30);
-        private static final String SQL_INSERT_VELA_PLAIN = """
+        private static final String SQL_UPSERT_VELA = """
             INSERT INTO vela (open_time, open, high, low, close, volume, close_time, quote_volume, trades, \
             taker_base_volume, taker_quote_volume, symbol, time_interval) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) \
             ON DUPLICATE KEY UPDATE close = VALUES(close), volume = VALUES(volume)""";
@@ -196,7 +201,7 @@ public class FetchService implements FetchMarketDataUseCase {
             return 0;
         }
 
-        long intervalMs = resolveIntervalMillisStrict(timeframe);
+        long intervalMs = getIntervalMillis(timeframe);
         long fromMs = from.toInstant(ZoneOffset.UTC).toEpochMilli();
         long toMs = to.toInstant(ZoneOffset.UTC).toEpochMilli();
 
@@ -223,14 +228,14 @@ public class FetchService implements FetchMarketDataUseCase {
         } catch (DataFetchException e) {
             // Lo ya descargado no se pierde: se guarda y el error dice hasta dónde se llegó.
             if (!insertBatch.isEmpty()) {
-                totalInserted += executePlainInsertBatch(insertBatch);
+                totalInserted += insertarLote(insertBatch);
             }
             throw new DataFetchException("Relleno de [" + symbol + "][" + timeframe + "] interrumpido en "
                     + Instant.ofEpochMilli(cursor) + " (" + totalInserted + " velas guardadas): " + e.getMessage(), e);
         }
 
         if (!insertBatch.isEmpty()) {
-            totalInserted += executePlainInsertBatch(insertBatch);
+            totalInserted += insertarLote(insertBatch);
             insertBatch.clear();
         }
 
@@ -261,14 +266,23 @@ public class FetchService implements FetchMarketDataUseCase {
         int inserted = 0;
 
         for (JsonElement element : klines) {
-            JsonArray candle = element.getAsJsonArray();
-            long openTime = candle.get(0).getAsLong();
-            if (openTime >= fromMs && openTime <= toMs) {
+            long openTime;
+            Object[] args;
+            try {
+                JsonArray candle = element.getAsJsonArray();
+                openTime = candle.get(0).getAsLong();
+                args = openTime >= fromMs && openTime <= toMs ? mapCandleToInsertArgs(candle, symbol, timeframe) : null;
+            } catch (IllegalStateException | IndexOutOfBoundsException | NumberFormatException
+                    | UnsupportedOperationException e) {
+                throw new DataFetchException("Vela con formato inesperado en la respuesta de Binance: "
+                        + recortar(element.toString()), e);
+            }
+            if (args != null) {
                 lastOpenTimeInPage = openTime;
-                insertBatch.add(mapCandleToInsertArgs(candle, symbol, timeframe));
+                insertBatch.add(args);
 
                 if (insertBatch.size() >= BATCH_INSERT_SIZE) {
-                    inserted += executePlainInsertBatch(insertBatch);
+                    inserted += insertarLote(insertBatch);
                     insertBatch.clear();
                 }
             }
@@ -445,78 +459,76 @@ public class FetchService implements FetchMarketDataUseCase {
 
     /**
      * Lee velas desde Python en streaming IPC (frames MessagePack) e inserta en BD por lotes.
+     * Si Python cierra con un frame FETCH_RESPONSE, su total debe coincidir con las velas recibidas.
      */
     private int leerVelasEnStreamingYGuardar(InputStream in, String symbol, String interval) throws IOException {
         int totalGuardadas = 0;
         long tiempoInicio = System.currentTimeMillis();
         List<Object[]> batch = new ArrayList<>(BATCH_INSERT_SIZE);
+        long siguienteHito = PROGRESS_LOG_EVERY;
 
         Optional<Map<String, Object>> maybeEnvelope;
         while ((maybeEnvelope = IpcMessagePackCodec.readEnvelopeOrEmpty(in)).isPresent()) {
             Map<String, Object> envelope = maybeEnvelope.get();
             lanzarSiEsError(envelope);
-            List<VelaDTO> velasChunk = extraerVelasChunk(envelope);
-            if (!velasChunk.isEmpty()) {
-                totalGuardadas += procesarChunkVelas(velasChunk, symbol, interval, batch, totalGuardadas, tiempoInicio);
-                ConsoleLoader.getInstance().updateMessage(
-                        "Descargando " + symbol + " [" + interval + "] — " + totalGuardadas + " velas");
+            if ("FETCH_RESPONSE".equals(envelope.get("message_type"))) {
+                comprobarTotal(envelope, totalGuardadas + batch.size());
+                continue;
+            }
+            for (VelaDTO dto : extraerVelasChunk(envelope)) {
+                batch.add(aArgumentosInsert(dto, symbol, interval));
+                if (batch.size() >= BATCH_INSERT_SIZE) {
+                    totalGuardadas += insertarLote(batch);
+                    batch.clear();
+                }
+            }
+            ConsoleLoader.getInstance().updateMessage(
+                    "Descargando " + symbol + " [" + interval + "] — " + (totalGuardadas + batch.size()) + " velas");
+            if (totalGuardadas >= siguienteHito) {
+                long segundos = Math.max(1L, (System.currentTimeMillis() - tiempoInicio) / 1000L);
+                log.info("Progreso: {} velas guardadas ({} velas/seg)", totalGuardadas, totalGuardadas / segundos);
+                siguienteHito = totalGuardadas + PROGRESS_LOG_EVERY;
             }
         }
 
         if (!batch.isEmpty()) {
-            int insertadas = guardarBatchVelas(batch);
-            totalGuardadas += insertadas;
+            totalGuardadas += insertarLote(batch);
             batch.clear();
         }
 
         long tiempoTotal = System.currentTimeMillis() - tiempoInicio;
-        double velocidadMedia = totalGuardadas > 0 ? totalGuardadas / (tiempoTotal / 1000.0) : 0;
+        double velocidadMedia = totalGuardadas > 0 ? totalGuardadas / (Math.max(1L, tiempoTotal) / 1000.0) : 0;
         log.info("Lectura MessagePack completada: {} registros guardados en {} ms ({} registros/seg)",
                 totalGuardadas, tiempoTotal, String.format("%.0f", velocidadMedia));
 
         return totalGuardadas;
     }
 
-    private int procesarChunkVelas(List<VelaDTO> velasChunk,
-            String symbol,
-            String interval,
-            List<Object[]> batch,
-            int totalPrevio,
-            long tiempoInicio) {
-        int insertadasEnChunk = 0;
-        for (VelaDTO dto : velasChunk) {
-            Object[] datos = new Object[] {
-                dto.getOpenTime(),
-                new BigDecimal(dto.getOpen()),
-                new BigDecimal(dto.getHigh()),
-                new BigDecimal(dto.getLow()),
-                new BigDecimal(dto.getClose()),
-                new BigDecimal(dto.getVolume()),
-                dto.getCloseTime(),
-                new BigDecimal(dto.getQuoteVolume()),
-                dto.getTrades(),
-                new BigDecimal(dto.getTakerBaseVolume()),
-                new BigDecimal(dto.getTakerQuoteVolume()),
-                symbol,
-                interval
-            };
-
-            batch.add(datos);
-
-            if (batch.size() >= BATCH_INSERT_SIZE) {
-                int insertadas = guardarBatchVelas(batch);
-                insertadasEnChunk += insertadas;
-                int totalActual = totalPrevio + insertadasEnChunk;
-                if (totalActual % 100000 == 0) {
-                    long tiempoTranscurrido = System.currentTimeMillis() - tiempoInicio;
-                    double velocidad = totalActual / (tiempoTranscurrido / 1000.0);
-                    log.info("Progreso: {} registros guardados ({} registros/seg)",
-                            totalActual, String.format("%.0f", velocidad));
-                }
-                batch.clear();
-            }
+    /** El total que anuncia Python debe ser el de las velas recibidas: si no, se perdió algún frame. */
+    static void comprobarTotal(Map<String, Object> envelope, int recibidas) {
+        Object payload = envelope.get("payload");
+        Object total = payload instanceof Map<?, ?> m ? m.get("total") : null;
+        if (total instanceof Number n && n.intValue() != recibidas) {
+            throw new DataFetchException("Python anunció " + n.intValue() + " velas pero llegaron " + recibidas);
         }
-        return insertadasEnChunk;
+    }
+
+    private static Object[] aArgumentosInsert(VelaDTO dto, String symbol, String interval) {
+        return new Object[] {
+            dto.getOpenTime(),
+            new BigDecimal(dto.getOpen()),
+            new BigDecimal(dto.getHigh()),
+            new BigDecimal(dto.getLow()),
+            new BigDecimal(dto.getClose()),
+            new BigDecimal(dto.getVolume()),
+            dto.getCloseTime(),
+            new BigDecimal(dto.getQuoteVolume()),
+            dto.getTrades(),
+            new BigDecimal(dto.getTakerBaseVolume()),
+            new BigDecimal(dto.getTakerQuoteVolume()),
+            symbol,
+            interval
+        };
     }
 
     /** Un frame ERROR de Python es un fallo de la descarga, no "0 velas". */
@@ -539,28 +551,16 @@ public class FetchService implements FetchMarketDataUseCase {
             return List.of();
         }
 
-        String velasJson = gson.toJson(velasObj);
-        List<VelaDTO> velas = gson.fromJson(velasJson, VELA_DTO_LIST_TYPE);
-        return velas != null ? velas : List.of();
+        // Directo del Map de MessagePack a los DTO, sin pasar por un String JSON por cada frame de 2 000 velas.
+        return MAPPER.convertValue(velasObj, VELA_DTO_LIST_TYPE);
     }
 
-    /**
-     * Inserta batch de velas directamente en BD usando JDBC sin ORM.
-     * ON DUPLICATE KEY UPDATE maneja solapamiento automáticamente.
-     */
-    private int guardarBatchVelas(List<Object[]> batch) {
-        if (batch.isEmpty()) {
-            return 0;
-        }
-        int insertadas = executePlainInsertBatch(batch);
-        log.debug("Batch inserted: {} records", batch.size());
-        return insertadas;
-    }
-
-    private int executePlainInsertBatch(@org.springframework.lang.NonNull List<Object[]> batch) {
+    private int insertarLote(@org.springframework.lang.NonNull List<Object[]> batch) {
         try {
-            int[] results = jdbcTemplate.batchUpdate(SQL_INSERT_VELA_PLAIN, batch);
-            return (int) Arrays.stream(results).filter(r -> r > 0).count();
+            jdbcTemplate.batchUpdate(SQL_UPSERT_VELA, batch);
+            // Con ON DUPLICATE KEY MySQL devuelve 1/2/0 según insertó, actualizó o no cambió nada: no vale como
+            // recuento. Cuenta las filas enviadas, que es lo que el log y el spinner dicen ("velas sincronizadas").
+            return batch.size();
         } catch (Exception e) {
             log.error("Error inserting batch of {} records: {}", batch.size(), e.getMessage());
             throw new DataFetchException("Batch insert failed", e);
@@ -588,6 +588,11 @@ public class FetchService implements FetchMarketDataUseCase {
     /** Tope de espera entre reintentos de una página: un 418 (baneo) puede pedir horas y no se espera. */
     private static final long MAX_ESPERA_REINTENTO_MS = 60_000L;
 
+    /**
+     * Una página de velas. Se reintenta (MAX_RETRIES, 1 s, 2 s, 4 s o el Retry-After de Binance) lo que puede
+     * arreglarse solo: red caída o timeout, 429/418/5xx y un cuerpo que no es la lista de velas (HTML de un
+     * proxy, JSON cortado). Un 4xx (símbolo inválido, parámetros) falla a la primera, con el code/msg de Binance.
+     */
     JsonArray requestKlines(HttpClient client,
             String symbol,
             String timeframe,
@@ -596,33 +601,69 @@ public class FetchService implements FetchMarketDataUseCase {
         URI uri = buildKlinesUri(symbol, timeframe, startTime, endTime);
         HttpRequest request = HttpRequest.newBuilder(uri).GET().timeout(BINANCE_HTTP_TIMEOUT).build();
         for (int intento = 1; ; intento++) {
-            HttpResponse<String> response = enviar(client, request);
-            int status = response.statusCode();
-            if (status == 200) {
-                return JsonParser.parseString(response.body()).getAsJsonArray();
+            long espera = 1000L << (intento - 1);
+            String fallo;
+            try {
+                HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+                int status = response.statusCode();
+                if (status == 200) {
+                    JsonArray klines = comoLista(response.body());
+                    if (klines != null) {
+                        return klines;
+                    }
+                    fallo = "respuesta que no es una lista de velas: " + recortar(response.body());
+                } else if (status == 429 || status == 418 || status >= 500) {
+                    espera = esperaReintentoMs(response, intento);
+                    if (espera > MAX_ESPERA_REINTENTO_MS) {
+                        throw new DataFetchException("Binance returned HTTP " + status + " con Retry-After de "
+                                + espera / 1000 + " s: no se espera" + detalleBinance(response.body()));
+                    }
+                    fallo = "HTTP " + status;
+                } else {
+                    throw new DataFetchException("Binance returned HTTP " + status + detalleBinance(response.body()));
+                }
+            } catch (IOException e) {
+                // Un timeout o un corte de red no es una interrupción: marcarla rompía las operaciones bloqueantes siguientes.
+                fallo = "error de red: " + e;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new DataFetchException("Interrupted requesting klines for range", e);
             }
-            // 429/418 = límite de peticiones, 5xx = fallo transitorio: se reintenta respetando Retry-After.
-            boolean transitorio = status == 429 || status == 418 || status >= 500;
-            long espera = esperaReintentoMs(response, intento);
-            if (!transitorio || intento >= MAX_RETRIES || espera > MAX_ESPERA_REINTENTO_MS) {
-                throw new DataFetchException("Binance returned HTTP " + status);
+            if (intento >= MAX_RETRIES) {
+                throw new DataFetchException("Binance sigue fallando tras " + intento + " intentos (" + fallo + ")");
             }
-            log.warn("Binance devolvió HTTP {} para {} [{}]: reintento {}/{} en {} ms",
-                    status, symbol, timeframe, intento, MAX_RETRIES, espera);
+            log.warn("Binance para {} [{}]: {}; reintento {}/{} en {} ms",
+                    symbol, timeframe, fallo, intento, MAX_RETRIES, espera);
             pausar(espera);
         }
     }
 
-    private HttpResponse<String> enviar(HttpClient client, HttpRequest request) {
+    /** El cuerpo como lista JSON, o null si no lo es. */
+    private static JsonArray comoLista(String body) {
         try {
-            return client.send(request, HttpResponse.BodyHandlers.ofString());
-        } catch (IOException e) {
-            // Un timeout de red no es una interrupción: marcarla rompía las operaciones bloqueantes siguientes.
-            throw new DataFetchException("Error requesting klines for range", e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new DataFetchException("Interrupted requesting klines for range", e);
+            JsonElement parsed = JsonParser.parseString(body);
+            return parsed.isJsonArray() ? parsed.getAsJsonArray() : null;
+        } catch (JsonParseException e) {
+            return null;
         }
+    }
+
+    private static String recortar(String body) {
+        String limpio = body == null ? "" : body.strip().replaceAll("\\s+", " ");
+        return limpio.length() > 100 ? limpio.substring(0, 100) + "..." : limpio;
+    }
+
+    /** « (code=-1121: Invalid symbol.)» si el cuerpo es el error JSON de Binance; vacío si no. */
+    private static String detalleBinance(String body) {
+        try {
+            JsonObject error = JsonParser.parseString(body).getAsJsonObject();
+            if (error.has("code") && error.has("msg")) {
+                return " (code=" + error.get("code").getAsString() + ": " + error.get("msg").getAsString() + ")";
+            }
+        } catch (JsonParseException | IllegalStateException | NullPointerException e) {
+            log.debug("Cuerpo de error sin formato de Binance: {}", recortar(body));
+        }
+        return "";
     }
 
     /** Retry-After en segundos (si es una fecha HTTP no se interpreta); sin él, 1 s, 2 s, 4 s... */
@@ -649,14 +690,7 @@ public class FetchService implements FetchMarketDataUseCase {
                 + "&startTime=" + startTime
                 + "&endTime=" + endTime
                 + "&limit=" + BINANCE_PAGE_LIMIT;
-        return URI.create(BINANCE_KLINES_URL + "?" + query);
-    }
-
-    private long resolveIntervalMillisStrict(String interval) {
-        return Timeframe.buscar(interval)
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "Timeframe no soportado para fetchRange: " + interval))
-                .millis();
+        return URI.create(klinesUrl + "?" + query);
     }
 
     /** Un timeframe no soportado falla: antes caía a 1 min y la detección de huecos re-descargaba todo cada vez. */
