@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 from ipc_protocol import read_request_payload
 from model_loader import NEUTRAL, decode_deep_learning, load_model
-from risk_management import PositionTracker, signal_actions, strategy_levels
+from risk_management import PositionTracker, strategy_levels
 from rt_stream import kline_events
 from shared_utils import (
     buffer_is_contiguous,
@@ -263,7 +263,7 @@ async def run_symbol(
     def emit_exit(price: float, reason: str, timestamp: int) -> None:
         """Cierra la posición abierta por stop u objetivo y se lo cuenta a Java."""
         exit_action = "COVER" if tracker.side == "short" else "SELL"
-        tracker.close()
+        tracker.close(stopped_at=timestamp)
         _emit_signal(symbol, exit_action, timeframe, {"close": price, "timestamp": timestamp},
                      model_name, is_real, reason=reason)
 
@@ -336,8 +336,8 @@ async def run_symbol(
             # El modelo predice subida (BUY) o bajada (SELL): según la posición abierta, la subida compra
             # o cubre un corto, y la bajada vende un largo o abre un corto (si la estrategia los permite).
             shorts = bool(getattr(strategy, "allow_short", False))
-            actions = signal_actions(tracker.side, action == "BUY", action == "SELL",
-                                     shorts and action == "SELL", shorts and action == "BUY")
+            actions = tracker.actions(int(k["t"]), action == "BUY", action == "SELL",
+                                      shorts and action == "SELL", shorts and action == "BUY")
             row = None
             for act in actions:
                 levels = None

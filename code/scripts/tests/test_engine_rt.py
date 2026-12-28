@@ -247,7 +247,7 @@ def test_si_el_rest_falla_se_sigue_con_el_stream(monkeypatch):
 
 # ── Stop y objetivo protegen la posición (gestión de riesgo) ────────────────
 
-def _signals(monkeypatch, capsys, strategy, messages, open_position=None):
+def _signals(monkeypatch, capsys, strategy, messages, open_position=None, mode="close"):
     monkeypatch.setattr(engine_rt, "load_strategy_by_path", lambda *a, **k: strategy)
     monkeypatch.setattr(rt_stream.websockets, "connect", lambda url: _FakeWS(messages))
 
@@ -257,7 +257,7 @@ def _signals(monkeypatch, capsys, strategy, messages, open_position=None):
     monkeypatch.setattr(engine_rt.asyncio, "sleep", fake_sleep)
     with pytest.raises(_Stop):
         asyncio.run(engine_rt.run_symbol("BTCUSDT", "1m", "x.py", 1000.0, 0.02, False,
-                                         open_position=open_position))
+                                         open_position=open_position, signal_mode=mode))
     return [json.loads(ln.split("\t", 1)[1]) for ln in capsys.readouterr().out.splitlines()
             if ln.startswith("SIGNAL")]
 
@@ -380,3 +380,53 @@ def test_un_giro_de_largo_a_corto_emite_sell_y_short_seguidos(monkeypatch, capsy
 
     assert [s["action"] for s in senales] == ["SELL", "SHORT"]
     assert senales[1]["stop_loss"] == "105.0"
+
+
+# ── Tras un stop u objetivo no se reentra en la misma vela, como en el backtest (#157) ──
+
+@pytest.mark.parametrize("mode", engine_rt.SIGNAL_MODES)
+@pytest.mark.parametrize(("precio", "motivo"), [(94.0, "STOP"), (112.0, "TARGET")])
+def test_no_se_reentra_en_la_vela_del_stop_o_del_objetivo(monkeypatch, capsys, mode, precio, motivo):
+    mensajes = [_tick(2000, False), _tick(2000, False, precio), _tick(2000, True),
+                _tick(3000, False), _tick(3000, True)]
+
+    senales = _signals(monkeypatch, capsys, _SoloCompra(), mensajes, {"stop": 95.0, "take_profit": 110.0}, mode)
+
+    assert [(s["action"], s["reason"], s["timestamp"] // 60) for s in senales] == [
+        ("SELL", motivo, 2000), ("BUY", "SIGNAL", 3000)]
+
+
+def test_un_corto_tampoco_reentra_en_la_vela_de_su_stop(monkeypatch, capsys):
+    mensajes = [_tick(2000, False, 106.0), _tick(2000, True), _tick(3000, True)]
+    posicion = {"stop": 105.0, "take_profit": 90.0, "side": "SHORT"}
+
+    senales = _signals(monkeypatch, capsys, _SoloCorto(), mensajes, posicion)
+
+    assert [(s["action"], s["timestamp"] // 60) for s in senales] == [("COVER", 2000), ("SHORT", 3000)]
+
+
+def test_no_se_reentra_en_la_vela_perdida_en_la_que_salto_el_stop(monkeypatch, capsys):
+    """Tras reconectar, el REST ya da la vela 2 por cerrada y su mensaje de cierre llega después del sembrado."""
+    def vela(i, low):
+        return {"timestamp": i * MINUTE_MS, "open": 100.0, "high": 100.0, "low": low, "close": 100.0, "volume": 1.0}
+
+    sembrados = iter([[vela(1, 100.0)], [vela(1, 100.0), vela(2, 94.0)]])
+    conexiones = iter([[_tick(2000, False)], [_tick(2000, True), _tick(3000, True)]])
+    monkeypatch.setattr(engine_rt, "load_strategy_by_path", lambda *a, **k: _SoloCompra())
+    monkeypatch.setattr(engine_rt, "fetch_recent_klines", lambda *a, **k: next(sembrados))
+    monkeypatch.setattr(rt_stream.websockets, "connect", lambda url: _FakeWS(next(conexiones)))
+    cortes: list = []
+
+    async def fake_sleep(delay):
+        cortes.append(delay)
+        if len(cortes) == 2:
+            raise _Stop
+
+    monkeypatch.setattr(engine_rt.asyncio, "sleep", fake_sleep)
+    with pytest.raises(_Stop):
+        asyncio.run(engine_rt.run_symbol("BTCUSDT", "1m", "x.py", 1000.0, 0.02, False,
+                                         open_position={"stop": 95.0, "take_profit": 110.0}))
+    senales = [json.loads(ln.split("\t", 1)[1]) for ln in capsys.readouterr().out.splitlines()
+               if ln.startswith("SIGNAL")]
+
+    assert [(s["action"], s["timestamp"] // 60) for s in senales] == [("SELL", 2000), ("BUY", 3000)]
