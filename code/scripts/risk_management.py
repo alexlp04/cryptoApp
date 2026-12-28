@@ -123,11 +123,14 @@ class PositionTracker:
     shortcut: si Java rechaza una apertura (límite de riesgo, fondos), el tracker la da por abierta hasta su
     primera salida; la señal de cierre que emita Java la ignora por no haber posición. Subir a un canal
     de confirmación Java -> Python si esos rechazos se vuelven frecuentes.
+    shortcut: la vela del último stop solo vive en memoria; si el proceso se reinicia dentro de esa misma vela
+    puede reentrar. Pasarla en open_positions si los reinicios a mitad de vela se vuelven habituales.
     """
 
     def __init__(self, positions: dict | None = None):
         self._levels: tuple[float, float] | None = None
         self._side: str | None = None
+        self._stopped_at: int | None = None  # vela de la última salida por stop u objetivo
         if positions:
             self.open(float(positions["stop"]), float(positions["take_profit"]),
                       "short" if positions.get("side") == "SHORT" else "long")
@@ -145,9 +148,18 @@ class PositionTracker:
         self._levels = (stop, take_profit)
         self._side = side
 
-    def close(self) -> None:
+    def close(self, stopped_at: int | None = None) -> None:
+        """stopped_at: timestamp de la vela en la que saltó el stop o el objetivo (None si cierra la estrategia)."""
         self._levels = None
         self._side = None
+        if stopped_at is not None:
+            self._stopped_at = stopped_at
+
+    def actions(self, candle_ts: int, buy: bool, sell: bool, short: bool = False, cover: bool = False) -> list[str]:
+        """signal_actions para la posición abierta. Tras un stop u objetivo no se reentra en esa vela, como en el backtest."""
+        if candle_ts == self._stopped_at:
+            return []
+        return signal_actions(self._side, buy, sell, short, cover)
 
     def protective_exit_in_candle(self, open_: float, high: float, low: float) -> tuple[float, str] | None:
         """(precio de salida, motivo) si el rango de una vela ya cerrada tocó el stop o el objetivo.
