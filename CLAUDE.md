@@ -59,7 +59,7 @@ mvn test          # JUnit + H2 (572 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 401 tests
+pytest code/scripts/tests -q   # 406 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
 ```
@@ -241,6 +241,10 @@ binarios de scikit-learn y el backtest usa el argmax; el RT omite la predicción
 backtest los rellena con 0; el SVM final se guarda sin `predict_proba` (`probability=False`), así que en RT decide
 sin umbral de confianza, igual que el backtest. Los modelos Keras decodifican su salida con una sola función
 (`model_loader.decode_deep_learning`) en backtest y RT; los modelos se cargan desde `model_loader.py`.
+
+El SVM y la regresión logística se guardan como `Pipeline` con su `StandardScaler`, ajustado solo con el train, así que
+backtest y vivo escalan igual sin código aparte. Ojo al añadir otro modelo en `Pipeline`: los pesos de clase solo llegan
+con el prefijo del paso (`_sample_weight_fit_kwargs`). Los árboles no necesitan escalado.
 
 Cada modelo entrenado deja en su `.metadata.json` un bloque `provenance` (git, momento, rango de datos, métricas).
 

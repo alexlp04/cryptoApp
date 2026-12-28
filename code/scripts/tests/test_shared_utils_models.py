@@ -17,7 +17,7 @@ def test_learning_rate_llega_a_los_modelos_de_boosting(model_type):
 def test_learning_rate_se_sigue_filtrando_en_modelos_que_no_lo_aceptan():
     model = build_sklearn_model("logistic_regression", {"learning_rate": 0.29, "epochs": 5})
 
-    assert "learning_rate" not in model.get_params()
+    assert "model__learning_rate" not in model.get_params()
 
 
 def test_peso_de_clase_se_aplica_una_sola_vez():
@@ -57,3 +57,32 @@ def test_load_strategy_by_name_no_importa_modulos_arbitrarios(nombre):
 
     with pytest.raises(ValueError):
         shared_utils.load_strategy_by_name(nombre)
+
+
+# ── Escalado del SVM y la regresión logística (#32) ─────────────────────────
+
+def _datos_desbalanceados():
+    rng = np.random.default_rng(3)
+    y = (rng.random(400) < 0.15).astype(int)
+    return rng.normal(0, 1, (400, 2)) + 0.8 * y[:, None], y
+
+
+@pytest.mark.parametrize("model_type", ["svm", "logistic_regression"])
+def test_la_escala_de_una_feature_no_cambia_las_predicciones(model_type):
+    x, y = _datos_desbalanceados()
+    en_tanto_por_uno = x * [1.0, 0.001]  # un retorno (0,001) junto a un indicador de rango normal
+
+    normal = fit_sklearn_model(model_type, {}, x, y).predict(x)
+    escalada = fit_sklearn_model(model_type, {}, en_tanto_por_uno, y).predict(en_tanto_por_uno)
+
+    assert (normal == escalada).mean() > 0.99
+
+
+@pytest.mark.parametrize("model_type", ["svm", "logistic_regression"])
+def test_los_pesos_de_clase_llegan_al_modelo_a_traves_del_pipeline(model_type):
+    x, y = _datos_desbalanceados()
+
+    sin_pesos = fit_sklearn_model(model_type, {}, x, y).predict(x)
+    con_pesos = fit_sklearn_model(model_type, {}, x, y, class_weight={0: 0.6, 1: 3.3}).predict(x)
+
+    assert con_pesos.sum() > 2 * max(sin_pesos.sum(), 1)  # la clase rara pesa más: se predice más

@@ -47,4 +47,5 @@ def test_el_catalogo_se_lee_y_no_esta_vacio():
 def test_cada_hiperparametro_anunciado_llega_al_modelo(model, param, value):
     estimator = build_sklearn_model(model, {param: _coerce(value)}, prefer_gpu=False)
 
+    estimator = getattr(estimator, "named_steps", {}).get("model", estimator)  # SVM: va en un Pipeline con escalador
     assert estimator.get_params()[param] == _coerce(value)
