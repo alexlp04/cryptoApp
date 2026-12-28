@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 import engine_train
+import joblib
 import numpy as np
 import pandas as pd
 import pytest
@@ -84,3 +85,11 @@ def test_un_payload_incompleto_falla_con_un_error_explicito(entrenar, cambio, me
     salida = entrenar(_payload(**cambio))
 
     assert salida["exit"] == 1 and mensaje.lower() in salida["error"].lower()
+
+
+def test_el_escalador_del_svm_se_ajusta_solo_con_el_train_y_viaja_en_el_modelo(entrenar, tmp_path):
+    body = entrenar(_payload(model_type="svm", hyperparameters={}))["body"]
+
+    modelo = joblib.load(tmp_path / "models" / "svm_1h_BTCUSDT_StressTestStrategy.pkl")
+    assert modelo.named_steps["scaler"].n_samples_seen_ == body["data_info"]["velas_entrenamiento"]
+    assert modelo.feature_cols == body["feature_cols"]

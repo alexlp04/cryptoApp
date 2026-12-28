@@ -255,7 +255,8 @@ def _prepare_svm_fit_params(params: dict[str, Any]) -> dict[str, Any]:
     # para el entrenamiento final, puede dejar el proceso más de una hora sin emitir logs.
     fit_params["probability"] = False
     fit_params.setdefault("cache_size", 512)
-    fit_params.setdefault("max_iter", 2000)
+    # Con 2000 no convergía ningún SVM; con 100 000, todos salvo los de C extremo (<10 s con 7000 filas).
+    fit_params.setdefault("max_iter", 100_000)
     return fit_params
 
 
