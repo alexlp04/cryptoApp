@@ -146,7 +146,7 @@ def test_metric_average_es_binary_solo_con_etiquetas_0_1():
 
     assert metric_average(np.array([0, 1]), np.array([1, 1])) == "binary"
     # 3 clases entrenadas pero test ⊂ {0, 2}: pos_label=1 no existe → no puede ser binary
-    assert metric_average(np.array([0, 2]), np.array([2, 0])) == "weighted"
+    assert metric_average(np.array([0, 2]), np.array([2, 0])) == "macro"
 
 
 def test_contiguous_classes():
@@ -241,7 +241,7 @@ class _FakeKeras:
     def __init__(self, raw):
         self._raw = np.asarray(raw)
 
-    def predict(self, x, verbose=0):
+    def predict(self, x, batch_size=None, verbose=0):
         return self._raw
 
 
@@ -470,3 +470,27 @@ def test_main_rechaza_un_tipo_de_modelo_desconocido(optimizar):
     salida = optimizar(_optimize_payload(model_type="adivino"))
 
     assert salida["exit"] == 1 and "no reconocido" in salida["error"]
+
+
+def test_los_pesos_de_clase_de_cada_fold_no_ven_su_validacion(optimizar, monkeypatch):
+    import engine_optimize as eo
+    vistos: list[tuple] = []
+    real = eo.fit_sklearn_model
+
+    def espia(model_type, params, x, y, class_weight=None):
+        vistos.append((np.asarray(y), class_weight))
+        return real(model_type, params, x, y, class_weight=class_weight)
+
+    monkeypatch.setattr(eo, "fit_sklearn_model", espia)
+    assert optimizar(_optimize_payload(n_trials=1))["tipo"] == "OPTIMIZE_RESPONSE"
+
+    assert len(vistos) == 3  # dos folds y el modelo final
+    for y, pesos in vistos:
+        assert pesos == pytest.approx(eo._balanced_class_weight(y))
+
+
+def test_el_resultado_de_optimizar_trae_f1_de_train_y_baseline(optimizar):
+    finales = optimizar(_optimize_payload(n_trials=1))["body"]["final_metrics"]
+
+    assert {"f1", "f1_train", "f1_baseline"} <= finales.keys()
+    assert finales["f1_train"] > finales["f1_baseline"]

@@ -59,7 +59,7 @@ mvn test          # JUnit + H2 (572 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 406 tests
+pytest code/scripts/tests -q   # 410 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
 ```
@@ -245,6 +245,10 @@ sin umbral de confianza, igual que el backtest. Los modelos Keras decodifican su
 El SVM y la regresión logística se guardan como `Pipeline` con su `StandardScaler`, ajustado solo con el train, así que
 backtest y vivo escalan igual sin código aparte. Ojo al añadir otro modelo en `Pipeline`: los pesos de clase solo llegan
 con el prefijo del paso (`_sample_weight_fit_kwargs`). Los árboles no necesitan escalado.
+
+Evaluación: con 3 clases el F1 es **macro** (con el ponderado ganaba predecir siempre neutral); `train` y `optimize`
+enseñan el F1 de test, el de train (sobreajuste) y el del baseline sin modelo (`baseline_f1`), y avisan si no lo supera.
+En la validación cruzada los pesos de clase salen solo del train de cada fold.
 
 Cada modelo entrenado deja en su `.metadata.json` un bloque `provenance` (git, momento, rango de datos, métricas).
 

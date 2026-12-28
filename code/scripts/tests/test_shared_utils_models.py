@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from shared_utils import build_sklearn_model, fit_sklearn_model
+from shared_utils import baseline_f1, build_sklearn_model, fit_sklearn_model, metric_average
 
 
 @pytest.mark.parametrize("model_type", ["xgboost", "lightgbm"])
@@ -86,3 +86,18 @@ def test_los_pesos_de_clase_llegan_al_modelo_a_traves_del_pipeline(model_type):
     con_pesos = fit_sklearn_model(model_type, {}, x, y, class_weight={0: 0.6, 1: 3.3}).predict(x)
 
     assert con_pesos.sum() > 2 * max(sin_pesos.sum(), 1)  # la clase rara pesa más: se predice más
+
+
+def test_predecir_siempre_la_clase_mayoritaria_no_puede_parecer_un_buen_modelo():
+    from sklearn.metrics import f1_score
+    y = np.array([1] * 90 + [0] * 5 + [2] * 5)
+    siempre_neutral = np.ones_like(y)
+
+    assert f1_score(y, siempre_neutral, average=metric_average(y), zero_division=0) < 0.34
+
+
+def test_el_baseline_es_el_mejor_de_mayoritaria_y_azar():
+    y = np.array([1] * 90 + [0] * 5 + [2] * 5)
+
+    assert 0.3 < baseline_f1(y, y, "macro") < 0.45
+    assert baseline_f1(np.zeros(10, int), np.ones(10, int), "binary") == 0.0  # nunca vio la clase del test
