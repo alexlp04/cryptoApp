@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -77,5 +78,23 @@ class SchemaMigrationMySqlIntegrationTest {
                 Integer.class);
 
         assertEquals(3, encontradas, "Faltan columnas de cierre en posicion");
+    }
+
+    @Test
+    @DisplayName("Un lote viaja como un solo INSERT, no fila a fila (#168)")
+    void elLoteViajaEnUnaSentencia() {
+        long antes = insertsDeLaSesion();
+
+        jdbc.batchUpdate("INSERT INTO cobertura_velas (symbol, time_interval, cubierto_desde) VALUES (?, ?, ?) "
+                + "ON DUPLICATE KEY UPDATE cubierto_desde = VALUES(cubierto_desde)",
+                IntStream.range(0, 100).mapToObj(i -> new Object[] {"LOTE" + i, "1m", i}).toList());
+
+        assertEquals(1, insertsDeLaSesion() - antes);
+        assertEquals(100, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM cobertura_velas WHERE symbol LIKE 'LOTE%'", Integer.class));
+    }
+
+    private long insertsDeLaSesion() {
+        return jdbc.queryForObject("SHOW SESSION STATUS LIKE 'Com_insert'", (rs, n) -> rs.getLong("Value"));
     }
 }

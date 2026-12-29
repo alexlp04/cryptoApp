@@ -290,6 +290,8 @@ El stream de velas de los dos motores RT lo lleva `rt_stream.kline_events`; el R
   en alguna saltó el stop o el objetivo de la posición abierta, se emite la salida con la fecha de esa vela. Si el REST
   falla al resembrar, se reintenta en la siguiente vela, y mientras el buffer tenga huecos la estrategia **no se evalúa**
   (los indicadores saldrían distintos a los del backtest).
+- **Velocidad:** el histórico se baja con 10 peticiones a la vez (un año de 1m, unos 20 s). `rewriteBatchedStatements`, en
+  `application.properties`, hace que cada lote vaya a MySQL en un solo `INSERT`: sin él son 10 000, con un fsync cada uno.
 - **Java (`FetchService.fetchRange`, relleno de huecos de la base):** mismas reglas que el REST de Python — reintenta
   red caída, 429/418/5xx (con `Retry-After`, sin esperar más de 60 s) y cuerpos que no son la lista de velas; un 4xx
   falla a la primera con el `code`/`msg` de Binance; una fila rota es un `DataFetchException` y lo ya descargado se
