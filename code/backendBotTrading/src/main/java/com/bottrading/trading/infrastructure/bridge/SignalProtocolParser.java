@@ -1,10 +1,14 @@
 package com.bottrading.trading.infrastructure.bridge;
 
+import java.util.HashMap;
+import java.util.Map;
+
 import org.springframework.stereotype.Service;
 
 import com.bottrading.trading.infrastructure.bridge.SignalDTO;
 import com.bottrading.shared.exceptions.SignalProcessingException;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import lombok.extern.slf4j.Slf4j;
@@ -21,6 +25,7 @@ public class SignalProtocolParser {
 
     private static final String SIGNAL_PREFIX = "SIGNAL\t";
     private static final String HEARTBEAT_PREFIX = "HEARTBEAT";
+    private static final String HEARTBEAT_JSON_PREFIX = "HEARTBEAT\t";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     /**
@@ -39,6 +44,29 @@ public class SignalProtocolParser {
             log.info("PYLOG [{}]: {}", instanciaId, line);
             return null;
         }
+    }
+
+    /**
+     * Hasta qué hora (ms UTC) dice un latido que se ha vigilado cada moneda. Vacío si la línea no es un latido,
+     * no lo dice o su JSON está roto.
+     */
+    public Map<String, Long> vigiladaHasta(String line) {
+        String trimmedLine = line.trim();
+        if (!trimmedLine.startsWith(HEARTBEAT_JSON_PREFIX)) {
+            return Map.of();
+        }
+        Map<String, Long> vigiladaHasta = new HashMap<>();
+        try {
+            JsonNode latido = MAPPER.readTree(trimmedLine.substring(HEARTBEAT_JSON_PREFIX.length()));
+            latido.path("watched_until").fields().forEachRemaining(moneda -> {
+                if (moneda.getValue().isIntegralNumber()) {
+                    vigiladaHasta.put(moneda.getKey(), moneda.getValue().asLong());
+                }
+            });
+        } catch (JsonProcessingException e) {
+            log.warn("Latido con JSON roto (se ignora): {} - {}", trimmedLine, e.getMessage());
+        }
+        return vigiladaHasta;
     }
 
     /**

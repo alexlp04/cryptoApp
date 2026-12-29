@@ -62,9 +62,15 @@ public interface StrategyLifecycleUseCase {
      */
     void pausarPorApagado();
 
-    /** Al arrancar: reanuda las DETENIDA marcadas para reanudar (las que estaban en marcha al apagar o caer). */
+    /**
+     * Reanuda las DETENIDA marcadas para reanudar (las que estaban en marcha al apagar o caer). Se llama al arrancar
+     * y después periódicamente, por si alguna no pudo.
+     */
     void reanudarMarcadas();
 
     /** Estrategias que ahora mismo tienen un proceso en tiempo real vivo (para el estado de salud). */
     java.util.Set<Long> idsConProceso();
+
+    /** Monedas de cada estrategia en marcha que llevan demasiado tiempo sin datos (para el estado de salud). */
+    java.util.Map<Long, java.util.List<String>> simbolosSinDatos();
 }

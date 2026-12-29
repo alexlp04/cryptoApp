@@ -136,7 +136,7 @@ public class PaperTradingService implements ProcessSignalUseCase {
                             throw new ValidationException("Se ha abierto una posición en " + pos.getSimbolo()
                                     + " mientras se terminaba la estrategia: vuelve a intentarlo");
                         }
-                        cerrar(e, pos, precio, "TERMINATED");
+                        cerrar(e, pos, precio, "TERMINATED", Instant.now());
                     }
                     accountingService.closeStrategy(e.getWalletAsociada(), e.getId());
                     log.info("Estrategia {} TERMINADA (fondos retornados)", e.getId());
@@ -245,10 +245,15 @@ public class PaperTradingService implements ProcessSignalUseCase {
             return;
         }
 
-        cerrar(e, pos, signal.getPrice(), signal.getReason() != null ? signal.getReason() : "SIGNAL");
+        // El timestamp de la señal es el inicio de la vela: no dice cuándo se cerró. occurredAt sí.
+        Instant fechaCierre = signal.getOccurredAt() != null
+                ? Instant.ofEpochMilli(signal.getOccurredAt())
+                : Instant.now();
+
+        cerrar(e, pos, signal.getPrice(), signal.getReason() != null ? signal.getReason() : "SIGNAL", fechaCierre);
     }
 
-    private void cerrar(InstanciaEstrategia e, Posicion pos, BigDecimal precio, String motivo) {
+    private void cerrar(InstanciaEstrategia e, Posicion pos, BigDecimal precio, String motivo, Instant fechaCierre) {
         boolean ordenLimite = "TARGET".equals(motivo);
         BigDecimal precioSalida = pos.getLado() == Lado.LONG
                 ? ExecutionCosts.precioVenta(precio, ordenLimite)
@@ -264,7 +269,7 @@ public class PaperTradingService implements ProcessSignalUseCase {
         pos.setPrecioSalida(precioSalida);
         pos.setComisiones(comisiones);
         pos.setPnl(pnlNeto);
-        pos.setFechaCierre(Instant.now());
+        pos.setFechaCierre(fechaCierre);
         posicionRepo.save(pos);
         log.info("[{}] Cierre {} {} @ {} ({}; PnL neto {}, comisiones {})", e.getId(), pos.getLado(), pos.getSimbolo(),
                 precioSalida, motivo, pnlNeto, comisiones);

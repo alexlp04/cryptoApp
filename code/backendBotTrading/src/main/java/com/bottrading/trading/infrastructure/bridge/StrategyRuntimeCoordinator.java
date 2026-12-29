@@ -42,6 +42,7 @@ public class StrategyRuntimeCoordinator {
     private final ProcessSignalUseCase paperTradingService;
     private final PythonBridgeFacade pythonBridgeFacade;
     private final PosicionRepositoryPort posicionRepo;
+    private final RegistroVigilancia registroVigilancia;
 
     /** Sin salida inicial en este plazo => el proceso no llegó a arrancar. */
     private static final long STARTUP_TIMEOUT_MS = 90_000L;
@@ -54,15 +55,17 @@ public class StrategyRuntimeCoordinator {
     private static final long RESTART_BASE_DELAY_MS = 5_000L;
     /** Tope del retraso de reinicio. */
     private static final long RESTART_MAX_DELAY_MS = 300_000L;
-    /** Máximo de reinicios consecutivos sin estabilizar antes de abortar. */
-    private static final int MAX_CONSECUTIVE_RESTARTS = 5;
-    /** Uptime a partir del cual una ejecución se considera estable y resetea el crash-loop. */
+    /** Uptime a partir del cual una ejecución se considera estable y reinicia la espera. */
     private static final long STABLE_UPTIME_MS = 120_000L;
 
-    private final Map<Long, Future<?>> runtimeThreads = new ConcurrentHashMap<>();
+    /** Margen para que, al apagar, los hilos destruyan el proceso que aún estuvieran arrancando. */
+    private static final long SHUTDOWN_WAIT_SECONDS = 5L;
 
-    /** Estrategias cuya parada fue solicitada explícitamente (no deben reiniciarse). */
-    private final Set<Long> stopRequested = ConcurrentHashMap.newKeySet();
+    /** La ejecución registrada de cada estrategia. */
+    private final Map<Long, Ejecucion> ejecuciones = new ConcurrentHashMap<>();
+
+    private long restartBaseDelayMs = RESTART_BASE_DELAY_MS;
+    private long restartMaxDelayMs = RESTART_MAX_DELAY_MS;
 
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
@@ -72,13 +75,21 @@ public class StrategyRuntimeCoordinator {
             SignalRetryQueueService retryQueueService,
             ProcessSignalUseCase paperTradingService,
             PythonBridgeFacade pythonBridgeFacade,
-            PosicionRepositoryPort posicionRepo) {
+            PosicionRepositoryPort posicionRepo,
+            RegistroVigilancia registroVigilancia) {
         this.processSupervisor = processSupervisor;
         this.signalParser = signalParser;
         this.retryQueueService = retryQueueService;
         this.paperTradingService = paperTradingService;
         this.pythonBridgeFacade = pythonBridgeFacade;
         this.posicionRepo = posicionRepo;
+        this.registroVigilancia = registroVigilancia;
+    }
+
+    /** Solo para los tests: las esperas reales llegan a los 5 minutos. */
+    void acortarEsperasDeReinicio(long baseDelayMs, long maxDelayMs) {
+        this.restartBaseDelayMs = baseDelayMs;
+        this.restartMaxDelayMs = maxDelayMs;
     }
 
     /** Stop y objetivo (como double: msgpack no admite cualquier BigDecimal) de lo abierto en cada símbolo. */
@@ -100,76 +111,73 @@ public class StrategyRuntimeCoordinator {
     public void ejecutarTradeEnTiempoReal(InstanciaEstrategia instancia, List<String> symbols) {
         // compute es atómico por clave: no se lanzan dos procesos para la misma instancia ni puede
         // gestionarCierre (remove) adelantarse al registro del hilo si este termina enseguida.
-        runtimeThreads.compute(instancia.getId(), (id, actual) -> {
-            if (actual != null && !actual.isDone()) {
+        ejecuciones.compute(instancia.getId(), (id, actual) -> {
+            if (actual != null) {
                 log.warn("La estrategia {} ya tiene un runtime en marcha: no se lanza otro", id);
                 return actual;
             }
             log.info("Hilo de ejecución lanzado para estrategia {}", id);
-            return executor.submit(() -> runEngineRT(instancia, symbols));
+            registroVigilancia.iniciar(id, symbols);
+            Ejecucion nueva = new Ejecucion();
+            // execute y no submit: al cancelar un Future el ejecutor deja de esperar a su hilo al apagar.
+            executor.execute(() -> runEngineRT(nueva, instancia, symbols));
+            return nueva;
         });
     }
 
     /**
      * Supervisor de ejecución 24/7: mantiene la estrategia viva reiniciando el
-     * proceso Python con backoff exponencial si cae de forma anómala, hasta que
-     * (a) el usuario la detiene, (b) termina limpiamente, o (c) entra en un
-     * crash-loop y se supera el máximo de reinicios (se aborta y liquida).
+     * proceso Python con backoff exponencial cada vez que termina sin que se le haya
+     * pedido (también con código 0: el motor no tiene un final normal), hasta que
+     * el usuario la detiene. Un fallo técnico nunca vende ni termina nada.
      */
-    private void runEngineRT(InstanciaEstrategia instancia, List<String> symbols) {
+    private void runEngineRT(Ejecucion ejecucion, InstanciaEstrategia instancia, List<String> symbols) {
+        ejecucion.hilo = Thread.currentThread();
         Long id = instancia.getId();
-        stopRequested.remove(id);
         RestartBackoffPolicy backoff = new RestartBackoffPolicy(
-                RESTART_BASE_DELAY_MS, RESTART_MAX_DELAY_MS, MAX_CONSECUTIVE_RESTARTS, STABLE_UPTIME_MS);
-        boolean abortadoPorCrashLoop = false;
+                restartBaseDelayMs, restartMaxDelayMs, STABLE_UPTIME_MS);
 
-        while (!isStopRequested(id) && !Thread.currentThread().isInterrupted()) {
-            long runStart = System.currentTimeMillis();
-            boolean crashed = runOneProcess(instancia, symbols);
-            long uptimeMs = System.currentTimeMillis() - runStart;
+        try {
+            while (!ejecucion.paradaPedida && !Thread.currentThread().isInterrupted()) {
+                long runStart = System.currentTimeMillis();
+                runOneProcess(ejecucion, instancia, symbols);
+                long uptimeMs = System.currentTimeMillis() - runStart;
 
-            if (isStopRequested(id) || Thread.currentThread().isInterrupted()) {
-                break;                      // parada intencional durante la ejecución
-            }
-            if (!crashed) {
-                break;                      // terminó por sí mismo sin error: no reiniciar en bucle
-            }
+                if (ejecucion.paradaPedida || Thread.currentThread().isInterrupted()) {
+                    break;                      // parada intencional durante la ejecución
+                }
 
-            long delayMs = backoff.onRunEnded(uptimeMs);
-            if (delayMs < 0) {
-                abortadoPorCrashLoop = true;
-                log.error("Estrategia {}: {} reinicios consecutivos sin estabilizar. Abortando y liquidando.",
-                        id, backoff.consecutiveRestarts());
-                break;
+                long delayMs = backoff.onRunEnded(uptimeMs);
+                log.warn("Reiniciando estrategia {} en {} ms (reinicio consecutivo #{}, uptime previo {} ms)",
+                        id, delayMs, backoff.consecutiveRestarts(), uptimeMs);
+                if (!dormirInterrumpible(delayMs)) {
+                    break;                      // interrumpido durante el backoff
+                }
             }
-            log.warn("Reiniciando estrategia {} en {} ms (reinicio consecutivo #{}, uptime previo {} ms)",
-                    id, delayMs, backoff.consecutiveRestarts(), uptimeMs);
-            if (!dormirInterrumpible(delayMs)) {
-                break;                      // interrumpido durante el backoff
-            }
+        } finally {
+            gestionarCierre(ejecucion, instancia);
         }
-
-        gestionarCierre(instancia, abortadoPorCrashLoop);
     }
 
     /**
      * Ejecuta UNA instancia del proceso Python de principio a fin.
-     *
-     * @return {@code true} si terminó de forma anómala (candidato a reinicio);
-     *         {@code false} si terminó limpiamente o por parada solicitada.
      */
-    private boolean runOneProcess(InstanciaEstrategia instancia, List<String> symbols) {
+    private void runOneProcess(Ejecucion ejecucion, InstanciaEstrategia instancia, List<String> symbols) {
         Process process = null;
         Future<?> stderrFuture = null;
         long startTime = System.currentTimeMillis();
-        boolean crashed = false;
 
         try {
             process = processSupervisor.iniciarProcesoPython(instancia);
+            ejecucion.proceso = process;
+            if (ejecucion.paradaPedida) {
+                return;                     // se pidió parar mientras arrancaba: el finally lo destruye
+            }
 
             stderrFuture = iniciarLecturaErroresPython(process, instancia);
 
-            processSupervisor.enviarPayload(process, instancia, symbols, posicionesAbiertas(instancia));
+            processSupervisor.enviarPayload(process, instancia, symbols, posicionesAbiertas(instancia),
+                    registroVigilancia.guardada(instancia.getId()));
 
             escucharSalidaPythonConTimeout(process, instancia, startTime);
 
@@ -183,17 +191,15 @@ public class StrategyRuntimeCoordinator {
             }
 
             int exitCode = process.exitValue();
-            if (exitCode != 0 && !isStopRequested(instancia.getId()) && !Thread.currentThread().isInterrupted()) {
-                crashed = true;
+            if (!ejecucion.paradaPedida && !Thread.currentThread().isInterrupted()) {
                 log.warn("Proceso Python de estrategia {} terminó con código {}", instancia.getId(), exitCode);
             }
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("Hilo de estrategia {} interrumpido", instancia.getId());
-        } catch (Exception e) {
-            if (!isStopRequested(instancia.getId()) && !Thread.currentThread().isInterrupted()) {
-                crashed = true;
+        } catch (Exception | Error e) { // un Error sin capturar dejaría la estrategia sin hilo
+            if (!ejecucion.paradaPedida && !Thread.currentThread().isInterrupted()) {
                 log.error("Error en motor Python ({}): {}", instancia.getNombreEstrategia(), e.getMessage(), e);
             }
         } finally {
@@ -204,11 +210,6 @@ public class StrategyRuntimeCoordinator {
                 processSupervisor.destroyProcessForcibly(process);
             }
         }
-        return crashed;
-    }
-
-    private boolean isStopRequested(Long instanciaId) {
-        return stopRequested.contains(instanciaId);
     }
 
     private boolean dormirInterrumpible(long ms) {
@@ -290,6 +291,7 @@ public class StrategyRuntimeCoordinator {
      * Procesa una línea del stdout: puede ser un log o una señal.
      */
     private void procesarLineaYSignal(String line, InstanciaEstrategia instancia) {
+        registroVigilancia.anotar(instancia.getId(), signalParser.vigiladaHasta(line));
         SignalDTO signal = signalParser.parseLineaLog(line, instancia.getId());
         
         if (signal != null) {
@@ -303,6 +305,7 @@ public class StrategyRuntimeCoordinator {
     private void procesarSignalConReintento(InstanciaEstrategia instancia, SignalDTO signal) {
         try {
             paperTradingService.onSignal(instancia.getId(), signal);
+            registroVigilancia.anotarSenal(instancia.getId(), signal.getSymbol());
             retryQueueService.resetFailureCount(instancia.getId());
             log.debug("Señal procesada correctamente: {} {}", signal.getAction(), signal.getSymbol());
             
@@ -314,7 +317,7 @@ public class StrategyRuntimeCoordinator {
             
             // Verificar si se ha alcanzado el límite de fallos
             if (retryQueueService.incrementAndCheckFailureLimit(instancia.getId())) {
-                throw new SignalProcessingException("Demasiados errores de señal. Estrategia detenida.", e);
+                throw new SignalProcessingException("Demasiados errores de señal: se reinicia el motor.", e);
             }
         }
     }
@@ -329,33 +332,23 @@ public class StrategyRuntimeCoordinator {
     }
 
     /**
-     * Gestiona el cierre ordenado de una estrategia.
+     * Gestiona el cierre ordenado de una ejecución. Solo toca lo de la estrategia si no la ha sustituido otra.
      */
-    private void gestionarCierre(InstanciaEstrategia instancia, boolean errorCritico) {
+    private void gestionarCierre(Ejecucion ejecucion, InstanciaEstrategia instancia) {
         Long instanciaId = instancia.getId();
-        
+        boolean seguiaRegistrada = ejecuciones.remove(instanciaId, ejecucion);
+        if (!seguiaRegistrada && ejecuciones.containsKey(instanciaId)) {
+            return;
+        }
+
         // Procesar las últimas señales en cola
         try {
             retryQueueService.procesarSignalesPendientes(instanciaId, paperTradingService);
         } catch (Exception e) {
             log.warn("Advertencia al procesar cola pendiente: {}", e.getMessage());
         }
-        
-        if (errorCritico) {
-            try {
-                paperTradingService.liquidar(instancia.getId());
-            } catch (Exception ex) {
-                log.error("Fallo al liquidar la estrategia {}: queda sin proceso y con sus posiciones abiertas",
-                        instanciaId, ex);
-                detenerEstrategia(instancia.getId());
-            }
-        } else {
-            detenerEstrategia(instancia.getId());
-        }
-        
+
         retryQueueService.cleanup(instanciaId);
-        runtimeThreads.remove(instanciaId);
-        stopRequested.remove(instanciaId);
     }
 
     /**
@@ -363,14 +356,18 @@ public class StrategyRuntimeCoordinator {
      * que el supervisor NO reinicie el proceso.
      */
     public void detenerEstrategia(Long instanciaId) {
-        stopRequested.add(instanciaId);
-
-        Future<?> future = runtimeThreads.remove(instanciaId);
-        if (future != null) {
-            future.cancel(true);
+        // Antes de quitarla: registrada, un start se ignora y no se le puede borrar el iniciar a una ejecución nueva.
+        registroVigilancia.olvidar(instanciaId);
+        Ejecucion ejecucion = ejecuciones.remove(instanciaId);
+        if (ejecucion != null) {
+            ejecucion.paradaPedida = true;
+            Thread hilo = ejecucion.hilo;
+            if (hilo != null) {
+                hilo.interrupt();
+            }
+            // Si aún está arrancando no hay proceso: lo destruye su propio hilo al ver la parada.
+            processSupervisor.destroyProcessForcibly(ejecucion.proceso);
         }
-
-        processSupervisor.destroyProcessForcibly(instanciaId);
 
         log.info("Recursos liberados para estrategia {}", instanciaId);
     }
@@ -379,12 +376,12 @@ public class StrategyRuntimeCoordinator {
      * Detiene todas las estrategias activas.
      */
     public void detenerTodo() {
-        if (runtimeThreads.isEmpty()) {
+        if (ejecuciones.isEmpty()) {
             return;
         }
 
-        log.info("Deteniendo {} procesos activos...", runtimeThreads.size());
-        Set<Long> ids = new HashSet<>(runtimeThreads.keySet());
+        log.info("Deteniendo {} procesos activos...", ejecuciones.size());
+        Set<Long> ids = new HashSet<>(ejecuciones.keySet());
         ids.forEach(this::detenerEstrategia);
     }
 
@@ -392,7 +389,12 @@ public class StrategyRuntimeCoordinator {
      * Obtiene los IDs de estrategias activas.
      */
     public Set<Long> getIdsEstrategiasActivas() {
-        return new HashSet<>(runtimeThreads.keySet());
+        return new HashSet<>(ejecuciones.keySet());
+    }
+
+    /** Monedas de cada estrategia lanzada que llevan demasiado tiempo sin datos. */
+    public Map<Long, List<String>> simbolosSinDatos() {
+        return registroVigilancia.sinDatos();
     }
 
     /**
@@ -403,5 +405,22 @@ public class StrategyRuntimeCoordinator {
         log.info("Apagando coordinador de estrategias...");
         detenerTodo();
         executor.shutdownNow();
+        try {
+            if (!executor.awaitTermination(SHUTDOWN_WAIT_SECONDS, TimeUnit.SECONDS)) {
+                log.warn("Quedan hilos de estrategia sin terminar tras {} s", SHUTDOWN_WAIT_SECONDS);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Un lanzamiento de una estrategia: su hilo, su proceso y si se le ha pedido parar. Así una ejecución que se
+     * está cerrando no puede tocar lo de la que la sustituye.
+     */
+    private static final class Ejecucion {
+        private volatile Thread hilo;
+        private volatile Process proceso;
+        private volatile boolean paradaPedida;
     }
 }

@@ -2,23 +2,21 @@ package com.bottrading.trading.infrastructure.bridge;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
-import static org.hamcrest.Matchers.lessThan;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
-@DisplayName("RestartBackoffPolicy — reinicio con backoff y anti crash-loop")
+@DisplayName("RestartBackoffPolicy — reinicio con backoff, sin abandonar")
 class RestartBackoffPolicyTest {
 
     private static final long BASE = 5_000L;
     private static final long MAX = 300_000L;
-    private static final int MAX_RESTARTS = 5;
     private static final long STABLE = 120_000L;
 
     private RestartBackoffPolicy newPolicy() {
-        return new RestartBackoffPolicy(BASE, MAX, MAX_RESTARTS, STABLE);
+        return new RestartBackoffPolicy(BASE, MAX, STABLE);
     }
 
     /** Uptime que NO se considera estable (crash inmediato). */
@@ -32,21 +30,21 @@ class RestartBackoffPolicyTest {
         @DisplayName("✓ Debe rechazar base no positiva")
         void should_reject_non_positive_base() {
             assertThrows(IllegalArgumentException.class,
-                    () -> new RestartBackoffPolicy(0L, MAX, MAX_RESTARTS, STABLE));
+                    () -> new RestartBackoffPolicy(0L, MAX, STABLE));
         }
 
         @Test
         @DisplayName("✓ Debe rechazar max < base")
         void should_reject_max_below_base() {
             assertThrows(IllegalArgumentException.class,
-                    () -> new RestartBackoffPolicy(BASE, BASE - 1, MAX_RESTARTS, STABLE));
+                    () -> new RestartBackoffPolicy(BASE, BASE - 1, STABLE));
         }
 
         @Test
-        @DisplayName("✓ Debe rechazar maxConsecutiveRestarts no positivo")
-        void should_reject_non_positive_max_restarts() {
+        @DisplayName("✓ Debe rechazar stableUptime no positivo")
+        void should_reject_non_positive_stable_uptime() {
             assertThrows(IllegalArgumentException.class,
-                    () -> new RestartBackoffPolicy(BASE, MAX, 0, STABLE));
+                    () -> new RestartBackoffPolicy(BASE, MAX, 0L));
         }
 
         @Test
@@ -81,7 +79,7 @@ class RestartBackoffPolicyTest {
         @Test
         @DisplayName("✓ El retraso nunca supera el tope máximo")
         void should_cap_at_max() {
-            RestartBackoffPolicy p = new RestartBackoffPolicy(BASE, 30_000L, 100, STABLE);
+            RestartBackoffPolicy p = new RestartBackoffPolicy(BASE, 30_000L, STABLE);
             long last = 0;
             for (int i = 0; i < 20; i++) {
                 last = p.onRunEnded(UNSTABLE);
@@ -111,29 +109,20 @@ class RestartBackoffPolicyTest {
     }
 
     @Nested
-    @DisplayName("ANTI CRASH-LOOP")
-    class CrashLoopTests {
+    @DisplayName("SIN ABANDONAR")
+    class SinAbandonarTests {
 
         @Test
-        @DisplayName("✓ Debe abortar (-1) tras superar el máximo de reinicios consecutivos")
-        void should_give_up_after_max() {
+        @DisplayName("✓ Desde el tope, los fallos seguidos esperan siempre 300 000 ms (#181)")
+        void should_keep_waiting_the_cap_forever() {
             RestartBackoffPolicy p = newPolicy();
-            for (int i = 0; i < MAX_RESTARTS; i++) {
-                assertThat("reinicio " + i + " debe seguir permitido",
-                        p.onRunEnded(UNSTABLE), is(org.hamcrest.Matchers.greaterThan(0L)));
+            for (int i = 0; i < 7; i++) {
+                p.onRunEnded(UNSTABLE);   // 5, 10, 20, 40, 80, 160 y 300 s
             }
-            // El (MAX_RESTARTS + 1)-ésimo debe abortar.
-            assertThat(p.onRunEnded(UNSTABLE), is(lessThan(0L)));
-        }
-
-        @Test
-        @DisplayName("✓ Una racha estable evita el aborto (el contador se resetea)")
-        void should_survive_if_runs_stabilize() {
-            RestartBackoffPolicy p = newPolicy();
             for (int i = 0; i < 20; i++) {
-                long delay = p.onRunEnded(STABLE + 1);   // siempre estable
-                assertThat(delay, is(BASE));             // nunca escala ni aborta
+                assertThat(p.onRunEnded(UNSTABLE), is(MAX));
             }
+            assertThat(p.onRunEnded(STABLE + 1), is(BASE));
         }
     }
 }

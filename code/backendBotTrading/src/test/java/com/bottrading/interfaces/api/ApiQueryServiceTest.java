@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.Test;
 
 import com.bottrading.interfaces.api.ApiViews.Pnl;
 import com.bottrading.interfaces.api.ApiViews.Status;
+import com.bottrading.strategy.application.StrategyLifecycleHooks;
 import com.bottrading.strategy.application.port.in.StrategyLifecycleUseCase;
 import com.bottrading.strategy.domain.EstadoEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
@@ -41,7 +43,7 @@ class ApiQueryServiceTest {
         posicionRepo = mock(PosicionRepository.class);
         lifecycle = mock(StrategyLifecycleUseCase.class);
         service = new ApiQueryService(instanciaRepo, posicionRepo, mock(LedgerRepository.class),
-                mock(WalletRepository.class), lifecycle);
+                mock(WalletRepository.class), lifecycle, new StrategyLifecycleHooks(lifecycle, true));
     }
 
     private InstanciaEstrategia activa(long id) {
@@ -72,6 +74,20 @@ class ApiQueryServiceTest {
     }
 
     @Test
+    @DisplayName("Con proceso vivo pero una moneda sin datos, el estado es DOWN y la nombra (#181)")
+    void status_is_down_when_a_symbol_has_no_data() {
+        when(instanciaRepo.findByEstado(EstadoEstrategia.ACTIVA)).thenReturn(List.of(activa(1)));
+        when(lifecycle.idsConProceso()).thenReturn(Set.of(1L));
+        when(lifecycle.simbolosSinDatos()).thenReturn(Map.of(1L, List.of("BTCUSDT"), 9L, List.of("ETHUSDT")));
+
+        Status status = service.status();
+
+        assertEquals("DOWN", status.status());
+        assertEquals(List.of(), status.sinProceso());
+        assertEquals(Map.of(1L, List.of("BTCUSDT")), status.sinDatos());
+    }
+
+    @Test
     @DisplayName("Sin estrategias activas o con todas vivas, el estado es UP")
     void status_is_up_when_all_active_strategies_are_alive() {
         when(instanciaRepo.findByEstado(EstadoEstrategia.ACTIVA)).thenReturn(List.of(activa(1)));
@@ -80,6 +96,35 @@ class ApiQueryServiceTest {
 
         when(instanciaRepo.findByEstado(EstadoEstrategia.ACTIVA)).thenReturn(List.of());
         assertEquals("UP", service.status().status());
+    }
+
+    @Test
+    @DisplayName("Una DETENIDA marcada para reanudar no ha arrancado: DOWN y la nombra (#181)")
+    void status_is_down_when_a_marked_strategy_did_not_start() {
+        InstanciaEstrategia parada = activa(3);
+        parada.setEstado(EstadoEstrategia.DETENIDA);
+        when(instanciaRepo.findByEstadoAndReanudarAlArrancarTrue(EstadoEstrategia.DETENIDA))
+                .thenReturn(List.of(parada));
+
+        Status status = service.status();
+
+        assertEquals("DOWN", status.status());
+        assertEquals(List.of(3L), status.sinArrancar());
+    }
+
+    @Test
+    @DisplayName("Sin reanudación automática, una DETENIDA marcada es normal: UP (#181)")
+    void status_is_up_with_a_marked_strategy_when_autoresume_is_off() {
+        when(instanciaRepo.findByEstadoAndReanudarAlArrancarTrue(EstadoEstrategia.DETENIDA))
+                .thenReturn(List.of(activa(3)));
+        ApiQueryService sinReanudacion = new ApiQueryService(instanciaRepo, posicionRepo,
+                mock(LedgerRepository.class), mock(WalletRepository.class), lifecycle,
+                new StrategyLifecycleHooks(lifecycle, false));
+
+        Status status = sinReanudacion.status();
+
+        assertEquals("UP", status.status());
+        assertEquals(List.of(), status.sinArrancar());
     }
 
     @Test

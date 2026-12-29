@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -143,7 +144,7 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
 
     /**
      * Reanuda una estrategia detenida (PAUSA -> ACTIVA). También reanuda una ACTIVA huérfana
-     * (sin runtime vivo), p. ej. tras salir el motor Python con código 0.
+     * (sin runtime vivo).
      */
     @Override
     public void iniciarEstrategiaDetenida(Long instanciaId) {
@@ -239,7 +240,7 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
             try {
                 iniciarEstrategiaDetenida(i.getId());
             } catch (RuntimeException e) { // una estrategia que no arranca no impide reanudar las demás
-                log.error("No se pudo reanudar la estrategia {} al arrancar", i.getId(), e);
+                log.error("No se pudo reanudar la estrategia {}", i.getId(), e);
             }
         }
     }
@@ -303,6 +304,11 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
     @Override
     public Set<Long> idsConProceso() {
         return runtimeCoordinator.getIdsEstrategiasActivas();
+    }
+
+    @Override
+    public Map<Long, List<String>> simbolosSinDatos() {
+        return runtimeCoordinator.simbolosSinDatos();
     }
 
     @Override

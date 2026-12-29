@@ -7,7 +7,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 import org.springframework.stereotype.Service;
 
@@ -30,8 +29,6 @@ import lombok.extern.slf4j.Slf4j;
 public class RealtimeProcessSupervisor {
 
     private final PythonBridgeFacade pythonBridgeFacade;
-    
-    private final Map<Long, Process> activeProcesses = new ConcurrentHashMap<>();
 
     public RealtimeProcessSupervisor(PythonBridgeFacade pythonBridgeFacade) {
         this.pythonBridgeFacade = pythonBridgeFacade;
@@ -46,28 +43,14 @@ public class RealtimeProcessSupervisor {
         log.info("Arrancando proceso Python: {} (ID: {})", instancia.getNombreEstrategia(), instancia.getId());
         
         try {
-            Process process = pythonBridgeFacade.startProcess(
+            return pythonBridgeFacade.startProcess(
                     "trading-rt-" + instancia.getId(),
                     scriptPath,
                     false,
                     Collections.emptyList());
             
-            activeProcesses.put(instancia.getId(), process);
-            return process;
-            
         } catch (PythonBridgeExecutionException e) {
             throw new PythonProcessException("Fallo al iniciar proceso Python: " + e.getMessage(), e);
-        }
-    }
-
-    /**
-     * Destruye un proceso forzosamente y lo desregistra.
-     */
-    public void destroyProcessForcibly(Long instanciaId) {
-        Process process = activeProcesses.remove(instanciaId);
-        if (process != null && process.isAlive()) {
-            log.warn("Destruyendo proceso Python (ID: {}) forzadamente", instanciaId);
-            pythonBridgeFacade.destroyProcess(process);
         }
     }
 
@@ -85,8 +68,9 @@ public class RealtimeProcessSupervisor {
      * Envía la configuración inicial al proceso Python por STDIN.
      */
     public void enviarPayload(Process process, InstanciaEstrategia instancia, List<String> symbols,
-            Map<String, Map<String, Object>> posicionesAbiertas) throws PythonProcessException {
-        Map<String, Object> payload = construirPayload(instancia, symbols, posicionesAbiertas);
+            Map<String, Map<String, Object>> posicionesAbiertas, Map<String, Long> vigiladaHasta)
+            throws PythonProcessException {
+        Map<String, Object> payload = construirPayload(instancia, symbols, posicionesAbiertas, vigiladaHasta);
         
         try (OutputStream os = process.getOutputStream()) {
             IpcMessagePackCodec.writeEnvelope(os, IpcMessageType.RT_SIGNAL, payload);
@@ -108,9 +92,10 @@ public class RealtimeProcessSupervisor {
     /**
      * @param posicionesAbiertas stop y objetivo de lo que Java ya tiene abierto por símbolo, para que el
      *                           motor siga protegiéndolo tras un reinicio
+     * @param vigiladaHasta      hasta qué hora se vigiló cada símbolo, para que revise lo que pasó después
      */
     Map<String, Object> construirPayload(InstanciaEstrategia instancia, List<String> symbols,
-            Map<String, Map<String, Object>> posicionesAbiertas) {
+            Map<String, Map<String, Object>> posicionesAbiertas, Map<String, Long> vigiladaHasta) {
         Map<String, Object> payload = new HashMap<>();
 
         if (instancia.getNombreEstrategia() != null && !instancia.getNombreEstrategia().isBlank()) {
@@ -122,6 +107,7 @@ public class RealtimeProcessSupervisor {
         payload.put("is_real", instancia.isEsReal());
         payload.put("signal_mode", instancia.getSignalMode());
         payload.put("open_positions", posicionesAbiertas);
+        payload.put("watched_until", vigiladaHasta);
         if (instancia.getRiskPerTrade() != null) {
             payload.put("risk_per_trade", instancia.getRiskPerTrade());
         }

@@ -7,6 +7,10 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.math.BigDecimal;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -306,5 +310,32 @@ class SignalProtocolParserTest {
             assertThat(dto.getTakeProfit().compareTo(new BigDecimal("110.5")), is(0));
         }
         assertThat(rt.getReason(), is("SIGNAL"));
+    }
+
+    @Test
+    @DisplayName("Un stop que saltó sin nadie mirando dice cuándo; las demás señales no (#181)")
+    void should_read_occurred_at_only_when_present() {
+        String base = "SIGNAL\t{\"symbol\":\"BTCUSDT\",\"action\":\"SELL\",\"price\":1,\"timestamp\":1";
+
+        assertEquals(1_800_000_000_000L,
+                parser.parseLineaLog(base + ",\"occurred_at\":1800000000000}", 1L).getOccurredAt());
+        assertNull(parser.parseLineaLog(base + "}", 1L).getOccurredAt());
+    }
+
+    @Test
+    @DisplayName("El latido dice hasta cuándo se ha vigilado cada moneda (#181)")
+    void should_read_watched_until_from_heartbeat() {
+        assertEquals(Map.of("BTCUSDT", 1_800_000_000_000L), parser.vigiladaHasta(
+                "HEARTBEAT\t{\"type\": \"heartbeat\", \"watched_until\": {\"BTCUSDT\": 1800000000000}}"));
+    }
+
+    @Test
+    @DisplayName("Sin watched_until, con JSON roto o en otra línea no hay nada que anotar (#181)")
+    void should_ignore_heartbeat_without_watched_until() {
+        assertEquals(Map.of(), parser.vigiladaHasta("HEARTBEAT\t{\"type\": \"heartbeat\"}"));
+        assertEquals(Map.of(), parser.vigiladaHasta("HEARTBEAT\t{\"watched_until\": {\"BTC"));
+        assertEquals(Map.of(), parser.vigiladaHasta("HEARTBEAT\t{\"watched_until\": {\"BTCUSDT\": null}}"));
+        assertEquals(Map.of(), parser.vigiladaHasta("HEARTBEAT"));
+        assertEquals(Map.of(), parser.vigiladaHasta("un log cualquiera"));
     }
 }

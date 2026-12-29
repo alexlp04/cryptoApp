@@ -55,11 +55,11 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (600 tests)
+mvn test          # JUnit + H2 (663 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 442 tests
+pytest code/scripts/tests -q   # 494 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
 
@@ -94,8 +94,8 @@ arm64 no se ha podido ejecutar todavía.
 **Reanudación en el arranque** (`CRYPTOAPP_AUTORESUME`, apagada por defecto y activa en el compose): la columna
 `instancia_estrategia.reanudar_al_arrancar` se marca al activar o reanudar y se limpia al pausar a mano (`detenerEstrategia`);
 el apagado de la aplicación (`pausarPorApagado`) pausa sin limpiarla. Al arrancar, tras reconciliar las ACTIVA huérfanas
-(caída brusca), `reanudarMarcadas` reanuda las DETENIDA marcadas, y una que falla no impide las demás. Probado en Docker con
-`docker stop` y con SIGKILL.
+(caída brusca), `reanudarMarcadas` reanuda las DETENIDA marcadas, y una que falla no impide las demás: se reintenta cada 5
+minutos (`StrategyLifecycleHooks`) y mientras tanto `/health` da DOWN. Probado en Docker con `docker stop` y con SIGKILL.
 
 ## API y MCP (`interfaces/api/`, `code/mcp/`)
 
@@ -107,8 +107,9 @@ JSON, para la UI, el móvil y el MCP (tabla en `deploy/README.md`). Consultas (`
 - **Apagada por defecto** (`spring.main.web-application-type=none`: la CLI y los tests no abren puerto); se habilita con
   `SPRING_MAIN_WEBAPPLICATIONTYPE=servlet` y entonces `CRYPTOAPP_API_TOKEN` (32+ caracteres) es obligatorio, sin él no arranca.
 - **Dos tokens.** El de consulta solo sirve para `GET`; para todo lo demás hace falta `CRYPTOAPP_API_CONTROL_TOKEN` (32+ y
-  distinto; sin él no se puede operar). Todo exige `Authorization: Bearer` salvo `/health` (solo UP/DOWN, 503 si una
-  estrategia ACTIVA no tiene proceso o falla la base de datos). Con cualquiera se ve todo, de todos los usuarios.
+  distinto; sin él no se puede operar). Todo exige `Authorization: Bearer` salvo `/health` (solo UP/DOWN, 503).
+  Es DOWN si falla la base de datos, si una estrategia ACTIVA no tiene proceso o lleva más de 5 minutos sin datos de alguna
+  moneda, o si una que debía reanudarse sola no ha arrancado; `/status` dice cuál (`sinProceso`, `sinDatos`, `sinArrancar`). Con cualquiera se ve todo, de todos los usuarios.
 - **Fuera de la API a propósito:** el modo real.
 - **Trabajos largos** (`ApiJobService`): se encolan y van de uno en uno, para no quitarle la máquina a las estrategias en
   marcha. `fetch` usa `fetchIncremental`, que no borra velas (el `fetch` de la CLI sí borra antes de descargar).
@@ -161,7 +162,7 @@ Python: `ipc_protocol.py` (`read_request_payload`, `write_response`, `write_erro
 | Línea | Significado |
 |---|---|
 | `SIGNAL\t<json>` | Señal de trading → parseada a `SignalDTO` |
-| `HEARTBEAT...` | Liveness; alimenta el watchdog de inactividad |
+| `HEARTBEAT\t{"type":"heartbeat","watched_until":{"BTCUSDT":<ms>}}` | Liveness (watchdog de inactividad) y hasta qué hora se ha vigilado cada moneda |
 | cualquier otra | Log, se registra como `PYLOG` |
 
 Parser: `SignalProtocolParser.java`. JSON malformado se ignora, no aborta la sesión.
@@ -216,7 +217,9 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
 - Tras un stop o un objetivo no se vuelve a entrar en esa misma vela: `stopped` en `_simulate` (backtest) y
   `PositionTracker.actions` (los dos motores RT), también si la salida se detecta al reconectar.
 - Ejecución en backtest: `execution` `market` (por defecto) o `limit` (orden pasiva al cierre, vive una vela, se llena solo si el precio la atraviesa; sin slippage). Medido en BTC/ETH/SOL con tendencia long-only: en 4h la orden límite rinde menos que mercado (se pierden las entradas que se escapan). No hay modo límite en vivo.
-- Terminar una estrategia (a mano, o sola tras varios fallos seguidos del motor) cierra lo abierto a mercado, con los mismos
+- Un fallo técnico nunca vende ni termina una estrategia: si el motor se cae o se cierra solo, se reinicia sin límite (espera de
+  5 s, doblando hasta 5 min). Solo la termina el usuario.
+- Terminar una estrategia cierra lo abierto a mercado, con los mismos
   costes (`PaperTradingService.liquidar`). Si Binance no da el precio, falla y no cambia nada: nunca se inventa un resultado.
 - Una señal cuenta como aplicada solo cuando su transacción se ha confirmado. Si falla, se reintentan las salidas (`SELL`,
   `COVER`) y nunca las entradas: abrirían tarde y al precio antiguo. La cola vive en memoria a propósito: tras un reinicio
@@ -298,11 +301,17 @@ El stream de velas de los dos motores RT lo lleva `rt_stream.kline_events`; el R
   corte de las 24 h de Binance, cierres con error, cortes bruscos y servidor caído. Un stream conectado que no manda
   nada en 120 s se da por muerto. JSON roto, mensajes que no son velas, velas incompletas y velas retrasadas se
   descartan sin reconectar.
-- **Huecos:** al (re)conectar se resiembra el buffer por REST y se revisan las velas cerradas que se perdieron: si
-  en alguna saltó el stop o el objetivo de la posición abierta, se emite la salida con la fecha de esa vela. Una vela
-  sigue pendiente de revisar hasta que el motor la recibe (`unwatched_from`), aunque haya varios cortes seguidos. Si el REST
-  falla al resembrar, se reintenta en la siguiente vela, y mientras el buffer tenga huecos la estrategia **no se evalúa**
-  (los indicadores saldrían distintos a los del backtest).
+- **Volver de un corte** (de red, del motor, de la aplicación o un `stop` a mano; decidido por el usuario: el paper hace lo que
+  haría el dinero real). El motor lleva por moneda hasta qué hora ha vigilado el precio (`watched`), la manda en cada latido y
+  Java la guarda en `vigilancia` (cada minuto y con cada señal) y se la devuelve al arrancar (`watched_until`). Al volver:
+  1. **Stop:** se miran las velas de 1 minuto desde esa hora; si se tocó, sale a su precio con la hora de ese minuto (`occurred_at`), porque
+     en real el stop vive en el exchange. Con `is_real` no se mira: lo dice el exchange.
+  2. **Objetivo:** no se mira hacia atrás. Solo lo vigila la app, así que si se tocó y el precio volvió, se perdió.
+  3. **Señal:** si cerró alguna vela sin verla (`lost_close`), se evalúa una vez con el precio actual; si no, se espera al cierre.
+
+  Si el REST falla queda pendiente (`caught_up=False`): se reintenta cada 30 s, no se evalúa ni se sale por objetivo, la hora
+  vigilada no avanza y a los 5 minutos la salud es DOWN. Mientras el buffer tenga huecos la estrategia **no se evalúa** (los
+  indicadores saldrían distintos a los del backtest).
 - **Velocidad:** el histórico se baja con 10 peticiones a la vez (un año de 1m, unos 20 s). `rewriteBatchedStatements`, en
   `application.properties`, hace que cada lote vaya a MySQL en un solo `INSERT`: sin él son 10 000, con un fsync cada uno.
 - **Java (`FetchService.fetchRange`, relleno de huecos de la base):** mismas reglas que el REST de Python — reintenta
