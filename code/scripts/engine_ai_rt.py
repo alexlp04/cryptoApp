@@ -272,7 +272,8 @@ async def run_symbol(
         try:
             # Velas que se cerraron mientras el stream estaba caído: en ellas nadie vigiló el stop.
             for missed in event.missed:
-                hit = tracker.protective_exit_in_candle(missed["open"], missed["high"], missed["low"])
+                hit = tracker.protective_exit_in_candle(
+                    int(missed["timestamp"]), missed["open"], missed["high"], missed["low"])
                 if hit is not None:
                     logger.warning("[%s] El stop/objetivo se tocó durante la desconexión (vela %s)",
                                    symbol, missed["timestamp"])
@@ -280,6 +281,17 @@ async def run_symbol(
                     break
 
             is_candle_closed = k["x"]
+            new_row = {
+                "timestamp": int(k["t"]),
+                "open": float(k["o"]),
+                "high": float(k["h"]),
+                "low": float(k["l"]),
+                "close": float(k["c"]),
+                "volume": float(k["v"]),
+            }
+            # Antes de vigilar el stop: si salta en el mensaje de cierre, la vela también entra en el buffer.
+            if is_candle_closed or high_activity_test_mode:
+                upsert_candle(df_buffer, new_row)
 
             # Stop y objetivo se vigilan en cada mensaje, también con la vela sin cerrar.
             protective = tracker.protective_exit(float(k["c"]))
@@ -298,16 +310,6 @@ async def run_symbol(
             if event_id == last_processed_event_id:
                 continue
             last_processed_event_id = event_id
-
-            new_row = {
-                "timestamp": int(k["t"]),
-                "open": float(k["o"]),
-                "high": float(k["h"]),
-                "low": float(k["l"]),
-                "close": float(k["c"]),
-                "volume": float(k["v"]),
-            }
-            upsert_candle(df_buffer, new_row)
 
             if len(df_buffer) < min_candles:
                 continue
@@ -351,7 +353,8 @@ async def run_symbol(
                                        act, symbol)
                         continue
                 if levels is not None:
-                    tracker.open(*levels, side="short" if act == "SHORT" else "long")
+                    tracker.open(*levels, side="short" if act == "SHORT" else "long",
+                                 range_from=int(k["t"]) + int(is_candle_closed))
                 else:
                     tracker.close()
                 _emit_signal(symbol, act, timeframe, new_row, model_name, is_real, levels)
