@@ -29,13 +29,17 @@ class Reply:
 BASE = 1_700_000_000_000  # una fecha pasada: todas sus velas están cerradas
 
 
-def klines(first: int, count: int, step: int = 60_000, lows: dict[int, float] | None = None) -> list[list]:
-    """Filas de /klines de las velas first..first+count-1 (índices desde BASE), OHLC a 100 salvo `lows`."""
+def klines(first: int, count: int, step: int = 60_000, lows: dict[int, float] | None = None,
+           highs: dict[int, float] | None = None, opens: dict[int, float] | None = None) -> list[list]:
+    """Filas de /klines de las velas first..first+count-1 (índices desde BASE): apertura y cierre a 100,
+    máximo 101 y mínimo 99, salvo lo que digan `lows`, `highs` y `opens`."""
     rows = []
     for i in range(first, first + count):
         t = BASE + i * step
         low = (lows or {}).get(i, 99)
-        rows.append([t, "100", "101", str(low), "100", "1", t + step - 1, "100", 1, "1", "100", "0"])
+        high = (highs or {}).get(i, 101)
+        open_ = (opens or {}).get(i, 100)
+        rows.append([t, str(open_), str(high), str(low), "100", "1", t + step - 1, "100", 1, "1", "100", "0"])
     return rows
 
 

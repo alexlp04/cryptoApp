@@ -213,11 +213,29 @@ def fetch_recent_klines(symbol: str, timeframe: str, limit: int = 500) -> list[d
         if len(page) < page_limit:
             break
     now_ms = time.time() * 1000
-    return [
-        {"timestamp": int(c[0]), "open": float(c[1]), "high": float(c[2]),
-         "low": float(c[3]), "close": float(c[4]), "volume": float(c[5])}
-        for c in rows if c[6] < now_ms  # closeTime pasada = vela cerrada
-    ]
+    return [_candle(row) for row in rows if row[6] < now_ms]  # closeTime pasada = vela cerrada
+
+
+def _candle(row: list) -> dict:
+    """Fila de /klines como la vela que usan los motores."""
+    return {"timestamp": int(row[0]), "open": float(row[1]), "high": float(row[2]),
+            "low": float(row[3]), "close": float(row[4]), "volume": float(row[5])}
+
+
+def fetch_klines_since(symbol: str, since_ms: int) -> list[dict]:
+    """Velas de 1 minuto desde la que contiene `since_ms`, incluida la que está en curso, por páginas hacia delante.
+
+    Con ellas se revisa lo que el precio hizo mientras nadie lo miraba.
+    """
+    symbol = symbol.replace("/", "").upper()
+    start = since_ms - since_ms % INTERVAL_MS["1m"]
+    rows: list = []
+    while True:
+        page = _klines_page({"symbol": symbol, "interval": "1m", "startTime": start, "limit": KLINES_PAGE_LIMIT})
+        rows += page
+        if len(page) < KLINES_PAGE_LIMIT:
+            return [_candle(row) for row in rows]
+        start = int(page[-1][0]) + 1
 
 
 async def seed_buffer(

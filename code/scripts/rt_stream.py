@@ -3,8 +3,8 @@
 Lo comparten el motor RT clásico y el de IA. Se ocupa de lo que falla en la red; las decisiones de trading
 quedan en cada motor. Qué cubre:
   - reconexión con backoff (1 s al principio, tope 5 min) que se reinicia al recibir datos válidos,
-  - sembrado del buffer por REST al conectar y al reconectar, con las velas que se perdieron entre medias,
-  - reintento del sembrado en la siguiente vela si el REST falló (el buffer podría tener un hueco),
+  - ponerse al día al conectar y al reconectar: sembrar el buffer por REST y, si hay hora vigilada, pedir las velas
+    de 1 minuto desde ella. Si algo falla queda pendiente y se reintenta; mientras, la hora vigilada no avanza,
   - silencio: un stream conectado que no manda nada en STALE_AFTER_SECONDS se da por muerto y se reconecta,
   - mensajes que no son velas, JSON roto o velas fuera de orden se descartan sin reconectar.
 """
@@ -13,13 +13,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
 import shared_utils
 import websockets
-from shared_utils import seed_buffer
+from shared_utils import buffer_is_contiguous, seed_buffer
 
 logger = logging.getLogger(__name__)
 
@@ -27,17 +28,26 @@ INITIAL_RETRY_DELAY = 1.0
 MAX_RETRY_DELAY = 300.0
 #: Un kline llega cada ~2 s en cualquier par líquido; dos minutos sin nada es un stream muerto.
 STALE_AFTER_SECONDS = 120.0
+#: Separación mínima entre intentos de ponerse al día.
+CATCH_UP_RETRY_SECONDS = 30.0
 _KLINE_KEYS = ("t", "o", "h", "l", "c", "v", "x")
 
 
 @dataclass
 class KlineEvent:
-    """Un mensaje de vela válido. `missed` trae, solo en el primero tras una reconexión, las velas cerradas
-    que el motor no vio (para revisar si en ellas saltó el stop o el objetivo de una posición abierta)."""
+    """Un mensaje de vela válido.
+
+    missed: velas de 1 minuto que nadie vigiló (para revisar si en ellas saltó el stop de una posición abierta).
+    lost_close: alguna vela de la estrategia terminó después de la hora vigilada sin que llegara su cierre.
+    Las dos se entregan una sola vez, en el primer mensaje al día.
+    caught_up: False mientras el buffer o lo que pasó sin mirar están pendientes: no se puede evaluar.
+    """
 
     data: dict[str, Any]
     k: dict[str, Any]
     missed: list[dict] = field(default_factory=list)
+    lost_close: bool = False
+    caught_up: bool = True
 
 
 def _parse(msg: str | bytes) -> tuple[dict, dict] | None:
@@ -64,6 +74,33 @@ def _watched_time(data: dict, k: dict, timeframe: str) -> int:
     return hour
 
 
+def strategy_candle_start(buffer: Any, open_time: int, timestamp: int) -> int:
+    """Inicio de la vela de la estrategia que contiene `timestamp`: la que está en curso o una del buffer."""
+    starts = [open_time, *(candle["timestamp"] for candle in buffer)]
+    return max((start for start in starts if start <= timestamp), default=timestamp)
+
+
+def _reaches(buffer: Any, timeframe: str, open_time: int) -> bool:
+    """True si el buffer llega sin huecos hasta la vela del mensaje."""
+    step = shared_utils.INTERVAL_MS.get(timeframe)
+    if not buffer or step is None:
+        return True  # sin histórico no hay huecos que mirar; el calentamiento ya impide operar
+    return buffer_is_contiguous(buffer, timeframe) and buffer[-1]["timestamp"] >= open_time - step
+
+
+async def _unwatched_minutes(symbol: str, since: int | None) -> list[dict] | None:
+    """Velas de 1 minuto desde la hora vigilada (ninguna si no la hay), o None si el REST falló."""
+    if since is None:
+        return []
+    try:
+        # shortcut: el primer minuto contiene la hora vigilada, así que puede traer segundos ya vigilados o
+        # anteriores a la entrada; si eso da stops falsos, revisar esa parte con velas de 1 segundo.
+        return await asyncio.to_thread(shared_utils.fetch_klines_since, symbol, since)
+    except Exception:
+        logger.exception("[%s] No se pudieron pedir las velas de 1 minuto sin vigilar", symbol)
+        return None
+
+
 async def kline_events(
     symbol: str, timeframe: str, buffer: Any, seed_limit: int, fetch: Any, watched: dict[str, int],
 ) -> AsyncIterator[KlineEvent]:
@@ -73,22 +110,15 @@ async def kline_events(
     url = f"{shared_utils.WS_BASE_URL}/{symbol.lower().replace('/', '')}@kline_{timeframe}"
     retry_delay = INITIAL_RETRY_DELAY
     last_open_time: int | None = None  # vela del último mensaje; sobrevive a las reconexiones
-    # Primera vela sin vigilar del todo. Avanza solo al entregar un mensaje, no al sembrar: si la conexión cae antes,
-    # o el REST tarda en volver, las velas perdidas siguen pendientes.
-    unwatched_from: int | None = None
-    reseed_pending = False
 
     while True:
         try:
             async with websockets.connect(url) as ws:
                 logger.info("Conectado a WebSocket de Binance para %s", symbol)
                 seeded = await seed_buffer(buffer, symbol, timeframe, seed_limit, fetch)
-                if unwatched_from is None and seeded and buffer:
-                    unwatched_from = buffer[-1]["timestamp"] + 1  # lo anterior al arranque no se revisa
-                reseed_pending = not seeded and last_open_time is not None
-                if reseed_pending:
-                    logger.error("[%s] Sin sembrar tras reconectar: el buffer puede tener un hueco; "
-                                 "se reintenta en la próxima vela y no se opera hasta entonces", symbol)
+                seeded_at = time.monotonic()
+                pending = True  # falta ponerse al día
+                first_message = True
                 messages = ws.__aiter__()
                 while True:
                     try:
@@ -103,18 +133,31 @@ async def kline_events(
                     if last_open_time is not None and open_time < last_open_time:
                         continue  # mensaje retrasado de una vela anterior
                     retry_delay = INITIAL_RETRY_DELAY  # el backoff solo se reinicia con datos válidos
-                    if reseed_pending and open_time != last_open_time:
-                        seeded = await seed_buffer(buffer, symbol, timeframe, seed_limit, fetch)
-                        reseed_pending = not seeded
                     last_open_time = open_time
-                    missed = []
-                    if not reseed_pending:
-                        if seeded and unwatched_from is not None:
-                            missed = [c for c in buffer if c["timestamp"] >= unwatched_from]
-                        unwatched_from = open_time
-                    seeded = False  # las velas perdidas se entregan una sola vez
-                    yield KlineEvent(data, k, missed)
-                    if not reseed_pending:
+                    missed: list[dict] = []
+                    lost_close = False
+                    if pending:
+                        # shortcut: con el REST caído, cada intento retiene los mensajes mientras reintenta (no se
+                        # pierden); si retrasa demasiado el stop, sembrar en una tarea aparte.
+                        retry = time.monotonic() - seeded_at >= CATCH_UP_RETRY_SECONDS
+                        if retry:
+                            seeded = await seed_buffer(buffer, symbol, timeframe, seed_limit, fetch)
+                            seeded_at = time.monotonic()
+                        if retry or first_message:  # el primer mensaje prueba con el sembrado de la conexión
+                            since = watched.get(symbol)
+                            minutes = None
+                            if seeded and _reaches(buffer, timeframe, open_time):
+                                minutes = await _unwatched_minutes(symbol, since)
+                            if minutes is None:
+                                logger.error("[%s] Sin ponerse al día: no se opera hasta lograrlo; se reintenta "
+                                             "en %.0fs", symbol, CATCH_UP_RETRY_SECONDS)
+                            else:
+                                pending = False
+                                missed = minutes
+                                lost_close = since is not None and since < open_time
+                    first_message = False
+                    yield KlineEvent(data, k, missed, lost_close, caught_up=not pending)
+                    if not pending:
                         watched[symbol] = _watched_time(data, k, timeframe)
             logger.warning("Stream de %s cerrado por el servidor; reconectando en %.0fs", symbol, retry_delay)
         except TimeoutError:
