@@ -8,8 +8,9 @@ import java.util.List;
  */
 public interface ExecuteBacktestUseCase {
 
+    /** @return las estadísticas por símbolo, en JSON (también se guardan en CSV). */
     @SuppressWarnings("java:S107")
-    void ejecutarBacktest(String nombreEstra, String modelName, String tf, List<String> coins,
+    String ejecutarBacktest(String nombreEstra, String modelName, String tf, List<String> coins,
                           BigDecimal capitalAsignado, BigDecimal risk,
                           boolean limpiarBacktestsPrevios, boolean guardarTrades);
 }
