@@ -20,7 +20,7 @@ from typing import Any
 
 import shared_utils
 import websockets
-from shared_utils import buffer_is_contiguous, seed_buffer
+from shared_utils import seed_buffer
 
 logger = logging.getLogger(__name__)
 
@@ -80,12 +80,16 @@ def strategy_candle_start(buffer: Any, open_time: int, timestamp: int) -> int:
     return max((start for start in starts if start <= timestamp), default=timestamp)
 
 
-def _reaches(buffer: Any, timeframe: str, open_time: int) -> bool:
-    """True si el buffer llega sin huecos hasta la vela del mensaje."""
+def _has_last_closed_candle(buffer: Any, timeframe: str, open_time: int) -> bool:
+    """True si el buffer llega hasta la última vela cerrada antes de la del mensaje.
+
+    Los huecos de en medio no cuentan: vienen en el histórico de Binance y reintentar no los arregla. Los motores
+    ya se niegan a evaluar mientras el buffer los tenga.
+    """
     step = shared_utils.INTERVAL_MS.get(timeframe)
     if not buffer or step is None:
-        return True  # sin histórico no hay huecos que mirar; el calentamiento ya impide operar
-    return buffer_is_contiguous(buffer, timeframe) and buffer[-1]["timestamp"] >= open_time - step
+        return True  # sin histórico no hay vela que esperar; el calentamiento ya impide operar
+    return buffer[-1]["timestamp"] >= open_time - step
 
 
 async def _unwatched_minutes(symbol: str, since: int | None) -> list[dict] | None:
@@ -146,7 +150,7 @@ async def kline_events(
                         if retry or first_message:  # el primer mensaje prueba con el sembrado de la conexión
                             since = watched.get(symbol)
                             minutes = None
-                            if seeded and _reaches(buffer, timeframe, open_time):
+                            if seeded and _has_last_closed_candle(buffer, timeframe, open_time):
                                 minutes = await _unwatched_minutes(symbol, since)
                             if minutes is None:
                                 logger.error("[%s] Sin ponerse al día: no se opera hasta lograrlo; se reintenta "

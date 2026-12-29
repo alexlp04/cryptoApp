@@ -622,6 +622,18 @@ def test_el_objetivo_que_sigue_alcanzado_sale_al_ponerse_al_dia(monkeypatch, cap
     assert "startTime" in peticiones[5]  # sembrado, minutos fallidos (3), sembrado y minutos
 
 
+def test_un_hueco_en_el_historico_no_impide_revisar_el_stop(monkeypatch, capsys, motor):
+    # a Binance le falta la vela 1: reintentar no la va a traer, pero el sembrado llega a la última cerrada
+    rest = [Reply(body=klines(0, 1) + klines(2, 4)), Reply(body=klines(3, 4, lows={4: 94}))]
+    estrategia = _Senal(compra_desde=100)
+
+    senales, _ = _correr(monkeypatch, capsys, motor, [_CORTE[1]], rest, estrategia, hasta=_hora(6),
+                         open_position=_LARGO, watched={"BTCUSDT": _hora(3)})
+
+    assert _resumen(senales) == [("SELL", "STOP", 95.0, BASE + 4 * MINUTE)]  # y no recompra: hay hueco
+    assert estrategia.calls == 0
+
+
 def test_las_velas_de_un_minuto_se_piden_por_paginas_e_incluyen_la_que_esta_en_curso(monkeypatch):
     ultima_pagina = klines(1000, 3)
     ultima_pagina[-1][6] = 10**15  # aún sin cerrar
