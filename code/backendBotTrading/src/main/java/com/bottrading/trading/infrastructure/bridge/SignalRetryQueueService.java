@@ -1,18 +1,14 @@
 package com.bottrading.trading.infrastructure.bridge;
 
-import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
 import com.bottrading.trading.application.port.in.ProcessSignalUseCase;
-import com.bottrading.trading.application.port.out.FailedSignalStorePort;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -20,10 +16,8 @@ import lombok.extern.slf4j.Slf4j;
  * Gestor de colas de reintentos para señales fallidas.
  * Mantiene un registro de fallos consecutivos y encola señales para reintentos.
  *
- * <p>La cola en memoria se respalda en un {@link FailedSignalStorePort} para que
- * las señales pendientes sobrevivan a un reinicio de la JVM: se persisten al
- * encolar, se marcan como procesadas al reintentarse con éxito y se recuperan al
- * arrancar la aplicación.
+ * <p>Vive solo en memoria. Tras un reinicio no hace falta: el motor recibe las posiciones que siguen abiertas en la
+ * base de datos y vuelve a vigilar su salida.
  *
  * Responsabilidad única: gestión de reintentos de señales fallidas.
  */
@@ -33,47 +27,23 @@ public class SignalRetryQueueService {
 
     private static final int MAX_CONSECUTIVE_FAILURES = 5;
 
-    private final FailedSignalStorePort failedSignalStore;
-
-    // Cola de señales fallidas por estrategia (cache en memoria respaldada por el store)
+    // Cola de señales fallidas por estrategia
     private final Map<Long, Queue<SignalDTO>> failedSignalsQueue = new ConcurrentHashMap<>();
 
     private final Map<Long, Integer> consecutiveFailures = new ConcurrentHashMap<>();
 
-    public SignalRetryQueueService(FailedSignalStorePort failedSignalStore) {
-        this.failedSignalStore = failedSignalStore;
-    }
-
     /**
-     * Recupera las señales pendientes persistidas y las recarga en memoria tras
-     * arrancar la aplicación, de modo que un reinicio de la JVM no las pierda.
-     */
-    @EventListener(ApplicationReadyEvent.class)
-    public void recuperarPendientes() {
-        List<Long> instancias = failedSignalStore.instancesWithPending();
-        for (Long instanciaId : instancias) {
-            List<SignalDTO> pendientes = failedSignalStore.loadPending(instanciaId);
-            pendientes.forEach(s -> offerEnMemoria(instanciaId, s));
-            if (!pendientes.isEmpty()) {
-                log.info("Recuperadas {} señales pendientes de estrategia {} tras reinicio",
-                        pendientes.size(), instanciaId);
-            }
-        }
-    }
-
-    /**
-     * Encola una señal fallida para reintentarla más tarde (y la persiste).
+     * Encola una salida (SELL o COVER) fallida para reintentarla. Una entrada no se reintenta: abriría la posición
+     * más tarde, al precio antiguo y quizá después de su propia salida.
      */
     public void enqueueFailedSignal(Long instanciaId, SignalDTO signal) {
-        offerEnMemoria(instanciaId, signal);
-        failedSignalStore.save(instanciaId, signal);
+        boolean esSalida = "SELL".equals(signal.getAction()) || "COVER".equals(signal.getAction());
+        if (!esSalida) {
+            log.warn("Entrada fallida descartada: {} {}", signal.getSymbol(), signal.getAction());
+            return;
+        }
+        failedSignalsQueue.computeIfAbsent(instanciaId, k -> new LinkedBlockingQueue<>()).offer(signal);
         log.warn("Señal encolada para reintento: {} {}", signal.getSymbol(), signal.getAction());
-    }
-
-    private void offerEnMemoria(Long instanciaId, SignalDTO signal) {
-        failedSignalsQueue
-            .computeIfAbsent(instanciaId, k -> new LinkedBlockingQueue<>())
-            .offer(signal);
     }
 
     /** IDs de instancia con señales pendientes en memoria (para el drenado periódico). */
@@ -127,7 +97,6 @@ public class SignalRetryQueueService {
             }
             try {
                 paperTradingService.onSignal(instanciaId, signal);
-                failedSignalStore.markProcessed(instanciaId, signal);
                 resetFailureCount(instanciaId);
                 log.info("Señal de reintento procesada: {} {}", signal.getAction(), signal.getSymbol());
             } catch (Exception e) {
@@ -149,7 +118,6 @@ public class SignalRetryQueueService {
     public void cleanup(Long instanciaId) {
         failedSignalsQueue.remove(instanciaId);
         consecutiveFailures.remove(instanciaId);
-        failedSignalStore.deleteAllForInstance(instanciaId);
         log.debug("Colas de reintento limpiadas para estrategia {}", instanciaId);
     }
 

@@ -54,6 +54,11 @@ class BacktestParityTest {
     @InjectMocks
     private PaperTradingService service;
 
+    @org.mockito.Spy
+    private org.springframework.transaction.support.TransactionTemplate tx =
+            new org.springframework.transaction.support.TransactionTemplate(
+                    org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class));
+
     @ParameterizedTest(name = "{0}")
     @DisplayName("El PnL neto de Java coincide con el del backtest de Python")
     @CsvSource({

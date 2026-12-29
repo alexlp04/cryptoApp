@@ -5,28 +5,26 @@ import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
-import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
 import com.bottrading.trading.application.port.in.ProcessSignalUseCase;
-import com.bottrading.trading.application.port.out.FailedSignalStorePort;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -36,12 +34,10 @@ import lombok.extern.slf4j.Slf4j;
 class SignalRetryQueueServiceTest {
 
     private SignalRetryQueueService retryService;
-    private FailedSignalStorePort failedSignalStore;
 
     @BeforeEach
     void setup() {
-        failedSignalStore = mock(FailedSignalStorePort.class);
-        retryService = new SignalRetryQueueService(failedSignalStore);
+        retryService = new SignalRetryQueueService();
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -87,15 +83,24 @@ class SignalRetryQueueServiceTest {
         @Test
         @DisplayName("✓ Debe incrementar el tamaño de la cola al encolar una señal")
         void should_increment_queue_size_on_enqueue() {
-            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "BUY"));
+            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "SELL"));
 
             assertThat(retryService.getPendingSignalCount(1L), is(1));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"BUY", "SHORT"})
+        @DisplayName("✓ Una entrada fallida no se reintenta: abriría más tarde y al precio antiguo (#180)")
+        void should_not_enqueue_entries(String accion) {
+            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", accion));
+
+            assertThat(retryService.getPendingSignalCount(1L), is(0));
         }
 
         @Test
         @DisplayName("✓ Debe acumular múltiples señales en la cola de la misma estrategia")
         void should_accumulate_multiple_signals() {
-            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "BUY"));
+            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "SELL"));
             retryService.enqueueFailedSignal(1L, crearSignalTest("ETHUSDT", "SELL"));
             retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "SELL"));
 
@@ -105,8 +110,8 @@ class SignalRetryQueueServiceTest {
         @Test
         @DisplayName("✓ Debe mantener colas separadas por estrategia")
         void should_keep_separate_queues_per_strategy() {
-            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "BUY"));
-            retryService.enqueueFailedSignal(2L, crearSignalTest("ETHUSDT", "BUY"));
+            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "SELL"));
+            retryService.enqueueFailedSignal(2L, crearSignalTest("ETHUSDT", "SELL"));
             retryService.enqueueFailedSignal(2L, crearSignalTest("BNBUSDT", "SELL"));
 
             assertThat(retryService.getPendingSignalCount(1L), is(1));
@@ -207,7 +212,7 @@ class SignalRetryQueueServiceTest {
         @Test
         @DisplayName("✓ Debe retornar el número exacto de señales en cola")
         void should_return_exact_count() {
-            retryService.enqueueFailedSignal(5L, crearSignalTest("BTCUSDT", "BUY"));
+            retryService.enqueueFailedSignal(5L, crearSignalTest("BTCUSDT", "SELL"));
             retryService.enqueueFailedSignal(5L, crearSignalTest("ETHUSDT", "SELL"));
 
             assertThat(retryService.getPendingSignalCount(5L), is(2));
@@ -245,7 +250,7 @@ class SignalRetryQueueServiceTest {
         @DisplayName("✓ Debe procesar cada señal de la cola y vaciarla en caso de éxito")
         void should_process_and_clear_queue_on_success() {
             ProcessSignalUseCase mockService = mock(ProcessSignalUseCase.class);
-            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "BUY"));
+            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "SELL"));
             retryService.enqueueFailedSignal(1L, crearSignalTest("ETHUSDT", "SELL"));
 
             retryService.procesarSignalesPendientes(1L, mockService);
@@ -261,7 +266,7 @@ class SignalRetryQueueServiceTest {
             doThrow(new RuntimeException("Error temporal"))
                     .when(mockService).onSignal(anyLong(), any());
 
-            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "BUY"));
+            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "SELL"));
 
             retryService.procesarSignalesPendientes(1L, mockService);
 
@@ -275,7 +280,7 @@ class SignalRetryQueueServiceTest {
             ProcessSignalUseCase mockService = mock(ProcessSignalUseCase.class);
             retryService.incrementAndCheckFailureLimit(1L);
             retryService.incrementAndCheckFailureLimit(1L);
-            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "BUY"));
+            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "SELL"));
 
             retryService.procesarSignalesPendientes(1L, mockService);
 
@@ -294,7 +299,7 @@ class SignalRetryQueueServiceTest {
         @Test
         @DisplayName("✓ Debe eliminar la cola de señales para la estrategia")
         void should_remove_signal_queue() {
-            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "BUY"));
+            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "SELL"));
 
             retryService.cleanup(1L);
 
@@ -317,7 +322,7 @@ class SignalRetryQueueServiceTest {
         @Test
         @DisplayName("✓ El cleanup no debe afectar a otras estrategias")
         void should_not_affect_other_strategies() {
-            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "BUY"));
+            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "SELL"));
             retryService.enqueueFailedSignal(2L, crearSignalTest("ETHUSDT", "SELL"));
 
             retryService.cleanup(1L);
@@ -335,83 +340,16 @@ class SignalRetryQueueServiceTest {
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // Durabilidad (C4) — persistencia y recuperación
+    // instanciasConPendientes()
     // ─────────────────────────────────────────────────────────────────────────
     @Nested
-    @DisplayName("Durabilidad — persistencia y recuperación de la cola")
-    class DurabilidadTests {
-
-        @Test
-        @DisplayName("✓ Debe persistir en el store al encolar una señal fallida")
-        void should_persist_on_enqueue() {
-            SignalDTO signal = crearSignalTest("BTCUSDT", "BUY");
-
-            retryService.enqueueFailedSignal(7L, signal);
-
-            verify(failedSignalStore, times(1)).save(eq(7L), any(SignalDTO.class));
-        }
-
-        @Test
-        @DisplayName("✓ Debe marcar como procesada en el store tras un reintento exitoso")
-        void should_mark_processed_on_successful_retry() {
-            ProcessSignalUseCase mockService = mock(ProcessSignalUseCase.class);
-            retryService.enqueueFailedSignal(7L, crearSignalTest("BTCUSDT", "BUY"));
-
-            retryService.procesarSignalesPendientes(7L, mockService);
-
-            verify(failedSignalStore, times(1)).markProcessed(eq(7L), any(SignalDTO.class));
-        }
-
-        @Test
-        @DisplayName("✓ NO debe marcar como procesada si el reintento falla")
-        void should_not_mark_processed_when_retry_fails() {
-            ProcessSignalUseCase mockService = mock(ProcessSignalUseCase.class);
-            doThrow(new RuntimeException("Error temporal")).when(mockService).onSignal(anyLong(), any());
-            retryService.enqueueFailedSignal(7L, crearSignalTest("BTCUSDT", "BUY"));
-
-            retryService.procesarSignalesPendientes(7L, mockService);
-
-            verify(failedSignalStore, never()).markProcessed(anyLong(), any());
-        }
-
-        @Test
-        @DisplayName("✓ Debe borrar del store al hacer cleanup")
-        void should_delete_from_store_on_cleanup() {
-            retryService.enqueueFailedSignal(7L, crearSignalTest("BTCUSDT", "BUY"));
-
-            retryService.cleanup(7L);
-
-            verify(failedSignalStore, times(1)).deleteAllForInstance(7L);
-        }
-
-        @Test
-        @DisplayName("✓ Debe recuperar señales persistidas a memoria al arrancar")
-        void should_recover_pending_signals_on_startup() {
-            when(failedSignalStore.instancesWithPending()).thenReturn(List.of(7L));
-            when(failedSignalStore.loadPending(7L)).thenReturn(List.of(
-                    crearSignalTest("BTCUSDT", "BUY"),
-                    crearSignalTest("ETHUSDT", "SELL")));
-
-            retryService.recuperarPendientes();
-
-            assertThat(retryService.getPendingSignalCount(7L), is(2));
-        }
-
-        @Test
-        @DisplayName("✓ La recuperación no debe volver a persistir lo ya guardado")
-        void should_not_resave_on_recovery() {
-            when(failedSignalStore.instancesWithPending()).thenReturn(List.of(7L));
-            when(failedSignalStore.loadPending(7L)).thenReturn(List.of(crearSignalTest("BTCUSDT", "BUY")));
-
-            retryService.recuperarPendientes();
-
-            verify(failedSignalStore, never()).save(anyLong(), any());
-        }
+    @DisplayName("instanciasConPendientes() — Estrategias que reintentar")
+    class InstanciasConPendientesTests {
 
         @Test
         @DisplayName("✓ instanciasConPendientes solo debe listar estrategias con cola no vacía")
         void should_list_only_instances_with_pending() {
-            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "BUY"));
+            retryService.enqueueFailedSignal(1L, crearSignalTest("BTCUSDT", "SELL"));
             retryService.enqueueFailedSignal(2L, crearSignalTest("ETHUSDT", "SELL"));
             retryService.cleanup(2L);
 

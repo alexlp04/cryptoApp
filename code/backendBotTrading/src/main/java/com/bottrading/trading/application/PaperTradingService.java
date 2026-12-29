@@ -9,7 +9,6 @@ import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
@@ -70,7 +69,6 @@ public class PaperTradingService implements ProcessSignalUseCase {
      * @param signal      DTO con los detalles de la señal (acción, precio, símbolo,
      *                    etc.).
      */
-    @Transactional
     @Override
     public void onSignal(Long instanciaId, SignalDTO signal) {
         // Idempotencia: una señal ya aplicada con éxito (reentregada o reintentada
@@ -82,22 +80,31 @@ public class PaperTradingService implements ProcessSignalUseCase {
             return;
         }
 
+        boolean aplicada = Boolean.TRUE.equals(tx.execute(status -> aplicar(instanciaId, signal)));
+        if (aplicada) {
+            // Fuera de la transacción: marcada dentro, un fallo al confirmar la daba por hecha y no se reintentaba.
+            signalRegistry.mark(instanciaId, idempotencyKey);
+        }
+    }
+
+    /** @return false si la señal no corresponde a la estrategia o esta no está en marcha */
+    private boolean aplicar(Long instanciaId, SignalDTO signal) {
         InstanciaEstrategia instancia = instanciaRepo.findByIdWithLock(instanciaId)
                 .orElseThrow(() -> new RuntimeException("Instancia no encontrada: " + instanciaId));
 
         if (EstadoEstrategia.ACTIVA != instancia.getEstado()) {
-            return; // Ignorar señales de estrategias pausadas o detenidas
+            return false; // Ignorar señales de estrategias pausadas o detenidas
         }
 
         if (instancia.isEsReal()) {
             // Sin adaptador de exchange una orden "real" solo sería una simulación con otro nombre.
             log.error("[{}] Señal ignorada: la estrategia es real y este servicio solo simula (paper trading)",
                     instancia.getId());
-            return;
+            return false;
         }
 
         if (!senalCorrespondeALaInstancia(instancia, signal)) {
-            return;
+            return false;
         }
 
         switch (signal.getAction()) {
@@ -108,10 +115,7 @@ public class PaperTradingService implements ProcessSignalUseCase {
             default -> { // senalCorrespondeALaInstancia ya descartó cualquier otra acción
             }
         }
-
-        // Marcar solo tras aplicar con éxito: si algún handle lanzó, no se marca y
-        // el reintento podrá volver a intentarlo (la @Transactional revierte el efecto parcial).
-        signalRegistry.mark(instanciaId, idempotencyKey);
+        return true;
     }
 
     @Override
