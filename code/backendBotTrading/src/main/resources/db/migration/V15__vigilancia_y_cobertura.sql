@@ -9,4 +9,4 @@ CREATE TABLE vigilancia (
 
 -- Se apuntaron como descargados tramos con velas perdidas: se olvida la cobertura para que se vuelvan a pedir.
 -- No borra ninguna vela.
-DELETE FROM cobertura_velas;
+TRUNCATE TABLE cobertura_velas;
