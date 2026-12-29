@@ -9,6 +9,25 @@ contra el código real de `main`.
 > `poblar_indicadores`, `engine_paper_trade.py`) se eliminaron y sus equivalentes correctos
 > viven en `.claude/agents/`.
 
+## Forma de trabajar (obligatoria para cualquier cambio)
+
+El usuario decide; la sesión principal analiza, organiza y revisa; los agentes escriben el código. En este orden, sin saltarse
+pasos (en un cambio pequeño, el spec y el plan son de pocas líneas):
+
+1. **Analizar** la petición o el fallo en el código real. Un fallo se reproduce o se confirma leyendo antes de darlo por cierto.
+2. **Preguntar.** Toda decisión de comportamiento, alcance o riesgo la toma el usuario: opciones concretas, qué implica cada una
+   y cuál se recomienda. No se pregunta lo que ya está decidido en este documento o se puede comprobar en el código.
+3. **Spec** con superpowers (`brainstorming`), con las decisiones tomadas. No se sigue hasta que el usuario lo aprueba.
+4. **Plan** con superpowers (`writing-plans`): tareas independientes, cada una con sus ficheros, el test que debe fallar antes y
+   cuándo está terminada.
+5. **Agentes** que ejecutan las tareas (`subagent-driven-development`), con Sonnet y no con Opus. Dos agentes no tocan a la vez los
+   mismos ficheros. Código legible antes que corto.
+6. **Revisión** de cada cambio por la sesión principal con ponytail (`ponytail-review`): errores y formas de optimizar y simplificar.
+   Lo que no pasa vuelve al agente. El informe de un agente no es una prueba: se lee el diff y se pasan los tests.
+7. **Integrar** en la épica con todo en verde y contar qué cambió y qué no se ha comprobado. PR, fusión y despliegue, solo si los pide.
+
+Las consultas que no cambian nada no pasan por aquí. Specs y planes van en `docs/superpowers/` y no se versionan.
+
 ## Qué es el proyecto
 
 Plataforma de trading algorítmico sobre cripto (TFG, Universidad de Murcia). Java orquesta
