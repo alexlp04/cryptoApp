@@ -234,7 +234,10 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
   - El id de cada orden se confirma en la base de datos **antes** de enviarla y nunca se habla con el exchange dentro de una transacción.
   - `avanzar` continúa una posición desde cualquier punto; `vigilar` lo repite cada 30 s, también con la estrategia en pausa.
   - El stop vive en el exchange. Para vender se cancela antes, y se mira si ya había saltado.
-  - Una compra que falla se anula, no se reintenta a otro precio; una venta se reintenta hasta que sale.
+  - Una compra que falla se anula, no se reintenta a otro precio; una venta se reintenta hasta que sale. Solo se abandona
+    un resto que no llega al mínimo del exchange: cuenta como perdido y las monedas se quedan allí.
+  - Si el precio está por debajo del stop y no se ha vendido, `avanzar` vende a mercado (también en pausa).
+  - Terminar una estrategia real la pausa antes de vender, para que no compre mientras tanto.
   - Al arrancar o reanudar se comparan euros, monedas y órdenes con el exchange; si no cuadran, la estrategia queda DETENIDA.
   - Con `cryptoapp.real.max-perdida` (10 €) perdidos, la estrategia no vuelve a comprar.
 - **El exchange lo decide el fichero de claves** (`CRYPTOAPP_EXCHANGE_FILE`, por defecto `~/.config/cryptoapp/exchange.properties`,

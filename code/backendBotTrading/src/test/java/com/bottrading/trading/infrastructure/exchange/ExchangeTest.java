@@ -96,6 +96,9 @@ class ExchangeTest {
                 return "{\"minOrderInBaseAsset\":\"0.0001\",\"minOrderInQuoteAsset\":\"5.00\",\"quantityDecimals\":8,"
                         + "\"tickSize\":\"0.10\"}";
             }
+            if (ruta.contains("/ticker/price")) {
+                return "{\"market\":\"BTC-EUR\",\"price\":\"45200\"}";
+            }
             if (ruta.contains("/balance")) {
                 return "[{\"symbol\":\"EUR\",\"available\":\"37.5\",\"inOrder\":\"12.5\"}]";
             }
@@ -104,6 +107,9 @@ class ExchangeTest {
         }
         if (ruta.contains("/market-config")) {
             return "[{\"minAmount\":0.0001,\"minOrderSize\":5,\"amountPrecision\":8,\"tickSize\":0.1}]";
+        }
+        if (ruta.contains("/tickers")) {
+            return "[{\"symbol\":\"BTC/EUR\",\"open\":45570.2,\"close\":45200,\"bid\":45199}]";
         }
         if (ruta.contains("/balance")) {
             return "[{\"currency\":\"EUR\",\"balance\":37.5,\"blockedBalance\":12.5}]";
@@ -138,6 +144,8 @@ class ExchangeTest {
         ExchangePort exchange = conectar(nombre);
 
         igual("37.5", exchange.saldos().get("EUR"));
+        igual("45200", exchange.precio("BTC"));
+        assertThrows(ExchangeException.class, () -> exchange.precio("ZZZ"), "sin precio falla, no vale cero");
         Orden compra = exchange.comprar("BTC", new BigDecimal("9.0299"), ID);
         assertEquals(Estado.EJECUTADA, compra.estado());
         igual("0.0002", compra.unidades());

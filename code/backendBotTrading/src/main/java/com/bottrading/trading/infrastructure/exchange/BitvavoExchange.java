@@ -47,6 +47,11 @@ final class BitvavoExchange extends ExchangeRest {
     }
 
     @Override
+    public BigDecimal precio(String base) {
+        return precioValido(base, publica("/v2/ticker/price?market=" + base + "-EUR").path("price"));
+    }
+
+    @Override
     public Map<String, BigDecimal> saldos() {
         Map<String, BigDecimal> saldos = new HashMap<>();
         privada("GET", "/v2/balance", null)

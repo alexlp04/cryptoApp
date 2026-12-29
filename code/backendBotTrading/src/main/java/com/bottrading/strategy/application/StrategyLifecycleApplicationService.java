@@ -263,11 +263,16 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
 
     /**
      * Termina una estrategia (cualquier estado -> TERMINADA): cierra a mercado lo que tenga abierto y devuelve los
-     * fondos a la billetera. Sin precio de mercado falla y la estrategia sigue como estaba.
+     * fondos a la billetera. Si no se puede vender, falla: la simulada sigue como estaba y la real queda en pausa.
      */
     @Override
     public void terminarEstrategia(Long instanciaId) {
         Objects.requireNonNull(instanciaId, INSTANCIA_ID_NULL_MSG);
+        boolean esReal = instanciaRepo.findById(instanciaId).map(InstanciaEstrategia::isEsReal).orElse(false);
+        if (esReal) {
+            // Vender en el exchange puede llevar varios intentos: mientras tanto no debe comprar.
+            pausar(instanciaId, false);
+        }
         paperTradingService.liquidar(instanciaId);
         runtimeCoordinator.detenerEstrategia(instanciaId);
     }
