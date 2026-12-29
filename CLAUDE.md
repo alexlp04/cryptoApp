@@ -89,8 +89,8 @@ volumen (se entrenan en el PC) y las estrategias van dentro de la imagen; las de
 `deploy/requirements.lock` (con hashes, solo ruedas; se regenera con `deploy/lock-requirements.sh` y un test vigila que
 siga a `requirements.txt`). TensorFlow no va en la imagen (no hay rueda de la versión fijada para arm64) y
 `PythonEnvironmentValidator` solo avisa si falta. Probado en x86
-con la pila completa (Flyway V13, registro, login, `fetch` por el motor Python, parada y reinicio con datos);
-arm64 no se ha podido ejecutar todavía. Las migraciones llegan ya a V16.
+con la pila completa (registro, login, `fetch` por el motor Python, parada y reinicio con datos; Flyway V16 y los datos externos);
+arm64 no se ha podido ejecutar todavía.
 
 **Reanudación en el arranque** (`CRYPTOAPP_AUTORESUME`, apagada por defecto y activa en el compose): la columna
 `instancia_estrategia.reanudar_al_arrancar` se marca al activar o reanudar y se limpia al pausar a mano (`detenerEstrategia`);
