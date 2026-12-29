@@ -275,6 +275,11 @@ class ApiControlControllerTest {
         for (long id = ApiJobService.MAX_PENDING; id > 1; id--) {
             jobs.cancelar(id);
         }
+        for (int i = 0; i < ApiJobService.MAX_HISTORY; i++) {
+            jobs.cancelar(jobs.descargar(f).id());
+        }
+        assertEquals(ApiJobService.MAX_HISTORY, jobs.trabajos().size());
+        assertEquals(JobState.EN_MARCHA, jobs.trabajo(1L).orElseThrow().estado());
         enviar("/jobs/1/cancel", CONTROL, "").andExpect(status().isOk())
                 .andExpect(jsonPath("$.estado").value("CANCELADO"));
         assertTrue(interrumpido.await(5, TimeUnit.SECONDS));

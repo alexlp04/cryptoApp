@@ -55,7 +55,7 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (586 tests)
+mvn test          # JUnit + H2 (597 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
@@ -100,15 +100,19 @@ el apagado de la aplicación (`pausarPorApagado`) pausa sin limpiarla. Al arranc
 ## API y MCP (`interfaces/api/`, `code/mcp/`)
 
 JSON, para la UI, el móvil y el MCP (tabla en `deploy/README.md`). Consultas (`ApiController`, solo `GET`):
-`/api/v1/{health,status,strategies,strategies/{id}/positions|pnl|ledger,wallets}`. Control de paper trading
-(`ApiControlController`): `POST /wallets`, `/strategies`, `/strategies/{id}/stop|start`. Decisiones que no deben deshacerse:
+`/api/v1/{health,status,strategies,strategies/{id}/positions|pnl|ledger,wallets,catalog,jobs}`. Control
+(`ApiControlController`): `POST /users`, `/wallets`, `/strategies`, `/strategies/{id}/stop|start|terminate`,
+`/jobs/{fetch,backtest,train,optimize}`, `/jobs/{id}/cancel`. Decisiones que no deben deshacerse:
 
 - **Apagada por defecto** (`spring.main.web-application-type=none`: la CLI y los tests no abren puerto); se habilita con
   `SPRING_MAIN_WEBAPPLICATIONTYPE=servlet` y entonces `CRYPTOAPP_API_TOKEN` (32+ caracteres) es obligatorio, sin él no arranca.
 - **Dos tokens.** El de consulta solo sirve para `GET`; para todo lo demás hace falta `CRYPTOAPP_API_CONTROL_TOKEN` (32+ y
   distinto; sin él no se puede operar). Todo exige `Authorization: Bearer` salvo `/health` (solo UP/DOWN, 503 si una
   estrategia ACTIVA no tiene proceso o falla la base de datos). Con cualquiera se ve todo, de todos los usuarios.
-- **Fuera de la API a propósito:** el modo real y terminar una estrategia (liquida sus posiciones), que se hace en la CLI.
+- **Fuera de la API a propósito:** el modo real.
+- **Trabajos largos** (`ApiJobService`): se encolan y van de uno en uno, para no quitarle la máquina a las estrategias en
+  marcha. `fetch` usa `fetchIncremental`, que no borra velas (el `fetch` de la CLI sí borra antes de descargar).
+- La contraseña de un usuario creado por el MCP la genera el propio MCP en un fichero 0600: no debe pasar por el modelo.
 - Escucha en loopback, y en Docker el puerto solo se publica en `127.0.0.1`.
 - Las comprobaciones de `ApiControlService.lanzar` son las del comando `trade`: si cambia una, cambia la otra.
 

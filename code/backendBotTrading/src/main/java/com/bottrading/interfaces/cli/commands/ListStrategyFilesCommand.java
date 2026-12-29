@@ -20,6 +20,6 @@ public final class ListStrategyFilesCommand implements CliCommand {
             context.println().accept("No hay estrategias disponibles.");
             return;
         }
-        ficheros.forEach(context.println());
+        ficheros.forEach(f -> context.println().accept("- " + f));
     }
 }

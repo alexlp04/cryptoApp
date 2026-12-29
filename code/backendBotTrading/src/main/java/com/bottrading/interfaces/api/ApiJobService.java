@@ -48,7 +48,7 @@ public class ApiJobService {
 
     static final int MAX_PENDING = 10;
     // shortcut: el historial vive en memoria y se pierde al reiniciar; a una tabla si hace falta conservarlo
-    private static final int MAX_HISTORY = 50;
+    static final int MAX_HISTORY = 50;
     private static final BigDecimal DEFAULT_CAPITAL = new BigDecimal("10000");
     private static final int DEFAULT_TRIALS = 100;
     private static final int MAX_TRIALS = 1000;
@@ -109,9 +109,10 @@ public class ApiJobService {
                         MIN_COMPOSITE, pruebas, CV_FOLDS));
     }
 
-    /** Los más recientes primero. */
+    /** Los más recientes primero y sin su resultado, que puede ser largo: se pide con {@link #trabajo}. */
     public List<Job> trabajos() {
-        return List.copyOf(jobs.descendingMap().values());
+        return jobs.descendingMap().values().stream()
+                .map(j -> new Job(j.id(), j.tipo(), j.detalle(), j.estado(), j.creado(), j.fin(), null)).toList();
     }
 
     public Optional<Job> trabajo(Long id) {
@@ -141,8 +142,11 @@ public class ApiJobService {
         Job job = new Job(id, tipo, detalle, JobState.EN_COLA, Instant.now(), null, null);
         jobs.put(id, job);
         futures.put(id, executor.submit(() -> ejecutar(id, tarea)));
-        while (jobs.size() > MAX_HISTORY) {
-            futures.remove(jobs.pollFirstEntry().getKey()); // el más antiguo: con 10 pendientes como mucho, ya acabó
+        if (jobs.size() > MAX_HISTORY) { // fuera el más antiguo ya acabado: el que está en marcha puede ser aún más viejo
+            jobs.values().stream().filter(j -> j.estado().fin()).findFirst().ifPresent(j -> {
+                jobs.remove(j.id());
+                futures.remove(j.id());
+            });
         }
         return job;
     }
@@ -169,7 +173,8 @@ public class ApiJobService {
     private static String exigirEntrenable(String modelo, String estrategia, String simbolo) {
         exigir(modelo != null && MODELOS.contains(modelo), "modelo debe ser uno de " + MODELOS.stream().sorted().toList());
         ApiControlService.exigirEstrategia(estrategia);
-        return ApiControlService.simbolos(simbolo == null ? null : List.of(simbolo)).getFirst();
+        exigir(simbolo != null, "falta el símbolo");
+        return ApiControlService.simbolos(List.of(simbolo)).getFirst();
     }
 
     /** Días pedidos o los recomendados del timeframe; por encima de su máximo el entrenamiento agota la memoria. */
