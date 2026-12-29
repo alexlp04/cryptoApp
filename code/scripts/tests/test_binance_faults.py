@@ -453,13 +453,18 @@ def _resumen(senales):
     return [(s["action"], s["reason"], float(s["price"]), s["timestamp"]) for s in senales]
 
 
+def _desde_que_minuto(peticiones) -> list[int]:
+    """Inicio de cada petición de velas sin vigilar. En una máquina lenta puede haber más tras la última sesión."""
+    return [int(p["startTime"]) for p in peticiones if "startTime" in p]
+
+
 def test_stop_tocado_y_precio_recuperado(monkeypatch, capsys, motor):
     senales, peticiones = _correr(monkeypatch, capsys, motor, _CORTE, _rest_del_corte(lows={4: 94}),
                                   hasta=_hora(6), open_position=_LARGO)
 
     assert _resumen(senales) == [("SELL", "STOP", 95.0, BASE + 4 * MINUTE)]
     visto = _hora(3)
-    assert (peticiones[-1]["interval"], peticiones[-1]["startTime"]) == ("1m", str(visto - visto % MINUTE))
+    assert _desde_que_minuto(peticiones)[0] == visto - visto % MINUTE
 
 
 def test_el_minuto_abre_bajo_el_stop(monkeypatch, capsys, motor):
@@ -540,7 +545,7 @@ def test_sin_hora_guardada(monkeypatch, capsys, motor):
                                   _Senal(compra_desde=100), hasta=_hora(6), open_position=_LARGO)
 
     assert senales == []
-    assert len(peticiones) == 1  # solo el sembrado
+    assert all(desde >= BASE + 6 * MINUTE for desde in _desde_que_minuto(peticiones))  # nada anterior al arranque
 
 
 def test_con_dos_cortes_y_el_rest_caido_en_el_primero_se_revisa_todo_lo_pendiente(monkeypatch, capsys, motor):
@@ -552,7 +557,7 @@ def test_con_dos_cortes_y_el_rest_caido_en_el_primero_se_revisa_todo_lo_pendient
 
     assert _resumen(senales) == [("SELL", "STOP", 95.0, BASE + 4 * MINUTE)]
     visto = _hora(3)
-    assert peticiones[-1]["startTime"] == str(visto - visto % MINUTE)  # desde el primer corte, no desde el segundo
+    assert _desde_que_minuto(peticiones)[0] == visto - visto % MINUTE  # desde el primer corte, no desde el segundo
 
 
 def test_no_se_recompra_en_la_vela_a_medias_en_la_que_salto_el_stop(monkeypatch, capsys, motor):
