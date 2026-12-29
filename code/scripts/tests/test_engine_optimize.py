@@ -377,9 +377,10 @@ def test_una_operacion_con_suerte_puntua_menos_que_cuarenta_con_sharpe_uno():
     from engine_optimize import _compute_composite_score
 
     suerte = _compute_composite_score(0.9, 5.0, 1, 0.0)
+    el_peor_que_opera = _compute_composite_score(0.0, -9.0, 40, 1.0)
 
-    assert suerte == 0.0 and suerte < _compute_composite_score(0.4, 1.0, 40, 0.0)
-    assert _compute_composite_score(0.4, 1.0, 9, 0.0) == 0.0
+    assert suerte < el_peor_que_opera < _compute_composite_score(0.4, 1.0, 40, 0.0)
+    assert _compute_composite_score(0.4, 1.0, 9, 0.0) == suerte
     assert _compute_composite_score(0.4, 1.0, 10, 0.0) > 0.0
 
 
@@ -559,7 +560,7 @@ def test_main_no_sustituye_el_modelo_si_no_supera_la_referencia(optimizar, monke
     body = optimizar(dict(payload))["body"]
 
     assert body["model_saved_at"] is None
-    assert "no supera la referencia sin modelo (1,00)" in body["not_saved_reason"]
+    assert "no supera la referencia sin modelo (1,000)" in body["not_saved_reason"]
     assert {f.name: f.read_bytes() for f in (tmp_path / "models").iterdir()} == antes
 
 

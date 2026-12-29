@@ -111,6 +111,6 @@ def test_el_baseline_es_el_mejor_de_mayoritaria_y_azar():
 
 def test_solo_se_guarda_un_modelo_que_supera_la_referencia():
     assert reason_not_to_save(0.46, 0.45) is None
-    assert reason_not_to_save(0.41, 0.45) == "F1 0,41 no supera la referencia sin modelo (0,45)"
+    assert reason_not_to_save(0.4112, 0.4121) == "F1 0,411 no supera la referencia sin modelo (0,412)"
     assert reason_not_to_save(0.45, 0.45) is not None  # igualarla no es aportar nada
     assert reason_not_to_save(float("nan"), 0.45) is not None

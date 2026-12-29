@@ -96,6 +96,8 @@ DEFAULT_N_TRIALS: int = 100
 DEFAULT_CV_FOLDS: int = 5
 DEFAULT_MIN_COMPOSITE: float = 0.55
 MIN_TRADES: int = 10  # con menos operaciones simuladas un trial no demuestra nada
+#: Por debajo de cualquier otra nota: la penalización por sobreajuste llega como mucho a 1,9.
+TOO_FEW_TRADES_SCORE: float = -2.0
 
 # Almacén persistente de estudios Optuna. Sin él los estudios viven solo en memoria y
 # se pierden al terminar el proceso, impidiendo comparar ejecuciones o inspeccionarlas
@@ -161,10 +163,10 @@ def _compute_composite_score(f1_cv: float, sharpe_cv: float, op_totales: int, ov
     """
     Nota de un trial (maximizar): 25 % F1 y 75 % Sharpe (de -1 a 2, llevado a 0-1), menos el sobreajuste.
 
-    Con menos de MIN_TRADES operaciones entre todos los folds vale 0: una sola con suerte daba casi la nota máxima.
+    Con menos de MIN_TRADES operaciones entre todos los folds saca la peor nota: una sola con suerte daba casi la máxima.
     """
     if op_totales < MIN_TRADES:
-        return 0.0
+        return TOO_FEW_TRADES_SCORE
     sharpe_score = max(0.0, min((sharpe_cv + 1.0) / 3.0, 1.0))
     penalty = max(0.0, overfit_gap - 0.05) * 2.0
     return 0.25 * f1_cv + 0.75 * sharpe_score - penalty
@@ -1103,8 +1105,8 @@ def main() -> None:
             n_trials, cv_folds,
         )
         logger.info(
-            "Nota de cada trial: 0.25*F1 + 0.75*Sharpe (de -1 a 2) - sobreajuste; 0 con menos de %d operaciones",
-            MIN_TRADES,
+            "Nota de cada trial: 0.25*F1 + 0.75*Sharpe (de -1 a 2) - sobreajuste; %.0f con menos de %d operaciones",
+            TOO_FEW_TRADES_SCORE, MIN_TRADES,
         )
 
         trial_log: list[dict[str, Any]] = []

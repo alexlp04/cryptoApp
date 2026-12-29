@@ -314,7 +314,7 @@ def reason_not_to_save(f1: float, baseline: float) -> str | None:
     """None si el modelo supera la referencia sin modelo; si no, por qué no debe sustituir al anterior."""
     if f1 > baseline:
         return None
-    reason = f"F1 {f1:.2f} no supera la referencia sin modelo ({baseline:.2f})".replace(".", ",")
+    reason = f"F1 {f1:.3f} no supera la referencia sin modelo ({baseline:.3f})".replace(".", ",")
     logging.getLogger(__name__).warning("Modelo NO guardado: %s", reason)
     return reason
 

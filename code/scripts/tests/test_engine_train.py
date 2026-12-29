@@ -74,7 +74,7 @@ def test_un_modelo_que_no_supera_la_referencia_no_toca_el_anterior(
     body = entrenar(_payload(model_type=model_type, hyperparameters=hyperparameters, warmup_candles=40))["body"]
 
     assert body["status"] == "success" and body["model_saved_at"] is None
-    assert re.fullmatch(r"F1 0,\d\d no supera la referencia sin modelo \(1,00\)", body["not_saved_reason"])
+    assert re.fullmatch(r"F1 0,\d{3} no supera la referencia sin modelo \(1,000\)", body["not_saved_reason"])
     assert _ficheros(tmp_path / "models") == antes
 
 
