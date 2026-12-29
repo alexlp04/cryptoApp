@@ -63,13 +63,18 @@ async def kline_events(
     url = f"{shared_utils.WS_BASE_URL}/{symbol.lower().replace('/', '')}@kline_{timeframe}"
     retry_delay = INITIAL_RETRY_DELAY
     last_open_time: int | None = None  # vela del último mensaje; sobrevive a las reconexiones
+    # Primera vela sin vigilar del todo. Avanza solo al entregar un mensaje, no al sembrar: si la conexión cae antes,
+    # o el REST tarda en volver, las velas perdidas siguen pendientes.
+    unwatched_from: int | None = None
     reseed_pending = False
 
     while True:
         try:
             async with websockets.connect(url) as ws:
                 logger.info("Conectado a WebSocket de Binance para %s", symbol)
-                seeded, missed = await seed_buffer(buffer, symbol, timeframe, seed_limit, fetch)
+                seeded = await seed_buffer(buffer, symbol, timeframe, seed_limit, fetch)
+                if unwatched_from is None and seeded and buffer:
+                    unwatched_from = buffer[-1]["timestamp"] + 1  # lo anterior al arranque no se revisa
                 reseed_pending = not seeded and last_open_time is not None
                 if reseed_pending:
                     logger.error("[%s] Sin sembrar tras reconectar: el buffer puede tener un hueco; "
@@ -89,11 +94,16 @@ async def kline_events(
                         continue  # mensaje retrasado de una vela anterior
                     retry_delay = INITIAL_RETRY_DELAY  # el backoff solo se reinicia con datos válidos
                     if reseed_pending and open_time != last_open_time:
-                        seeded, missed = await seed_buffer(buffer, symbol, timeframe, seed_limit, fetch)
+                        seeded = await seed_buffer(buffer, symbol, timeframe, seed_limit, fetch)
                         reseed_pending = not seeded
                     last_open_time = open_time
-                    yield KlineEvent(data, k, missed)
                     missed = []
+                    if not reseed_pending:
+                        if seeded and unwatched_from is not None:
+                            missed = [c for c in buffer if c["timestamp"] >= unwatched_from]
+                        unwatched_from = open_time
+                    seeded = False  # las velas perdidas se entregan una sola vez
+                    yield KlineEvent(data, k, missed)
             logger.warning("Stream de %s cerrado por el servidor; reconectando en %.0fs", symbol, retry_delay)
         except TimeoutError:
             logger.warning("Stream de %s sin datos en %.0fs; reconectando", symbol, STALE_AFTER_SECONDS)
