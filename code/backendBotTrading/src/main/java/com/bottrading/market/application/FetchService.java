@@ -243,6 +243,17 @@ public class FetchService implements FetchMarketDataUseCase {
         return totalInserted;
     }
 
+    @Override
+    public BigDecimal precioActual(String symbol) {
+        long ahora = System.currentTimeMillis();
+        // Diez minutos y no uno: el reloj local puede ir algo desviado del de Binance.
+        JsonArray velas = requestKlines(HttpClient.newHttpClient(), symbol, "1m", ahora - 600_000L, ahora);
+        if (velas.isEmpty()) {
+            throw new DataFetchException("Binance no da el precio de " + symbol);
+        }
+        return velas.get(velas.size() - 1).getAsJsonArray().get(4).getAsBigDecimal();
+    }
+
     private void validateFetchRangeInputs(String symbol, String timeframe, LocalDateTime from, LocalDateTime to) {
         if (symbol == null || symbol.isBlank()) {
             throw new IllegalArgumentException("symbol no puede ser nulo o vacío");

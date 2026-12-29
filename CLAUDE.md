@@ -55,7 +55,7 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (597 tests)
+mvn test          # JUnit + H2 (603 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
@@ -216,6 +216,8 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
 - Tras un stop o un objetivo no se vuelve a entrar en esa misma vela: `stopped` en `_simulate` (backtest) y
   `PositionTracker.actions` (los dos motores RT), también si la salida se detecta al reconectar.
 - Ejecución en backtest: `execution` `market` (por defecto) o `limit` (orden pasiva al cierre, vive una vela, se llena solo si el precio la atraviesa; sin slippage). Medido en BTC/ETH/SOL con tendencia long-only: en 4h la orden límite rinde menos que mercado (se pierden las entradas que se escapan). No hay modo límite en vivo.
+- Terminar una estrategia (a mano, o sola tras varios fallos seguidos del motor) cierra lo abierto a mercado, con los mismos
+  costes (`PaperTradingService.liquidar`). Si Binance no da el precio, falla y no cambia nada: nunca se inventa un resultado.
 - La señal `BUY` lleva `stop_loss` y `take_profit`; el `SELL`, `reason` (`SIGNAL`, `STOP`, `TARGET`).
 - Cortos (simulados): una estrategia pone `allow_short = True` y define `should_short` / `should_cover` (y, si quiere,
   `get_short_stop_loss` / `get_short_take_profit`; por defecto simétricos). Señales `SHORT` (lleva stop por encima y

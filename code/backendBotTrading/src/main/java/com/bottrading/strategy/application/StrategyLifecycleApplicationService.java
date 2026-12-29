@@ -16,6 +16,7 @@ import com.bottrading.strategy.domain.EstadoEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
 import com.bottrading.shared.exceptions.ValidationException;
 import com.bottrading.trading.application.port.in.AccountingUseCase;
+import com.bottrading.trading.application.port.in.ProcessSignalUseCase;
 import com.bottrading.trading.infrastructure.bridge.StrategyRuntimeCoordinator;
 
 import lombok.extern.slf4j.Slf4j;
@@ -34,6 +35,7 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
 
     private final InstanciaEstrategiaRepositoryPort instanciaRepo;
     private final AccountingUseCase accountingService;
+    private final ProcessSignalUseCase paperTradingService;
     private final StrategyRuntimeCoordinator runtimeCoordinator;
     /**
      * Las transacciones se abren con el template y no con @Transactional: este servicio se llama
@@ -45,10 +47,12 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
     public StrategyLifecycleApplicationService(
             InstanciaEstrategiaRepositoryPort instanciaRepo,
             AccountingUseCase accountingService,
+            ProcessSignalUseCase paperTradingService,
             StrategyRuntimeCoordinator runtimeCoordinator,
             TransactionTemplate tx) {
         this.instanciaRepo = instanciaRepo;
         this.accountingService = accountingService;
+        this.paperTradingService = paperTradingService;
         this.runtimeCoordinator = runtimeCoordinator;
         this.tx = tx;
     }
@@ -254,19 +258,13 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
     }
 
     /**
-     * Termina y liquida una estrategia (cualquier estado -> TERMINADA).
-     * Devuelve los fondos a la billetera.
+     * Termina una estrategia (cualquier estado -> TERMINADA): cierra a mercado lo que tenga abierto y devuelve los
+     * fondos a la billetera. Sin precio de mercado falla y la estrategia sigue como estaba.
      */
     @Override
     public void terminarEstrategia(Long instanciaId) {
         Objects.requireNonNull(instanciaId, INSTANCIA_ID_NULL_MSG);
-        tx.executeWithoutResult(status ->
-                instanciaRepo.findByIdWithLock(instanciaId)
-                        .filter(e -> EstadoEstrategia.TERMINADA != e.getEstado())
-                        .ifPresent(instancia -> {
-                            accountingService.closeStrategy(instancia.getWalletAsociada(), instancia.getId());
-                            log.info("Estrategia {} TERMINADA (fondos retornados)", instanciaId);
-                        }));
+        paperTradingService.liquidar(instanciaId);
         runtimeCoordinator.detenerEstrategia(instanciaId);
     }
 

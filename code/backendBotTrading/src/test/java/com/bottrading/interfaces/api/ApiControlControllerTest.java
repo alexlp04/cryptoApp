@@ -207,6 +207,17 @@ class ApiControlControllerTest {
     }
 
     @Test
+    @DisplayName("Sin precio de Binance, terminar responde 503 con el motivo")
+    void terminate_without_price_is_unavailable() throws Exception {
+        when(queries.strategy(7L)).thenReturn(Optional.of(vista("ACTIVA")));
+        org.mockito.Mockito.doThrow(new com.bottrading.shared.exceptions.DataFetchException("sin precio"))
+                .when(lifecycle).terminarEstrategia(7L);
+
+        enviar("/strategies/7/terminate", CONTROL, "").andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error").value("sin precio"));
+    }
+
+    @Test
     @DisplayName("Crear un usuario exige una contraseña larga y no la devuelve")
     void creates_user() throws Exception {
         Usuario u = mock(Usuario.class);
