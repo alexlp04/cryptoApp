@@ -28,13 +28,16 @@ public class RegistroVigilancia {
 
     private static final Duration SIN_DATOS = Duration.ofMinutes(5);
     private static final Duration ENTRE_ESCRITURAS = Duration.ofMinutes(1);
+    private static final String GUARDAR =
+            "INSERT INTO vigilancia (instancia_id, simbolo, vigilada_hasta) VALUES (?, ?, ?) "
+                    + "ON DUPLICATE KEY UPDATE vigilada_hasta = GREATEST(vigilada_hasta, VALUES(vigilada_hasta))";
 
     private final JdbcTemplate jdbc;
     private final Clock reloj;
 
     private final Map<Long, Lanzamiento> lanzadas = new ConcurrentHashMap<>();
     private final Map<Clave, Long> ultimaHora = new ConcurrentHashMap<>();
-    private final Map<Clave, Instant> ultimaEscritura = new ConcurrentHashMap<>();
+    private final Map<Long, Instant> ultimaEscritura = new ConcurrentHashMap<>();
 
     private record Lanzamiento(Instant momento, List<String> simbolos) {
     }
@@ -57,24 +60,41 @@ public class RegistroVigilancia {
         lanzadas.put(instanciaId, new Lanzamiento(reloj.instant(), List.copyOf(simbolos)));
     }
 
-    /** Lo que dice un latido. A la base va como mucho una vez por minuto y moneda. */
+    /**
+     * Lo que dice un latido. A la base va como mucho una vez por minuto y estrategia, todas las monedas en una sola
+     * operación: con la base caída, cada intento deja sin leer al motor hasta que vence la espera de conexión.
+     */
     public void anotar(Long instanciaId, Map<String, Long> vigiladaHasta) {
+        if (vigiladaHasta.isEmpty()) {
+            return;
+        }
+        List<Object[]> filas = new ArrayList<>();
         vigiladaHasta.forEach((simbolo, hora) -> {
-            Clave clave = new Clave(instanciaId, simbolo);
-            ultimaHora.merge(clave, hora, Math::max);
-            Instant escrita = ultimaEscritura.get(clave);
-            if (escrita == null || Duration.between(escrita, reloj.instant()).compareTo(ENTRE_ESCRITURAS) >= 0) {
-                guardar(clave, hora);
-            }
+            ultimaHora.merge(new Clave(instanciaId, simbolo), hora, Math::max);
+            filas.add(new Object[] {instanciaId, simbolo, hora});
         });
+
+        Instant escrita = ultimaEscritura.get(instanciaId);
+        if (escrita != null && Duration.between(escrita, reloj.instant()).compareTo(ENTRE_ESCRITURAS) < 0) {
+            return;
+        }
+        ultimaEscritura.put(instanciaId, reloj.instant());
+        try {
+            jdbc.batchUpdate(GUARDAR, filas);
+        } catch (DataAccessException e) {
+            avisarFalloAlGuardar(instanciaId, e);
+        }
     }
 
     /** Una señal ya procesada se apunta en el momento, para que un reinicio no la vuelva a revisar. */
     public void anotarSenal(Long instanciaId, String simbolo) {
-        Clave clave = new Clave(instanciaId, simbolo);
         long ahora = reloj.millis();
-        ultimaHora.merge(clave, ahora, Math::max);
-        guardar(clave, ahora);
+        ultimaHora.merge(new Clave(instanciaId, simbolo), ahora, Math::max);
+        try {
+            jdbc.update(GUARDAR, instanciaId, simbolo, ahora);
+        } catch (DataAccessException e) {
+            avisarFalloAlGuardar(instanciaId, e);
+        }
     }
 
     /** Lo que hay en la base. Si no se puede leer, falla: arrancar sin saber desde cuándo revisar sería peor. */
@@ -110,20 +130,11 @@ public class RegistroVigilancia {
     public void olvidar(Long instanciaId) {
         lanzadas.remove(instanciaId);
         ultimaHora.keySet().removeIf(clave -> clave.instanciaId().equals(instanciaId));
-        ultimaEscritura.keySet().removeIf(clave -> clave.instanciaId().equals(instanciaId));
+        ultimaEscritura.remove(instanciaId);
     }
 
-    private void guardar(Clave clave, long hora) {
-        ultimaEscritura.put(clave, reloj.instant());
-        try {
-            jdbc.update(
-                    "INSERT INTO vigilancia (instancia_id, simbolo, vigilada_hasta) VALUES (?, ?, ?) "
-                            + "ON DUPLICATE KEY UPDATE vigilada_hasta = GREATEST(vigilada_hasta, VALUES(vigilada_hasta))",
-                    clave.instanciaId(), clave.simbolo(), hora);
-        } catch (DataAccessException e) {
-            // El motor tiene que seguir leyendo: se vuelve a intentar con un latido posterior.
-            log.warn("No se pudo guardar la hora vigilada de {} (estrategia {}): {}",
-                    clave.simbolo(), clave.instanciaId(), e.getMessage());
-        }
+    /** No se propaga: el motor tiene que seguir leyendo. Un latido posterior lo vuelve a intentar. */
+    private void avisarFalloAlGuardar(Long instanciaId, DataAccessException e) {
+        log.warn("No se pudo guardar la hora vigilada de la estrategia {}: {}", instanciaId, e.getMessage());
     }
 }

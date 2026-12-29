@@ -68,5 +68,6 @@ public interface StrategyLifecycleUseCase {
     /** Estrategias que ahora mismo tienen un proceso en tiempo real vivo (para el estado de salud). */
     java.util.Set<Long> idsConProceso();
 
+    /** Monedas de cada estrategia en marcha que llevan demasiado tiempo sin datos (para el estado de salud). */
     java.util.Map<Long, java.util.List<String>> simbolosSinDatos();
 }

@@ -4,10 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
@@ -148,23 +151,40 @@ class RegistroVigilanciaTest {
     }
 
     @Test
-    @DisplayName("Varios latidos en un minuto hacen una sola escritura por moneda (#181)")
-    void una_escritura_por_minuto() {
+    @DisplayName("Un latido usa la base una vez; si falla, ni se propaga ni se reintenta hasta pasado un minuto (#181)")
+    void un_latido_es_una_sola_operacion_por_minuto() {
         JdbcTemplate base = mock(JdbcTemplate.class);
+        when(base.batchUpdate(anyString(), anyList()))
+                .thenThrow(new DataAccessResourceFailureException("sin base"));
         RegistroVigilancia registro = new RegistroVigilancia(base, reloj);
+        Map<String, Long> latido = Map.of("BTCUSDT", ahora(), "ETHUSDT", ahora(), "SOLUSDT", ahora());
 
-        for (int latido = 0; latido < 4; latido++) {
-            registro.anotar(id, Map.of("BTCUSDT", ahora()));
-            reloj.avanzar(Duration.ofSeconds(15));
-        }
-        verify(base, times(1)).update(anyString(), any(), any(), any());
+        assertDoesNotThrow(() -> registro.anotar(id, latido));
+        reloj.avanzar(Duration.ofSeconds(59));
+        registro.anotar(id, latido);
+        verify(base, times(1)).batchUpdate(anyString(), anyList());
+        verifyNoMoreInteractions(base);
 
-        registro.anotar(id, Map.of("BTCUSDT", ahora()));
-        verify(base, times(2)).update(anyString(), any(), any(), any());
+        reloj.avanzar(Duration.ofSeconds(1));
+        registro.anotar(id, latido);
+        verify(base, times(2)).batchUpdate(anyString(), anyList());
     }
 
     @Test
-    @DisplayName("Un fallo de la base al escribir no se propaga; al leer, sí (#181)")
+    @DisplayName("Una línea sin horas no usa la base ni gasta el turno del minuto (#181)")
+    void sin_horas_no_se_escribe() {
+        JdbcTemplate base = mock(JdbcTemplate.class);
+        RegistroVigilancia registro = new RegistroVigilancia(base, reloj);
+
+        registro.anotar(id, Map.of());
+        verifyNoInteractions(base);
+
+        registro.anotar(id, Map.of("BTCUSDT", ahora()));
+        verify(base).batchUpdate(anyString(), anyList());
+    }
+
+    @Test
+    @DisplayName("Un fallo de la base al guardar una señal no se propaga; al leer, sí (#181)")
     void fallos_de_la_base() {
         JdbcTemplate base = mock(JdbcTemplate.class);
         DataAccessResourceFailureException caida = new DataAccessResourceFailureException("sin base");
@@ -172,7 +192,6 @@ class RegistroVigilanciaTest {
         org.mockito.Mockito.doThrow(caida).when(base).query(anyString(), any(RowCallbackHandler.class), any());
         RegistroVigilancia registro = new RegistroVigilancia(base, reloj);
 
-        assertDoesNotThrow(() -> registro.anotar(id, Map.of("BTCUSDT", ahora())));
         assertDoesNotThrow(() -> registro.anotarSenal(id, "BTCUSDT"));
         assertThrows(DataAccessResourceFailureException.class, () -> registro.guardada(id));
     }

@@ -356,6 +356,8 @@ public class StrategyRuntimeCoordinator {
      * que el supervisor NO reinicie el proceso.
      */
     public void detenerEstrategia(Long instanciaId) {
+        // Antes de quitarla: registrada, un start se ignora y no se le puede borrar el iniciar a una ejecución nueva.
+        registroVigilancia.olvidar(instanciaId);
         Ejecucion ejecucion = ejecuciones.remove(instanciaId);
         if (ejecucion != null) {
             ejecucion.paradaPedida = true;
@@ -366,7 +368,6 @@ public class StrategyRuntimeCoordinator {
             // Si aún está arrancando no hay proceso: lo destruye su propio hilo al ver la parada.
             processSupervisor.destroyProcessForcibly(ejecucion.proceso);
         }
-        registroVigilancia.olvidar(instanciaId);
 
         log.info("Recursos liberados para estrategia {}", instanciaId);
     }

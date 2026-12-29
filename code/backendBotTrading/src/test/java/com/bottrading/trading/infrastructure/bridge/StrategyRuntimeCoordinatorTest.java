@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -295,6 +296,30 @@ class StrategyRuntimeCoordinatorTest {
             coordinator.detenerEstrategia(7L);
             verify(registro).olvidar(7L);
         } finally {
+            coordinator.apagarSistema();
+        }
+    }
+
+    @Test
+    @DisplayName("Al parar se olvida con la ejecución aún registrada: un start a la vez no pierde su margen (#181)")
+    void olvida_antes_de_quitar_la_ejecucion() throws Exception {
+        ProcesoFalso proceso = new ProcesoFalso();
+        when(supervisor.iniciarProcesoPython(any())).thenReturn(proceso.process);
+        StrategyRuntimeCoordinator coordinator = coordinador();
+        AtomicBoolean seguiaRegistrada = new AtomicBoolean();
+        doAnswer(inv -> {
+            seguiaRegistrada.set(coordinator.getIdsEstrategiasActivas().contains(7L));
+            return null;
+        }).when(registro).olvidar(7L);
+
+        try {
+            coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
+            esperar(proceso.leyendo);
+            coordinator.detenerEstrategia(7L);
+
+            assertTrue(seguiaRegistrada.get());
+        } finally {
+            proceso.cerrar.countDown();
             coordinator.apagarSistema();
         }
     }

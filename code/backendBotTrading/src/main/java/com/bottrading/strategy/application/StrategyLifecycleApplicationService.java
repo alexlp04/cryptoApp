@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -306,7 +307,7 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
     }
 
     @Override
-    public java.util.Map<Long, List<String>> simbolosSinDatos() {
+    public Map<Long, List<String>> simbolosSinDatos() {
         return runtimeCoordinator.simbolosSinDatos();
     }
 
