@@ -222,15 +222,14 @@ def fetch_recent_klines(symbol: str, timeframe: str, limit: int = 500) -> list[d
 
 async def seed_buffer(
     buffer: Any, symbol: str, timeframe: str, limit: int, fetch: Any = None,
-) -> tuple[bool, list[dict]]:
+) -> bool:
     """Rellena el buffer con velas cerradas por REST (`fetch` por defecto es fetch_recent_klines).
 
     Se llama al conectar y al reconectar el stream RT: sin esperar horas a juntar el calentamiento
     y sin huecos por las velas que se perdieron mientras el WebSocket estuvo caído.
 
-    Devuelve (ok, perdidas): ok=False si el REST falló (el buffer queda como estaba y puede tener un
-    hueco: el llamador debe reintentar); perdidas son las velas cerradas posteriores a la última que
-    había en el buffer, en las que no hubo ticks que vigilar (para revisar stop y objetivo).
+    Devuelve False si el REST falló: el buffer queda como estaba y puede tener un hueco, así que el llamador
+    debe reintentar.
     """
     import asyncio
 
@@ -239,13 +238,11 @@ async def seed_buffer(
         klines = await asyncio.to_thread(fetch or fetch_recent_klines, symbol, timeframe, limit)
     except Exception:
         log.exception("[%s] No se pudo sembrar el buffer por REST", symbol)
-        return False, []
-    last_seen = buffer[-1]["timestamp"] if buffer else None
-    missed = [c for c in klines if last_seen is not None and c["timestamp"] >= last_seen]
+        return False
     buffer.clear()
     buffer.extend(klines)
-    log.info("[%s] Buffer sembrado con %d velas cerradas (%d desde la última vista)", symbol, len(buffer), len(missed))
-    return True, missed
+    log.info("[%s] Buffer sembrado con %d velas cerradas", symbol, len(buffer))
+    return True
 
 
 def encode_labels(y_train_raw: Any, y_test_raw: Any) -> tuple[Any, Any, Any, Any]:

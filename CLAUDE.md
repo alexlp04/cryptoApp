@@ -59,7 +59,7 @@ mvn test          # JUnit + H2 (597 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 432 tests
+pytest code/scripts/tests -q   # 435 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
 
@@ -291,7 +291,8 @@ El stream de velas de los dos motores RT lo lleva `rt_stream.kline_events`; el R
   nada en 120 s se da por muerto. JSON roto, mensajes que no son velas, velas incompletas y velas retrasadas se
   descartan sin reconectar.
 - **Huecos:** al (re)conectar se resiembra el buffer por REST y se revisan las velas cerradas que se perdieron: si
-  en alguna saltó el stop o el objetivo de la posición abierta, se emite la salida con la fecha de esa vela. Si el REST
+  en alguna saltó el stop o el objetivo de la posición abierta, se emite la salida con la fecha de esa vela. Una vela
+  sigue pendiente de revisar hasta que el motor la recibe (`unwatched_from`), aunque haya varios cortes seguidos. Si el REST
   falla al resembrar, se reintenta en la siguiente vela, y mientras el buffer tenga huecos la estrategia **no se evalúa**
   (los indicadores saldrían distintos a los del backtest).
 - **Velocidad:** el histórico se baja con 10 peticiones a la vez (un año de 1m, unos 20 s). `rewriteBatchedStatements`, en
