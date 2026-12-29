@@ -259,10 +259,8 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
             }
             stop = Optional.of(esperar(exchange, base, stop.get()));
         }
-        if (stop.isEmpty()) {
-            p.setOrdenStop(null); // no llegó a ponerse
-            guardar(p);
-        } else if (stop.get().estado() != Estado.ABIERTA) {
+        // Si no aparece se conserva su id: puede tardar en verse, y olvidarla dejaría las unidades retenidas sin saberlo.
+        if (stop.isPresent() && stop.get().estado() != Estado.ABIERTA) {
             Orden orden = stop.get();
             tx.executeWithoutResult(status -> {
                 p.setOrdenStop(null);
@@ -276,17 +274,14 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
     }
 
     private void ponerStop(Posicion p, ExchangePort exchange, String base) {
-        UUID id = UUID.randomUUID();
-        p.setOrdenStop(id.toString());
-        guardar(p);
+        if (p.getOrdenStop() == null) {
+            p.setOrdenStop(UUID.randomUUID().toString());
+            guardar(p);
+        }
         try {
-            exchange.ponerStop(base, p.getUnidades(), p.getStopLoss(), id);
+            exchange.ponerStop(base, p.getUnidades(), p.getStopLoss(), UUID.fromString(p.getOrdenStop()));
             log.info("Stop de {} puesto en {} a {}", p.getSimbolo(), p.getExchange(), p.getStopLoss());
         } catch (ExchangeException ex) {
-            if (!ex.isIncierta()) {
-                p.setOrdenStop(null);
-                guardar(p);
-            }
             // Mientras tanto lo vigila el motor de la estrategia, que manda un SELL si el precio lo toca.
             log.error("Posición {} ({}) SIN stop en el exchange; se reintentará solo", p.getId(), p.getSimbolo(), ex);
         }
@@ -418,7 +413,8 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
                 // Con el stop puesto, el exchange ya tiene retenidas las unidades: están.
                 BigDecimal libres = saldos.getOrDefault(base(p.getSimbolo()), BigDecimal.ZERO);
                 if (p.getUnidades() == null || p.getOrdenSalida() != null
-                        || p.getOrdenStop() == null && libres.compareTo(p.getUnidades()) < 0) {
+                        || libres.compareTo(p.getUnidades()) < 0
+                                && buscar(exchange, base(p.getSimbolo()), p.getOrdenStop()).isEmpty()) {
                     throw new ValidationException("La posición de " + p.getSimbolo()
                             + " no cuadra con el exchange o está a medias: revísala antes de arrancar");
                 }

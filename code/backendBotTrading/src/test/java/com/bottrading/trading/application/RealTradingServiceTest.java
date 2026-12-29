@@ -280,6 +280,20 @@ class RealTradingServiceTest {
     }
 
     @Test
+    @DisplayName("Un stop de respuesta perdida que tarda en aparecer no se pierde de vista: luego se puede vender")
+    void late_stop() {
+        exchange.stopInvisible = true;
+        senal("BUY", "50000");
+        service.vigilar();
+
+        exchange.stopInvisible = false;
+        senal("SELL", "50000");
+
+        assertFalse(unica().isAbierta());
+        cuadraCerrado();
+    }
+
+    @Test
     @DisplayName("Terminar vende todo y cierra la estrategia; si no se puede vender, sigue como estaba")
     void liquidate() {
         senal("BUY", "50000");
@@ -362,6 +376,7 @@ class RealTradingServiceTest {
         private boolean noLlega;
         private boolean rechaza;
         private boolean rechazaStop;
+        private boolean stopInvisible;
 
         @Override
         public String nombre() {
@@ -403,13 +418,14 @@ class RealTradingServiceTest {
             antes(rechazaStop);
             mover(base, unidades.negate());
             retenido.put(id, unidades);
+            pierdeRespuesta |= stopInvisible;
             return despues(new Orden(id, Estado.ABIERTA, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, "EUR"));
         }
 
         @Override
         public Optional<Orden> buscar(String base, UUID id) {
             sinTransaccion();
-            return Optional.ofNullable(ordenes.get(id));
+            return Optional.ofNullable(ordenes.get(id)).filter(o -> !stopInvisible || o.estado() != Estado.ABIERTA);
         }
 
         @Override

@@ -55,7 +55,7 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (627 tests)
+mvn test          # JUnit + H2 (628 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
