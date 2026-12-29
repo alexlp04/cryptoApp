@@ -17,6 +17,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 
 import com.bottrading.shared.exceptions.FileOperationException;
@@ -152,6 +154,17 @@ public final class PathConfig {
         } catch (IOException e) {
             // Carpeta de modelos ilegible o inexistente: se trata como "no encontrado"
             return Optional.empty();
+        }
+    }
+
+    /** Ficheros de modelos entrenados, por orden alfabético; vacío si no hay carpeta de modelos. */
+    public static List<String> listarModelos() {
+        try (var stream = Files.list(Paths.get(MODELS_DIR))) {
+            return stream.map(p -> p.getFileName().toString())
+                    .filter(n -> Arrays.stream(MODEL_EXTENSIONS).anyMatch(n::endsWith))
+                    .sorted().toList();
+        } catch (IOException e) {
+            return List.of();
         }
     }
 

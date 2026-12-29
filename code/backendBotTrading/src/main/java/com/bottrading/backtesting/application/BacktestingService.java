@@ -51,7 +51,7 @@ public class BacktestingService implements ExecuteBacktestUseCase {
 
     @Override
     @SuppressWarnings("java:S107")
-    public void ejecutarBacktest(String nombreEstra, String modelName, String tf, List<String> coins,
+    public String ejecutarBacktest(String nombreEstra, String modelName, String tf, List<String> coins,
             BigDecimal capitalAsignado, BigDecimal risk, boolean limpiarBacktestsPrevios,
             boolean guardarTrades) {
 
@@ -83,6 +83,7 @@ public class BacktestingService implements ExecuteBacktestUseCase {
             statsCsvRepository.guardarEstadisticasDelBacktest(nombreEstra, tf, modelName, jsonResultado);
             ConsoleLoader.getInstance().stopClear();
             log.info("Resultados guardados en: {}{}{}", PathConfig.RESULTS_DIR, File.separator, nombreEstra);
+            return jsonResultado;
         } else {
             throw new StrategyExecutionException("El motor de backtesting no retornó resultados.");
         }

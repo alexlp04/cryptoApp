@@ -36,6 +36,24 @@ public final class ApiViews {
             BigDecimal balanceDisponible) {
     }
 
+    /** Estado de un trabajo largo; {@code fin} dice si ya no va a cambiar. */
+    public enum JobState {
+        EN_COLA, EN_MARCHA, TERMINADO, FALLIDO, CANCELADO;
+
+        boolean fin() {
+            return this != EN_COLA && this != EN_MARCHA;
+        }
+    }
+
+    /** {@code resultado}: lo que devolvió el motor (JSON o texto), o el motivo del fallo. */
+    public record Job(long id, String tipo, String detalle, JobState estado, Instant creado, Instant fin,
+            String resultado) {
+    }
+
+    /** Estrategias que se pueden lanzar y ficheros de modelos entrenados. */
+    public record Catalog(List<String> estrategias, List<String> modelos) {
+    }
+
     /** Un punto de la curva de resultados: PnL neto de una operación cerrada y el acumulado hasta ella. */
     public record PnlPoint(Instant cierre, BigDecimal pnl, BigDecimal acumulado) {
     }

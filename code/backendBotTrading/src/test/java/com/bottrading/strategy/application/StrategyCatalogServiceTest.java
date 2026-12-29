@@ -82,11 +82,10 @@ class StrategyCatalogServiceTest {
         @Test
         @DisplayName("✓ Debe retornar nombre sin extensión .py cuando hay estrategias en disco")
         void should_return_strategy_names_without_py_extension() {
-            // Este test verifica el formato de salida: prefijo "- " + nombre sin ".py"
+            // Este test verifica el formato de salida: nombre sin ".py"
             // Usando una ruta que sí contiene .py files (el directorio real del proyecto)
             List<String> result = catalogService.listarFicherosDeEstrategias();
 
-            // Cada elemento debe comenzar con "- " o ser el mensaje de no disponibles
             for (String entry : result) {
                 assertThat(entry.contains(".py"), is(false));
             }

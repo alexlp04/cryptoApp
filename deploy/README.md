@@ -60,8 +60,18 @@ estrategias de todos los usuarios de la instalación.
 | `POST /api/v1/wallets` | crea una wallet de papel: `{"usuario","nombre","saldo"}` |
 | `POST /api/v1/strategies` | lanza una estrategia en papel: `{"estrategia","modelo"?,"timeframe","simbolos","walletId","capital","riesgo"}` |
 | `POST /api/v1/strategies/{id}/stop` \| `/start` | la pausa o la reanuda |
+| `POST /api/v1/strategies/{id}/terminate` | la termina y devuelve los fondos; cierra sus posiciones al precio de entrada (PnL 0), no al de mercado; no se puede deshacer |
+| `POST /api/v1/users` | crea un usuario: `{"nombre","password"}` (12 caracteres o más) |
+| `POST /api/v1/jobs/fetch` | baja las velas que falten: `{"simbolos","timeframe","dias"?}` |
+| `POST /api/v1/jobs/backtest` | `{"estrategia","modelo"?,"timeframe","simbolos","capital"?,"riesgo"}` |
+| `POST /api/v1/jobs/train` | `{"modelo","estrategia","timeframe","simbolo","dias"?,"hiperparametros"?}` |
+| `POST /api/v1/jobs/optimize` | `{"modelo","estrategia","timeframe","simbolo","dias"?,"pruebas"?}` |
+| `GET /api/v1/jobs` \| `/jobs/{id}` \| `POST /jobs/{id}/cancel` | estado y resultado de los trabajos, y cancelar uno |
+| `GET /api/v1/catalog` | estrategias disponibles y modelos entrenados |
 
-Terminar una estrategia (liquida sus posiciones) solo se hace en la CLI. El primer usuario también se crea en la CLI (`signup`).
+Los trabajos (`jobs`) responden al momento con su id y van de uno en uno, para no quitarle la máquina a las estrategias en
+marcha. La lista vive en memoria: se vacía al reiniciar la app, y un trabajo a medias se pierde. Entrenar en la Pi vale para
+modelos pequeños; lo pesado, mejor en el PC. Las redes neuronales no funcionan en la Pi (la imagen no lleva TensorFlow).
 
 Prueba: `curl -H "Authorization: Bearer $(cat secrets/api.token)" http://127.0.0.1:8080/api/v1/strategies`.
 Fuera de Docker la API está apagada por defecto; se habilita con `SPRING_MAIN_WEBAPPLICATIONTYPE=servlet` y
@@ -80,6 +90,9 @@ claude mcp add --scope user cryptoapp \
   -e CRYPTOAPP_API_CONTROL_TOKEN_FILE="$PWD/deploy/secrets/api-control.token" \
   -- "$PWD/code/mcp/target/release/cryptoapp-mcp"
 ```
+Hace lo mismo que la CLI: consultar, operar en papel, crear usuarios, bajar velas, backtest, entrenar y optimizar. Al crear un
+usuario, su contraseña se genera sola y queda en `usuario-<nombre>.password`, junto al token de control: no pasa por el chat.
+
 Para que solo pueda consultar, usa `CRYPTOAPP_API_TOKEN_FILE` con `api.token`: las herramientas de operar ni aparecen. Desde
 otro equipo, por SSH y sin abrir puertos:
 ```bash

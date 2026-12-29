@@ -46,7 +46,7 @@ public class StrategyCatalogService implements StrategyCatalogUseCase {
         return Arrays.stream(files)
                 .map(File::getName)
                 .filter(n -> !n.equals("__init__.py") && !n.equals("BaseStrategy.py"))
-                .map(n -> "- " + n.substring(0, n.length() - ".py".length()))
+                .map(n -> n.substring(0, n.length() - ".py".length()))
                 .sorted()
                 .toList();
     }

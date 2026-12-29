@@ -1,11 +1,10 @@
 use std::{
-    io::{Read, Write},
     net::TcpListener,
+    os::unix::fs::PermissionsExt,
     thread::{self, JoinHandle},
 };
 
 use rmcp::{RoleClient, model::CallToolRequestParams, service::RunningService};
-use serde_json::json;
 
 use super::*;
 
@@ -44,7 +43,7 @@ fn fake_api(status: &str, body: &str) -> (String, JoinHandle<String>) {
 /// Cliente MCP de verdad hablando con el servidor por una tubería en memoria.
 async fn connect(url: &str, control: bool) -> RunningService<RoleClient, ()> {
     let (server_side, client_side) = tokio::io::duplex(65536);
-    let server = CryptoApp::new(url, "secreto".into(), control).unwrap();
+    let server = CryptoApp::new(url, "secreto".into(), control.then(env::temp_dir)).unwrap();
     tokio::spawn(async move { server.serve(server_side).await.unwrap().waiting().await });
     ().serve(client_side).await.unwrap()
 }
@@ -69,7 +68,7 @@ async fn sin_token_de_control_solo_se_ofrecen_consultas() {
         .await
         .unwrap();
 
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 9);
     assert!(
         tools
             .iter()
@@ -94,10 +93,17 @@ async fn con_token_de_control_se_ofrecen_tambien_las_operaciones() {
     assert_eq!(
         operaciones,
         [
+            "backtest",
+            "cancelar_trabajo",
+            "crear_usuario",
             "crear_wallet",
+            "descargar_velas",
+            "entrenar",
             "lanzar_estrategia",
+            "optimizar",
             "parar_estrategia",
-            "reanudar_estrategia"
+            "reanudar_estrategia",
+            "terminar_estrategia"
         ]
     );
 }
@@ -160,5 +166,52 @@ async fn con_la_app_apagada_se_explica_y_el_servidor_sigue_vivo() {
     let (error, text) = call(&client, "estado", json!({})).await;
 
     assert!(error && text.contains("no responde"), "{text}");
-    assert_eq!(client.list_all_tools().await.unwrap().len(), 6);
+    assert_eq!(client.list_all_tools().await.unwrap().len(), 9);
+}
+
+#[tokio::test]
+async fn crear_un_usuario_guarda_su_contrasena_en_un_fichero_privado_y_no_la_dice() {
+    let name = format!("prueba-{}", std::process::id());
+    let path = env::temp_dir().join(format!("usuario-{name}.password"));
+    let (url, api) = fake_api("201 Created", r#"{"id":4}"#);
+
+    let (error, text) = call(&connect(&url, true).await, "crear_usuario", json!({"nombre": name})).await;
+
+    let password = fs::read_to_string(&path).unwrap().trim().to_owned();
+    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    fs::remove_file(&path).unwrap();
+    assert!(!error && password.len() == 48 && mode == 0o600, "{text}");
+    assert!(
+        text.contains(path.to_str().unwrap()) && !text.contains(&password),
+        "{text}"
+    );
+    assert!(api.join().unwrap().contains(&password));
+}
+
+#[tokio::test]
+async fn si_la_api_rechaza_al_usuario_no_queda_su_contrasena() {
+    let name = format!("repetido-{}", std::process::id());
+    let (url, _api) = fake_api("400 Bad Request", r#"{"error":"ya esta en uso"}"#);
+
+    let (error, _) = call(&connect(&url, true).await, "crear_usuario", json!({"nombre": name})).await;
+
+    assert!(error && !env::temp_dir().join(format!("usuario-{name}.password")).exists());
+}
+
+#[tokio::test]
+async fn si_se_corta_la_conexion_la_contrasena_se_conserva() {
+    let name = format!("corte-{}", std::process::id());
+
+    let args = json!({"nombre": name});
+    let (error, _) = call(&connect("http://127.0.0.1:1", true).await, "crear_usuario", args).await;
+
+    assert!(error);
+    fs::remove_file(env::temp_dir().join(format!("usuario-{name}.password"))).unwrap();
+}
+
+#[test]
+fn un_nombre_no_puede_salirse_de_la_carpeta() {
+    for name in ["", "../x", "a/b", "ñ"] {
+        assert!(new_password(&env::temp_dir(), name).is_err(), "{name}");
+    }
 }
