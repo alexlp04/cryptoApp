@@ -52,6 +52,25 @@ def test_el_stop_son_tres_atr_diarios_y_siempre_valido():
     assert s.get_stop_loss(100.0, {"atr_daily": 1_000.0}) == 5.0  # volatilidad absurda: nunca negativo
 
 
+def test_el_modelo_recibe_distancias_y_no_precios():
+    rng = np.random.default_rng(3)
+    df = _velas(100 * np.exp(np.cumsum(rng.normal(0.001, 0.02, 200))))
+    caro = df.assign(**{c: df[c] * 10 for c in ("open", "high", "low", "close")})
+    s = BreakoutStrategy()
+    normal, por_diez = s.populate_indicators(df), s.populate_indicators(caro)
+
+    columnas = s.get_feature_columns(normal)
+
+    assert columnas == ["dist_entrada", "dist_salida", "atr_pct"]
+    pd.testing.assert_frame_equal(normal[columnas], por_diez[columnas])
+    fila = normal.iloc[-1]
+    assert fila["dist_entrada"] == pytest.approx(fila["close"] / fila["entry_high"] - 1)
+    assert fila["dist_salida"] == pytest.approx(fila["close"] / fila["exit_low"] - 1)
+    assert fila["atr_pct"] == pytest.approx(fila["atr_daily"] / fila["close"])
+    # los modelos ya entrenados piden las columnas de antes: tienen que seguir ahí
+    assert {"atr_daily", "entry_high", "exit_low"} <= set(normal.columns)
+
+
 def test_en_vivo_ve_lo_mismo_que_en_el_backtest():
     rng = np.random.default_rng(5)
     df = _velas(100 * np.exp(np.cumsum(rng.normal(0.001, 0.02, 600))))

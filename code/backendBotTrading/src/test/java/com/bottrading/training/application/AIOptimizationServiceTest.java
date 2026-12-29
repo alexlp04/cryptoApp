@@ -1,6 +1,7 @@
 package com.bottrading.training.application;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
@@ -681,6 +682,70 @@ class AIOptimizationServiceTest {
                         MODELO, TIMEFRAME, SYMBOL, DIAS, STRATEGY, MIN_COMPOSITE, N_TRIALS, CV_FOLDS);
 
                 assertThat(resultado, containsString("Estado"));
+            }
+        }
+
+        @Test
+        @DisplayName("✓ Si el modelo no se guarda, lo dice con el motivo y sin ruta")
+        void should_say_when_model_was_not_saved() {
+            ConsoleLoader loader = crearLoaderMock();
+            try (MockedStatic<ConsoleLoader> cs = mockStatic(ConsoleLoader.class);
+                 MockedStatic<StrategyInspector> si = mockStatic(StrategyInspector.class);
+                 MockedStatic<PathConfig> pc = mockStatic(PathConfig.class)) {
+
+                cs.when(ConsoleLoader::getInstance).thenReturn(loader);
+                si.when(() -> StrategyInspector.getWarmupPeriod(STRATEGY)).thenReturn(FAKE_WARMUP);
+                si.when(() -> StrategyInspector.getCandlesRequired(STRATEGY, TIMEFRAME, DIAS))
+                        .thenReturn(FAKE_CANDLES);
+                pc.when(() -> PathConfig.getValidStrategyPath(STRATEGY))
+                        .thenReturn(FAKE_STRATEGY_PATH);
+                when(velaRepo.findBySymbolAndIntervalAndOpenTimeGreaterThanEqualOrderByOpenTimeAsc(
+                        anyString(), anyString(), anyLong()))
+                        .thenReturn(crearVelasTestList(100));
+                Map<String, Object> data = new java.util.LinkedHashMap<>();
+                data.put("status", "success");
+                data.put("model_saved_at", null);
+                data.put("not_saved_reason", "F1 0,41 no supera la referencia sin modelo (0,45)");
+                when(optimizationEnginePort.ejecutarOptimizacion(
+                        anyString(), anyString(), anyMap(), anyString(), any(Double.class), any(), anyInt(), anyInt()))
+                        .thenReturn(new OptimizationResult(data, true, null));
+
+                String resultado = optimizationService.optimizarHiperparametros(
+                        MODELO, TIMEFRAME, SYMBOL, DIAS, STRATEGY, MIN_COMPOSITE, N_TRIALS, CV_FOLDS);
+
+                assertThat(resultado, containsString(
+                        "Modelo NO guardado: F1 0,41 no supera la referencia sin modelo (0,45). Se mantiene el anterior, si lo había."));
+                assertThat(resultado, not(containsString("Modelo guardado")));
+            }
+        }
+
+        @Test
+        @DisplayName("✓ Los pesos de la nota que se enseñan son los de F1 y Sharpe")
+        void should_show_score_weights() {
+            ConsoleLoader loader = crearLoaderMock();
+            try (MockedStatic<ConsoleLoader> cs = mockStatic(ConsoleLoader.class);
+                 MockedStatic<StrategyInspector> si = mockStatic(StrategyInspector.class);
+                 MockedStatic<PathConfig> pc = mockStatic(PathConfig.class)) {
+
+                cs.when(ConsoleLoader::getInstance).thenReturn(loader);
+                si.when(() -> StrategyInspector.getWarmupPeriod(STRATEGY)).thenReturn(FAKE_WARMUP);
+                si.when(() -> StrategyInspector.getCandlesRequired(STRATEGY, TIMEFRAME, DIAS))
+                        .thenReturn(FAKE_CANDLES);
+                pc.when(() -> PathConfig.getValidStrategyPath(STRATEGY))
+                        .thenReturn(FAKE_STRATEGY_PATH);
+                when(velaRepo.findBySymbolAndIntervalAndOpenTimeGreaterThanEqualOrderByOpenTimeAsc(
+                        anyString(), anyString(), anyLong()))
+                        .thenReturn(crearVelasTestList(100));
+                when(optimizationEnginePort.ejecutarOptimizacion(
+                        anyString(), anyString(), anyMap(), anyString(), any(Double.class), any(), anyInt(), anyInt()))
+                        .thenReturn(new OptimizationResult(Map.of("status", "success",
+                                "data_info", Map.of("objetivo_pesos", Map.of("F1_cv", 0.25, "sharpe", 0.75))),
+                                true, null));
+
+                String resultado = optimizationService.optimizarHiperparametros(
+                        MODELO, TIMEFRAME, SYMBOL, DIAS, STRATEGY, MIN_COMPOSITE, N_TRIALS, CV_FOLDS);
+
+                assertThat(resultado, containsString("Objetivo pesos  : F1=0.25 Sharpe=0.75\n"));
             }
         }
 

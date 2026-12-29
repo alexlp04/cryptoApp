@@ -3,7 +3,13 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from shared_utils import baseline_f1, build_sklearn_model, fit_sklearn_model, metric_average
+from shared_utils import (
+    baseline_f1,
+    build_sklearn_model,
+    fit_sklearn_model,
+    metric_average,
+    reason_not_to_save,
+)
 
 
 @pytest.mark.parametrize("model_type", ["xgboost", "lightgbm"])
@@ -101,3 +107,10 @@ def test_el_baseline_es_el_mejor_de_mayoritaria_y_azar():
 
     assert 0.3 < baseline_f1(y, y, "macro") < 0.45
     assert baseline_f1(np.zeros(10, int), np.ones(10, int), "binary") == 0.0  # nunca vio la clase del test
+
+
+def test_solo_se_guarda_un_modelo_que_supera_la_referencia():
+    assert reason_not_to_save(0.46, 0.45) is None
+    assert reason_not_to_save(0.41, 0.45) == "F1 0,41 no supera la referencia sin modelo (0,45)"
+    assert reason_not_to_save(0.45, 0.45) is not None  # igualarla no es aportar nada
+    assert reason_not_to_save(float("nan"), 0.45) is not None

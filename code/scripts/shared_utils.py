@@ -310,10 +310,13 @@ def baseline_f1(y_train: Any, y_test: Any, average: str) -> float:
     )
 
 
-def warn_if_not_better_than_baseline(f1: float, baseline: float) -> None:
-    if f1 <= baseline:
-        logging.getLogger(__name__).warning(
-            "El modelo NO mejora a predecir sin mirar los datos: F1 %.4f frente a %.4f del baseline", f1, baseline)
+def reason_not_to_save(f1: float, baseline: float) -> str | None:
+    """None si el modelo supera la referencia sin modelo; si no, por qué no debe sustituir al anterior."""
+    if f1 > baseline:
+        return None
+    reason = f"F1 {f1:.2f} no supera la referencia sin modelo ({baseline:.2f})".replace(".", ",")
+    logging.getLogger(__name__).warning("Modelo NO guardado: %s", reason)
+    return reason
 
 
 def atomic_save(path: str, save_fn: Any) -> None:
@@ -437,6 +440,17 @@ def save_model(path: str, save_fn: Any) -> None:
     sha256 = _sha256_of(path)
     manifest = {"sha256": sha256, "libraries": libraries, "hmac": _sign(sha256, libraries)}
     atomic_save(_manifest_path(path), lambda tmp: _write_json(tmp, manifest))
+
+
+def save_trained_model(path: str, model: Any, keras_metadata: dict[str, Any] | None) -> None:
+    """Guarda el modelo firmado. Los Keras van con sus features en un .metadata.json aparte; el resto, en un pickle."""
+    import joblib
+
+    if keras_metadata is None:
+        save_model(path, lambda tmp: joblib.dump(model, tmp))
+        return
+    save_model(path, model.save)
+    atomic_save(os.path.splitext(path)[0] + ".metadata.json", lambda tmp: _write_json(tmp, keras_metadata))
 
 
 def write_provenance(model_path: str, info: dict[str, Any]) -> None:

@@ -311,8 +311,8 @@ impl CryptoApp {
     }
 
     #[tool(
-        description = "Entrena un modelo (descarga las velas que falten) y sustituye al que hubiera igual. Compara su F1 con el \
-            baseline antes de darlo por bueno. Trabajo largo: devuelve su id, míralo con `trabajo`",
+        description = "Entrena un modelo (descarga las velas que falten). Solo sustituye al que hubiera igual si su F1 supera \
+            la referencia sin modelo; si no, el resultado dice por qué. Trabajo largo: devuelve su id, míralo con `trabajo`",
         annotations(read_only_hint = false, destructive_hint = true)
     )]
     async fn entrenar(&self, Parameters(t): Parameters<Entrenamiento>) -> Result<String, String> {
@@ -320,8 +320,9 @@ impl CryptoApp {
     }
 
     #[tool(
-        description = "Busca los mejores hiperparámetros y entrena el modelo final, que sustituye al que hubiera igual. Puede \
-            tardar horas: empieza con pocas pruebas. Devuelve el id del trabajo, míralo con `trabajo`",
+        description = "Busca los mejores hiperparámetros y entrena el modelo final, que solo sustituye al que hubiera igual si \
+            su F1 supera la referencia sin modelo. Puede tardar horas: empieza con pocas pruebas. Devuelve el id del trabajo, \
+            míralo con `trabajo`",
         annotations(read_only_hint = false, destructive_hint = true)
     )]
     async fn optimizar(&self, Parameters(o): Parameters<Optimizacion>) -> Result<String, String> {
