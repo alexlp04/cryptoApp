@@ -13,7 +13,7 @@ import pandas as pd
 from ipc_protocol import read_request_payload
 from model_loader import NEUTRAL, decode_deep_learning, load_model
 from risk_management import PositionTracker, strategy_levels
-from rt_stream import kline_events
+from rt_stream import kline_events, strategy_candle_start
 from shared_utils import (
     buffer_is_contiguous,
     build_signal_line,
@@ -247,6 +247,7 @@ async def run_symbol(
     max_candles: int = 100,
     high_activity_test_mode: bool = False,
     open_position: dict | None = None,
+    watched: dict[str, int] | None = None,
 ) -> None:
     logger.info("Iniciando AI Stream para %s en %s", symbol, timeframe)
     strategy = load_strategy_by_path(strategy_path, capital, risk_per_trade)
@@ -259,26 +260,29 @@ async def run_symbol(
     consecutive_failures = 0
     warned_gap_at = -1
     tracker = PositionTracker(open_position)
+    if watched is None:
+        watched = {}
 
-    def emit_exit(price: float, reason: str, timestamp: int) -> None:
-        """Cierra la posición abierta por stop u objetivo y se lo cuenta a Java."""
+    def emit_exit(price: float, reason: str, timestamp: int, candle_start: int) -> None:
+        """Cierra la posición abierta por stop u objetivo y se lo cuenta a Java.
+
+        timestamp: cuándo saltó; candle_start: vela de la estrategia en la que ya no se reentra.
+        """
         exit_action = "COVER" if tracker.side == "short" else "SELL"
-        tracker.close(stopped_at=timestamp)
+        tracker.close(stopped_at=candle_start)
         _emit_signal(symbol, exit_action, timeframe, {"close": price, "timestamp": timestamp},
                      model_name, is_real, reason=reason)
 
-    async for event in kline_events(symbol, timeframe, df_buffer, buffer_size, fetch_recent_klines):
+    async for event in kline_events(symbol, timeframe, df_buffer, buffer_size, fetch_recent_klines, watched):
         k, data = event.k, event.data
         try:
-            # Velas que se cerraron mientras el stream estaba caído: en ellas nadie vigiló el stop.
-            for missed in event.missed:
-                hit = tracker.protective_exit_in_candle(
-                    int(missed["timestamp"]), missed["open"], missed["high"], missed["low"])
-                if hit is not None:
-                    logger.warning("[%s] El stop/objetivo se tocó durante la desconexión (vela %s)",
-                                   symbol, missed["timestamp"])
-                    emit_exit(hit[0], hit[1], int(missed["timestamp"]))
-                    break
+            # Lo que pasó sin mirar: el stop vive en el exchange, así que si se tocó ya está vendido.
+            # En real eso lo dice el exchange, no estas velas.
+            hit = None if is_real else tracker.first_missed_stop(event.missed)
+            if hit is not None:
+                price, minute = hit
+                logger.warning("[%s] El stop se tocó sin que nadie mirase (minuto %s)", symbol, minute)
+                emit_exit(price, "STOP", minute, strategy_candle_start(df_buffer, int(k["t"]), minute))
 
             is_candle_closed = k["x"]
             new_row = {
@@ -290,26 +294,33 @@ async def run_symbol(
                 "volume": float(k["v"]),
             }
             # Antes de vigilar el stop: si salta en el mensaje de cierre, la vela también entra en el buffer.
-            if is_candle_closed or high_activity_test_mode:
+            # Con un cierre perdido entra aunque esté a medias: se predice con el precio actual.
+            if is_candle_closed or high_activity_test_mode or event.lost_close:
                 upsert_candle(df_buffer, new_row)
 
             # Stop y objetivo se vigilan en cada mensaje, también con la vela sin cerrar.
-            protective = tracker.protective_exit(float(k["c"]))
+            protective = tracker.protective_exit(float(k["c"]), target_allowed=is_real or event.caught_up)
             if protective is not None:
-                emit_exit(protective[0], protective[1], int(k["t"]))
+                emit_exit(protective[0], protective[1], int(k["t"]), int(k["t"]))
                 continue
 
-            if not is_candle_closed and not high_activity_test_mode:
+            if not event.caught_up:
                 continue
 
-            event_id = (
-                int(data.get("E", 0))
-                if (high_activity_test_mode and not is_candle_closed)
-                else int(k["T"])
-            )
-            if event_id == last_processed_event_id:
+            evaluated_by_mode = is_candle_closed or high_activity_test_mode
+            if not evaluated_by_mode and not event.lost_close:
                 continue
-            last_processed_event_id = event_id
+
+            # La valoración de una vela a medias no la da por evaluada: su cierre se evalúa después.
+            if evaluated_by_mode:
+                event_id = (
+                    int(data.get("E", 0))
+                    if (high_activity_test_mode and not is_candle_closed)
+                    else int(k["T"])
+                )
+                if event_id == last_processed_event_id:
+                    continue
+                last_processed_event_id = event_id
 
             if len(df_buffer) < min_candles:
                 continue
@@ -353,8 +364,7 @@ async def run_symbol(
                                        act, symbol)
                         continue
                 if levels is not None:
-                    tracker.open(*levels, side="short" if act == "SHORT" else "long",
-                                 range_from=int(k["t"]) + int(is_candle_closed))
+                    tracker.open(*levels, side="short" if act == "SHORT" else "long")
                 else:
                     tracker.close()
                 _emit_signal(symbol, act, timeframe, new_row, model_name, is_real, levels)
@@ -389,6 +399,7 @@ def main() -> None:
             is_real=payload.get("is_real", False),
             high_activity_test_mode=high_activity_test_mode,
             open_positions=payload.get("open_positions") or {},
+            watched_until=payload.get("watched_until") or {},
         ))
     except Exception as e:
         logger.critical("Fallo catastrofico en el motor IA: %s", str(e), exc_info=True)
@@ -404,15 +415,18 @@ async def run_all(
     is_real: bool,
     high_activity_test_mode: bool = False,
     open_positions: dict | None = None,
+    watched_until: dict | None = None,
 ) -> None:
+    # Lo comparten los streams, que la actualizan, y el latido, que se la cuenta a Java.
+    watched = {symbol: int(ms) for symbol, ms in (watched_until or {}).items()}
     tasks = [
         run_symbol(sym, timeframe, strategy_path, model_name, capital, risk_per_trade, is_real,
                    high_activity_test_mode=high_activity_test_mode,
-                   open_position=(open_positions or {}).get(sym))
+                   open_position=(open_positions or {}).get(sym), watched=watched)
         for sym in symbols
     ]
     # Heartbeat de liveness: mantiene vivo el canal RT aunque no haya señales.
-    tasks.append(emit_heartbeats())
+    tasks.append(emit_heartbeats(watched))
     await asyncio.gather(*tasks)
 
 if __name__ == "__main__":

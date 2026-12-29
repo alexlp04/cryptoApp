@@ -43,6 +43,7 @@ import json
 import engine_rt
 import pytest
 import rt_stream
+import shared_utils
 
 MINUTE_MS = 60_000  # los timestamps de los tests son índices de vela de 1m: el motor exige velas contiguas
 
@@ -95,8 +96,9 @@ class _Strategy:
 
 @pytest.fixture(autouse=True)
 def _sin_red(monkeypatch):
-    """Los tests no tocan el REST de Binance: el sembrado devuelve vacío salvo que el test lo cambie."""
+    """Los tests no tocan el REST de Binance: sembrado y minutos sin vigilar, vacíos salvo que el test lo cambie."""
     monkeypatch.setattr(engine_rt, "fetch_recent_klines", lambda *a, **k: [])
+    monkeypatch.setattr(shared_utils, "fetch_klines_since", lambda *a, **k: [])
 
 
 def _run(monkeypatch, messages, strategy, sleeps):
@@ -230,7 +232,7 @@ def test_al_conectar_el_buffer_se_siembra_y_la_estrategia_no_espera_al_calentami
     assert strategy.calls == 3  # sin sembrar, 1 vela < WARMUP_PERIOD=5 y no se evaluaba nunca
 
 
-def test_si_el_rest_falla_se_sigue_con_el_stream(monkeypatch):
+def test_si_el_rest_falla_se_sigue_con_el_stream_pero_no_se_evalua(monkeypatch):
     sleeps: list = []
     strategy = _Strategy()
 
@@ -242,7 +244,8 @@ def test_si_el_rest_falla_se_sigue_con_el_stream(monkeypatch):
     with pytest.raises(_Stop):
         _run(monkeypatch, [_kline(1)], strategy, sleeps)
 
-    assert strategy.calls == 3  # el stream se procesó igual en cada conexión
+    assert sleeps == [1, 1, 1]  # el stream se procesó igual en cada conexión: llegaron datos válidos
+    assert strategy.calls == 0  # sin ponerse al día no se abre nada (#181)
 
 
 # ── Stop y objetivo protegen la posición (gestión de riesgo) ────────────────
@@ -412,8 +415,16 @@ def _vela(i, low=100.0):
 def _signals_con_reconexion(monkeypatch, capsys, sembrados, conexiones, open_position=None, mode="close"):
     """(acción, vela) de cada señal; cada conexión usa su sembrado REST y el motor para al acabarse la última."""
     siembra, mensajes = iter(sembrados), iter(conexiones)
+    ultima: list = []  # lo que el REST sabe en cada momento: el último sembrado pedido
+
+    def sembrar(*a, **k):
+        ultima[:] = next(siembra)
+        return list(ultima)
+
+    monkeypatch.setattr(shared_utils, "fetch_klines_since",
+                        lambda symbol, since: [c for c in ultima if c["timestamp"] >= since - since % MINUTE_MS])
     monkeypatch.setattr(engine_rt, "load_strategy_by_path", lambda *a, **k: _SoloCompra())
-    monkeypatch.setattr(engine_rt, "fetch_recent_klines", lambda *a, **k: next(siembra))
+    monkeypatch.setattr(engine_rt, "fetch_recent_klines", sembrar)
     monkeypatch.setattr(rt_stream.websockets, "connect", lambda url: _FakeWS(next(mensajes)))
     cortes: list = []
 
@@ -448,7 +459,8 @@ def test_al_reconectar_no_salta_el_stop_por_el_rango_de_la_vela_de_entrada(monke
         monkeypatch, capsys, [[_vela(1)], [_vela(1), _vela(2, low=94.0), _vela(3, low=94.0)]],
         [[_tick(2000, True)], [_tick(4000, False)]])
 
-    assert senales == [("BUY", 2), ("SELL", 3)]
+    # y como el cierre de la 3 se perdió, al volver se valora otra vez y la estrategia recompra (#181)
+    assert senales == [("BUY", 2), ("SELL", 3), ("BUY", 4)]
 
 
 def test_si_se_compro_a_la_apertura_el_rango_de_esa_vela_si_cuenta_al_reconectar(monkeypatch, capsys):

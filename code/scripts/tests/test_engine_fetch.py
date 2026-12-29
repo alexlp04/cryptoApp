@@ -253,3 +253,26 @@ def test_se_emite_cada_chunk_sin_esperar_al_siguiente(monkeypatch):
 
     assert total == 2
     assert traza == ["descarga 1", "emite 1", "descarga 2", "emite 1"]  # intercalado, no todo al final
+
+
+def _velas_en(inicio: int, fin: int, interval_ms: int) -> range:
+    """Inicios de vela en [inicio, fin], que es lo que Binance devuelve para startTime/endTime."""
+    primera = -(-inicio // interval_ms) * interval_ms
+    return range(primera, fin + 1, interval_ms)
+
+
+@pytest.mark.parametrize("desfase", [123, 0], ids=["sin_alinear", "alineado"])
+def test_cada_vela_del_rango_cae_en_exactamente_un_bloque(desfase):
+    interval_ms = 60_000
+    since_ms = 28_333_334 * interval_ms + desfase
+    until_ms = since_ms + 5_000 * interval_ms
+
+    bloques = engine_fetch._calcular_chunks(since_ms, until_ms, interval_ms)
+
+    pedidas = []
+    for inicio, fin in bloques:
+        velas = _velas_en(inicio, fin, interval_ms)
+        assert len(velas) <= engine_fetch.BINANCE_MAX_LIMIT  # con más, Binance las recorta
+        pedidas.extend(velas)
+
+    assert pedidas == list(_velas_en(since_ms, until_ms, interval_ms))

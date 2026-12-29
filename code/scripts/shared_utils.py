@@ -213,11 +213,29 @@ def fetch_recent_klines(symbol: str, timeframe: str, limit: int = 500) -> list[d
         if len(page) < page_limit:
             break
     now_ms = time.time() * 1000
-    return [
-        {"timestamp": int(c[0]), "open": float(c[1]), "high": float(c[2]),
-         "low": float(c[3]), "close": float(c[4]), "volume": float(c[5])}
-        for c in rows if c[6] < now_ms  # closeTime pasada = vela cerrada
-    ]
+    return [_candle(row) for row in rows if row[6] < now_ms]  # closeTime pasada = vela cerrada
+
+
+def _candle(row: list) -> dict:
+    """Fila de /klines como la vela que usan los motores."""
+    return {"timestamp": int(row[0]), "open": float(row[1]), "high": float(row[2]),
+            "low": float(row[3]), "close": float(row[4]), "volume": float(row[5])}
+
+
+def fetch_klines_since(symbol: str, since_ms: int) -> list[dict]:
+    """Velas de 1 minuto desde la que contiene `since_ms`, incluida la que está en curso, por páginas hacia delante.
+
+    Con ellas se revisa lo que el precio hizo mientras nadie lo miraba.
+    """
+    symbol = symbol.replace("/", "").upper()
+    start = since_ms - since_ms % INTERVAL_MS["1m"]
+    rows: list = []
+    while True:
+        page = _klines_page({"symbol": symbol, "interval": "1m", "startTime": start, "limit": KLINES_PAGE_LIMIT})
+        rows += page
+        if len(page) < KLINES_PAGE_LIMIT:
+            return [_candle(row) for row in rows]
+        start = int(page[-1][0]) + 1
 
 
 async def seed_buffer(
@@ -507,15 +525,15 @@ def build_signal_line(signal: dict) -> str:
 HEARTBEAT_PREFIX: str = "HEARTBEAT\t"
 
 
-def build_heartbeat_line() -> str:
+def build_heartbeat_line(watched: dict[str, int]) -> str:
     """Construye una línea de heartbeat para stdout (canal RT).
     Java la usa como señal de vida: mientras lleguen heartbeats, el proceso
-    está sano aunque no emita señales. 
+    está sano aunque no emita señales. `watched_until` dice hasta cuándo (ms) se ha vigilado cada moneda.
     """
-    return HEARTBEAT_PREFIX + json.dumps({"type": "heartbeat"})
+    return HEARTBEAT_PREFIX + json.dumps({"type": "heartbeat", "watched_until": watched})
 
 
-async def emit_heartbeats(interval_seconds: float = 15.0) -> None:
+async def emit_heartbeats(watched: dict[str, int], interval_seconds: float = 15.0) -> None:
     """Task asíncrona que emite un heartbeat por stdout cada ``interval_seconds``.
     Debe lanzarse junto a los streams de símbolos para que el canal RT nunca
     quede en silencio durante operación sana.
@@ -524,7 +542,7 @@ async def emit_heartbeats(interval_seconds: float = 15.0) -> None:
 
     while True:
         await asyncio.sleep(interval_seconds)
-        print(build_heartbeat_line(), flush=True)
+        print(build_heartbeat_line(watched), flush=True)
 
 
 @lru_cache(maxsize=1)
