@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import shutil
 import sys
 import types
 from datetime import UTC, datetime, timedelta
@@ -253,7 +254,10 @@ def test_ganar_dos_de_cuatro_anios_no_pasa_aunque_la_media_sea_alta():
 def test_el_veredicto_no_cambia_entre_ejecuciones():
     idea, ruptura = _serie([0.001] * 4, azar_sd=0.01), _serie([0, 0, 0, 0])
 
-    assert banco.veredicto(idea, ruptura) == banco.veredicto(idea, ruptura)
+    primero = banco.veredicto(idea, ruptura)
+    segundo = banco.veredicto(idea, ruptura)
+
+    assert primero == segundo
 
 
 # ── recorrido por años ───────────────────────────────────────────────────────
@@ -451,6 +455,9 @@ class Idea:
 
 @pytest.fixture
 def banco_de_mentira(monkeypatch, tmp_path):
+    for referencia in ("ruptura", "mantener"):
+        shutil.copy(banco.IDEAS / f"{referencia}.py", tmp_path)
+    monkeypatch.setattr(banco, "IDEAS", tmp_path)
     monkeypatch.setattr(banco, "REGISTRO", tmp_path / "experimentos.csv")
     monkeypatch.setattr(banco, "cargar_panel", lambda hasta: _panel_azar(velas=2600))
 
@@ -491,6 +498,18 @@ def test_una_idea_rechazada_tambien_se_registra_y_no_enseña_resultados(banco_de
     salida = capsys.readouterr().out
     assert "RECHAZADA" in salida
     assert "Sharpe" not in salida
+
+
+@pytest.mark.usefixtures("banco_de_mentira")
+def test_una_idea_de_otra_carpeta_no_se_ejecuta(tmp_path_factory, capsys):
+    ajena = tmp_path_factory.mktemp("otra") / "ajena.py"
+    ajena.write_text(IDEA_ROTA, encoding="utf-8")
+
+    with pytest.raises(SystemExit):
+        banco.main([str(ajena)])
+
+    assert "code/ideas" in capsys.readouterr().err
+    assert not banco.REGISTRO.exists()
 
 
 def test_una_idea_que_falla_tambien_se_registra(banco_de_mentira):

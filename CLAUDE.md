@@ -60,7 +60,7 @@ mvn test          # JUnit + H2 (691 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 578 tests
+pytest code/scripts/tests -q   # 579 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
 
@@ -301,6 +301,7 @@ ruptura año a año, con comisiones y sin mirar el futuro. Una idea es un ficher
 Las velas y los datos externos se guardan en `results/banco/`, y cada prueba deja una línea en `results/experimentos.csv`.
 
 Límites:
+- Solo ejecuta ideas de `code/ideas/`.
 - No lee 2025 en adelante, y ese tope no se quita: ya se usó como examen. El examen limpio es el paper trading.
 - Las 30 monedas se eligieron sabiendo cuáles eran grandes: los resultados salen algo optimistas.
 

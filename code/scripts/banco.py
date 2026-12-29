@@ -417,12 +417,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.desde > args.hasta:
         parser.error("--desde no puede ser posterior a --hasta")
+    fichero = args.idea.resolve()
+    if not fichero.is_relative_to(IDEAS.resolve()):  # el banco ejecuta lo que se le pasa
+        parser.error("la idea tiene que estar en code/ideas/")
 
-    huella = hashlib.sha256(args.idea.read_bytes()).hexdigest()[:12]
+    huella = hashlib.sha256(fichero.read_bytes()).hexdigest()[:12]
     condiciones = f"[{args.desde}-{args.hasta}, coste {args.coste}]"
     texto, resumen, codigo = "", "ERROR: interrumpida", 0
     try:
-        texto, resumen = _probar(args.idea, list(range(args.desde, args.hasta + 1)), args.coste)
+        texto, resumen = _probar(fichero, list(range(args.desde, args.hasta + 1)), args.coste)
     except IdeaRechazada as rechazo:
         texto = resumen = f"RECHAZADA: {rechazo}"
         codigo = 1
@@ -430,8 +433,8 @@ def main(argv: list[str] | None = None) -> int:
         resumen = f"ERROR: {type(error).__name__}: {error}"
         raise
     finally:
-        ideas = registrar(args.idea.stem, huella, f"{resumen} {condiciones}")
-    print(f"{args.idea.stem} {condiciones}\n{texto}")
+        ideas = registrar(fichero.stem, huella, f"{resumen} {condiciones}")
+    print(f"{fichero.stem} {condiciones}\n{texto}")
     print(f"Ideas distintas probadas: {ideas}. Cuantas más, más fácil es que una parezca buena por suerte.")
     return codigo
 
