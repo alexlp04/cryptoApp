@@ -4,7 +4,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 
-/** Lo que la API de solo lectura devuelve: copias planas de las entidades, sin exponer su modelo JPA. */
+/** Lo que la API devuelve: copias planas de las entidades, sin exponer su modelo JPA. */
 public final class ApiViews {
 
     private ApiViews() {
