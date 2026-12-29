@@ -28,7 +28,7 @@ class RealtimeProcessSupervisorTest {
     @DisplayName("El payload RT lleva is_real y risk_per_trade de la instancia (#85 #92)")
     void should_send_is_real_and_risk_per_trade() {
         Map<String, Object> payload =
-                supervisor.construirPayload(instancia(true, new BigDecimal("0.05")), List.of("BTCUSDT"), java.util.Map.of());
+                supervisor.construirPayload(instancia(true, new BigDecimal("0.05")), List.of("BTCUSDT"), java.util.Map.of(), java.util.Map.of());
 
         assertEquals(true, payload.get("is_real"));
         assertEquals(new BigDecimal("0.05"), payload.get("risk_per_trade"));
@@ -38,7 +38,7 @@ class RealtimeProcessSupervisorTest {
     @DisplayName("Sin riesgo definido se omite risk_per_trade y Python usa su valor por defecto")
     void should_omit_risk_when_null() {
         Map<String, Object> payload =
-                supervisor.construirPayload(instancia(false, null), List.of("BTCUSDT"), java.util.Map.of());
+                supervisor.construirPayload(instancia(false, null), List.of("BTCUSDT"), java.util.Map.of(), java.util.Map.of());
 
         assertEquals(false, payload.get("is_real"));
         assertFalse(payload.containsKey("risk_per_trade"));
@@ -51,10 +51,10 @@ class RealtimeProcessSupervisorTest {
         InstanciaEstrategia i = instancia(false, new BigDecimal("0.02"));
         i.setSignalMode("both");
 
-        Map<String, Object> payload = supervisor.construirPayload(i, List.of("BTCUSDT"), java.util.Map.of());
+        Map<String, Object> payload = supervisor.construirPayload(i, List.of("BTCUSDT"), java.util.Map.of(), java.util.Map.of());
 
         assertEquals("both", payload.get("signal_mode"));
-        assertEquals("close", supervisor.construirPayload(instancia(false, null), List.of("BTCUSDT"), java.util.Map.of()).get("signal_mode"));
+        assertEquals("close", supervisor.construirPayload(instancia(false, null), List.of("BTCUSDT"), java.util.Map.of(), java.util.Map.of()).get("signal_mode"));
     }
 
     @Test
@@ -64,8 +64,17 @@ class RealtimeProcessSupervisorTest {
                 java.util.Map.of("BTCUSDT", java.util.Map.of("stop", 95.0, "take_profit", 110.0));
 
         Map<String, Object> payload = supervisor.construirPayload(
-                instancia(false, new BigDecimal("0.05")), List.of("BTCUSDT"), abiertas);
+                instancia(false, new BigDecimal("0.05")), List.of("BTCUSDT"), abiertas, java.util.Map.of());
 
         assertEquals(abiertas, payload.get("open_positions"));
+    }
+
+    @Test
+    @DisplayName("El payload lleva hasta cuándo se vigiló cada moneda, para revisar lo perdido (#181)")
+    void watched_until_is_sent_to_the_engine() {
+        Map<String, Object> payload = supervisor.construirPayload(instancia(false, null), List.of("BTCUSDT"),
+                Map.of(), Map.of("BTCUSDT", 1_800_000_000_000L));
+
+        assertEquals(Map.of("BTCUSDT", 1_800_000_000_000L), payload.get("watched_until"));
     }
 }

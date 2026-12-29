@@ -306,6 +306,11 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
     }
 
     @Override
+    public java.util.Map<Long, List<String>> simbolosSinDatos() {
+        return runtimeCoordinator.simbolosSinDatos();
+    }
+
+    @Override
     public void iniciarEstrategiaDetenida(Long instanciaId, Long usuarioId) {
         exigirDueno(instanciaId, usuarioId);
         iniciarEstrategiaDetenida(instanciaId);

@@ -2,7 +2,9 @@ package com.bottrading.interfaces.api;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -46,13 +48,16 @@ public class ApiQueryService {
     private final WalletRepository walletRepo;
     private final StrategyLifecycleUseCase lifecycle;
 
-    /** UP si cada estrategia ACTIVA tiene su proceso vivo; DOWN si alguna se quedó sin él. */
+    /** DOWN si alguna estrategia ACTIVA se quedó sin proceso o alguna de sus monedas sin datos; si no, UP. */
     public Status status() {
         Set<Long> vivas = lifecycle.idsConProceso();
         List<Long> activas = instanciaRepo.findByEstado(EstadoEstrategia.ACTIVA).stream()
                 .map(InstanciaEstrategia::getId).toList();
         List<Long> sinProceso = activas.stream().filter(id -> !vivas.contains(id)).toList();
-        return new Status(sinProceso.isEmpty() ? "UP" : "DOWN", activas, sinProceso);
+        Map<Long, List<String>> sinDatos = new HashMap<>(lifecycle.simbolosSinDatos());
+        sinDatos.keySet().retainAll(activas);
+        boolean sana = sinProceso.isEmpty() && sinDatos.isEmpty();
+        return new Status(sana ? "UP" : "DOWN", activas, sinProceso, sinDatos);
     }
 
     public List<Strategy> strategies() {

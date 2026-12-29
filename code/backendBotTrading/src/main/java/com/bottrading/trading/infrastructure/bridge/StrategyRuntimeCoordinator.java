@@ -42,6 +42,7 @@ public class StrategyRuntimeCoordinator {
     private final ProcessSignalUseCase paperTradingService;
     private final PythonBridgeFacade pythonBridgeFacade;
     private final PosicionRepositoryPort posicionRepo;
+    private final RegistroVigilancia registroVigilancia;
 
     /** Sin salida inicial en este plazo => el proceso no llegó a arrancar. */
     private static final long STARTUP_TIMEOUT_MS = 90_000L;
@@ -74,13 +75,15 @@ public class StrategyRuntimeCoordinator {
             SignalRetryQueueService retryQueueService,
             ProcessSignalUseCase paperTradingService,
             PythonBridgeFacade pythonBridgeFacade,
-            PosicionRepositoryPort posicionRepo) {
+            PosicionRepositoryPort posicionRepo,
+            RegistroVigilancia registroVigilancia) {
         this.processSupervisor = processSupervisor;
         this.signalParser = signalParser;
         this.retryQueueService = retryQueueService;
         this.paperTradingService = paperTradingService;
         this.pythonBridgeFacade = pythonBridgeFacade;
         this.posicionRepo = posicionRepo;
+        this.registroVigilancia = registroVigilancia;
     }
 
     /** Solo para los tests: las esperas reales llegan a los 5 minutos. */
@@ -114,6 +117,7 @@ public class StrategyRuntimeCoordinator {
                 return actual;
             }
             log.info("Hilo de ejecución lanzado para estrategia {}", id);
+            registroVigilancia.iniciar(id, symbols);
             Ejecucion nueva = new Ejecucion();
             // execute y no submit: al cancelar un Future el ejecutor deja de esperar a su hilo al apagar.
             executor.execute(() -> runEngineRT(nueva, instancia, symbols));
@@ -172,7 +176,8 @@ public class StrategyRuntimeCoordinator {
 
             stderrFuture = iniciarLecturaErroresPython(process, instancia);
 
-            processSupervisor.enviarPayload(process, instancia, symbols, posicionesAbiertas(instancia));
+            processSupervisor.enviarPayload(process, instancia, symbols, posicionesAbiertas(instancia),
+                    registroVigilancia.guardada(instancia.getId()));
 
             escucharSalidaPythonConTimeout(process, instancia, startTime);
 
@@ -286,6 +291,7 @@ public class StrategyRuntimeCoordinator {
      * Procesa una línea del stdout: puede ser un log o una señal.
      */
     private void procesarLineaYSignal(String line, InstanciaEstrategia instancia) {
+        registroVigilancia.anotar(instancia.getId(), signalParser.vigiladaHasta(line));
         SignalDTO signal = signalParser.parseLineaLog(line, instancia.getId());
         
         if (signal != null) {
@@ -299,6 +305,7 @@ public class StrategyRuntimeCoordinator {
     private void procesarSignalConReintento(InstanciaEstrategia instancia, SignalDTO signal) {
         try {
             paperTradingService.onSignal(instancia.getId(), signal);
+            registroVigilancia.anotarSenal(instancia.getId(), signal.getSymbol());
             retryQueueService.resetFailureCount(instancia.getId());
             log.debug("Señal procesada correctamente: {} {}", signal.getAction(), signal.getSymbol());
             
@@ -359,6 +366,7 @@ public class StrategyRuntimeCoordinator {
             // Si aún está arrancando no hay proceso: lo destruye su propio hilo al ver la parada.
             processSupervisor.destroyProcessForcibly(ejecucion.proceso);
         }
+        registroVigilancia.olvidar(instanciaId);
 
         log.info("Recursos liberados para estrategia {}", instanciaId);
     }
@@ -381,6 +389,11 @@ public class StrategyRuntimeCoordinator {
      */
     public Set<Long> getIdsEstrategiasActivas() {
         return new HashSet<>(ejecuciones.keySet());
+    }
+
+    /** Monedas de cada estrategia lanzada que llevan demasiado tiempo sin datos. */
+    public Map<Long, List<String>> simbolosSinDatos() {
+        return registroVigilancia.sinDatos();
     }
 
     /**

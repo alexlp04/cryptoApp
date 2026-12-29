@@ -3,7 +3,9 @@ package com.bottrading.trading.infrastructure.bridge;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
@@ -11,9 +13,12 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -40,7 +45,8 @@ class StrategyRuntimeCoordinatorTest {
         StrategyRuntimeCoordinator coordinator = new StrategyRuntimeCoordinator(supervisor,
                 mock(SignalProtocolParser.class), mock(SignalRetryQueueService.class),
                 mock(ProcessSignalUseCase.class), mock(PythonBridgeFacade.class),
-                mock(com.bottrading.trading.application.port.out.PosicionRepositoryPort.class));
+                mock(com.bottrading.trading.application.port.out.PosicionRepositoryPort.class),
+                mock(RegistroVigilancia.class));
         InstanciaEstrategia inst = InstanciaEstrategia.inicializar("S", null, "1h", List.of("BTCUSDT"), false, 1L,
                 new BigDecimal("0.01"), new BigDecimal("100"));
         inst.setId(7L);
@@ -63,9 +69,11 @@ class StrategyRuntimeCoordinatorTest {
     private final SignalRetryQueueService colaReintentos = mock(SignalRetryQueueService.class);
     private final ProcessSignalUseCase paperTrading = mock(ProcessSignalUseCase.class);
 
+    private final RegistroVigilancia registro = mock(RegistroVigilancia.class);
+
     private StrategyRuntimeCoordinator coordinador() {
         return new StrategyRuntimeCoordinator(supervisor, mock(SignalProtocolParser.class), colaReintentos,
-                paperTrading, mock(PythonBridgeFacade.class), mock(PosicionRepositoryPort.class));
+                paperTrading, mock(PythonBridgeFacade.class), mock(PosicionRepositoryPort.class), registro);
     }
 
     private static InstanciaEstrategia instancia() {
@@ -167,7 +175,7 @@ class StrategyRuntimeCoordinatorTest {
 
             verify(supervisor, timeout(2000).atLeastOnce()).destroyProcessForcibly(proceso.process);
             verify(colaReintentos, timeout(2000)).cleanup(7L);
-            verify(supervisor, never()).enviarPayload(any(), any(), any(), any());
+            verify(supervisor, never()).enviarPayload(any(), any(), any(), any(), any());
             assertTrue(coordinator.getIdsEstrategiasActivas().isEmpty());
         } finally {
             arrancado.countDown();
@@ -251,6 +259,58 @@ class StrategyRuntimeCoordinatorTest {
             assertTrue(coordinator.getIdsEstrategiasActivas().contains(7L));
         } finally {
             relanzado.cerrar.countDown();
+            coordinator.apagarSistema();
+        }
+    }
+
+    private static final String LATIDO =
+            "HEARTBEAT\t{\"type\": \"heartbeat\", \"watched_until\": {\"BTCUSDT\": 5}}\n";
+    private static final String SENAL = "SIGNAL\t{\"symbol\": \"BTCUSDT\", \"action\": \"BUY\", "
+            + "\"price\": 100, \"timeframe\": \"1h\", \"timestamp\": 1234567890}\n";
+
+    /** Coordinador con el parser de verdad y un motor que escribe esas líneas y se cierra. */
+    private StrategyRuntimeCoordinator coordinadorQueLee(String lineas) throws Exception {
+        Process proceso = mock(Process.class);
+        when(proceso.getInputStream())
+                .thenReturn(new ByteArrayInputStream(lineas.getBytes(StandardCharsets.UTF_8)));
+        when(supervisor.iniciarProcesoPython(any())).thenReturn(proceso);
+        return new StrategyRuntimeCoordinator(supervisor, new SignalProtocolParser(), colaReintentos,
+                paperTrading, mock(PythonBridgeFacade.class), mock(PosicionRepositoryPort.class), registro);
+    }
+
+    @Test
+    @DisplayName("El latido y la señal procesada apuntan la hora vigilada, y el motor la recibe al arrancar (#181)")
+    void apunta_la_hora_vigilada() throws Exception {
+        when(registro.guardada(7L)).thenReturn(Map.of("BTCUSDT", 3L));
+        StrategyRuntimeCoordinator coordinator = coordinadorQueLee(LATIDO + SENAL);
+
+        try {
+            coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
+
+            verify(registro, timeout(2000)).anotarSenal(7L, "BTCUSDT");
+            verify(registro).iniciar(7L, List.of("BTCUSDT"));
+            verify(registro).anotar(7L, Map.of("BTCUSDT", 5L));
+            verify(supervisor).enviarPayload(any(), any(), any(), any(), eq(Map.of("BTCUSDT", 3L)));
+
+            coordinator.detenerEstrategia(7L);
+            verify(registro).olvidar(7L);
+        } finally {
+            coordinator.apagarSistema();
+        }
+    }
+
+    @Test
+    @DisplayName("Una señal que falla no da la moneda por vigilada (#181)")
+    void una_senal_fallida_no_apunta_la_hora() throws Exception {
+        doThrow(new IllegalStateException("sin base")).when(paperTrading).onSignal(any(), any());
+        StrategyRuntimeCoordinator coordinator = coordinadorQueLee(SENAL);
+
+        try {
+            coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
+
+            verify(colaReintentos, timeout(2000)).enqueueFailedSignal(any(), any());
+            verify(registro, never()).anotarSenal(any(), any());
+        } finally {
             coordinator.apagarSistema();
         }
     }

@@ -68,8 +68,9 @@ public class RealtimeProcessSupervisor {
      * Envía la configuración inicial al proceso Python por STDIN.
      */
     public void enviarPayload(Process process, InstanciaEstrategia instancia, List<String> symbols,
-            Map<String, Map<String, Object>> posicionesAbiertas) throws PythonProcessException {
-        Map<String, Object> payload = construirPayload(instancia, symbols, posicionesAbiertas);
+            Map<String, Map<String, Object>> posicionesAbiertas, Map<String, Long> vigiladaHasta)
+            throws PythonProcessException {
+        Map<String, Object> payload = construirPayload(instancia, symbols, posicionesAbiertas, vigiladaHasta);
         
         try (OutputStream os = process.getOutputStream()) {
             IpcMessagePackCodec.writeEnvelope(os, IpcMessageType.RT_SIGNAL, payload);
@@ -91,9 +92,10 @@ public class RealtimeProcessSupervisor {
     /**
      * @param posicionesAbiertas stop y objetivo de lo que Java ya tiene abierto por símbolo, para que el
      *                           motor siga protegiéndolo tras un reinicio
+     * @param vigiladaHasta      hasta qué hora se vigiló cada símbolo, para que revise lo que pasó después
      */
     Map<String, Object> construirPayload(InstanciaEstrategia instancia, List<String> symbols,
-            Map<String, Map<String, Object>> posicionesAbiertas) {
+            Map<String, Map<String, Object>> posicionesAbiertas, Map<String, Long> vigiladaHasta) {
         Map<String, Object> payload = new HashMap<>();
 
         if (instancia.getNombreEstrategia() != null && !instancia.getNombreEstrategia().isBlank()) {
@@ -105,6 +107,7 @@ public class RealtimeProcessSupervisor {
         payload.put("is_real", instancia.isEsReal());
         payload.put("signal_mode", instancia.getSignalMode());
         payload.put("open_positions", posicionesAbiertas);
+        payload.put("watched_until", vigiladaHasta);
         if (instancia.getRiskPerTrade() != null) {
             payload.put("risk_per_trade", instancia.getRiskPerTrade());
         }

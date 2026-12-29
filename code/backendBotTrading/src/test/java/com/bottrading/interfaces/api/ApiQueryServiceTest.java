@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -69,6 +70,20 @@ class ApiQueryServiceTest {
 
         assertEquals("DOWN", status.status());
         assertEquals(List.of(2L), status.sinProceso());
+    }
+
+    @Test
+    @DisplayName("Con proceso vivo pero una moneda sin datos, el estado es DOWN y la nombra (#181)")
+    void status_is_down_when_a_symbol_has_no_data() {
+        when(instanciaRepo.findByEstado(EstadoEstrategia.ACTIVA)).thenReturn(List.of(activa(1)));
+        when(lifecycle.idsConProceso()).thenReturn(Set.of(1L));
+        when(lifecycle.simbolosSinDatos()).thenReturn(Map.of(1L, List.of("BTCUSDT"), 9L, List.of("ETHUSDT")));
+
+        Status status = service.status();
+
+        assertEquals("DOWN", status.status());
+        assertEquals(List.of(), status.sinProceso());
+        assertEquals(Map.of(1L, List.of("BTCUSDT")), status.sinDatos());
     }
 
     @Test
