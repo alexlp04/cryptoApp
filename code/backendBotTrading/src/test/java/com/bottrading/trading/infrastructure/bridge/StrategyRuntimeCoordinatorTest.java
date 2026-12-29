@@ -3,21 +3,27 @@ package com.bottrading.trading.infrastructure.bridge;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.InputStream;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import com.bottrading.strategy.domain.InstanciaEstrategia;
 import com.bottrading.trading.application.port.in.ProcessSignalUseCase;
+import com.bottrading.trading.application.port.out.PosicionRepositoryPort;
 
 class StrategyRuntimeCoordinatorTest {
 
@@ -50,5 +56,149 @@ class StrategyRuntimeCoordinatorTest {
             coordinator.apagarSistema();
         }
         verify(supervisor, times(1)).iniciarProcesoPython(any());
+    }
+
+    private final RealtimeProcessSupervisor supervisor = mock(RealtimeProcessSupervisor.class);
+    private final SignalRetryQueueService colaReintentos = mock(SignalRetryQueueService.class);
+    private final ProcessSignalUseCase paperTrading = mock(ProcessSignalUseCase.class);
+
+    private StrategyRuntimeCoordinator coordinador() {
+        return new StrategyRuntimeCoordinator(supervisor, mock(SignalProtocolParser.class), colaReintentos,
+                paperTrading, mock(PythonBridgeFacade.class), mock(PosicionRepositoryPort.class));
+    }
+
+    private static InstanciaEstrategia instancia() {
+        InstanciaEstrategia inst = InstanciaEstrategia.inicializar("S", null, "1h", List.of("BTCUSDT"), false, 1L,
+                new BigDecimal("0.01"), new BigDecimal("100"));
+        inst.setId(7L);
+        return inst;
+    }
+
+    /** Proceso cuya salida no se cierra hasta que el test lo suelta: está "en marcha". */
+    private static final class ProcesoFalso {
+        private final Process process = mock(Process.class);
+        private final CountDownLatch leyendo = new CountDownLatch(1);
+        private final CountDownLatch cerrar = new CountDownLatch(1);
+        private final AtomicReference<Thread> lector = new AtomicReference<>();
+
+        private ProcesoFalso() {
+            when(process.getInputStream()).thenReturn(new InputStream() {
+                @Override
+                public int read() {
+                    lector.set(Thread.currentThread());
+                    leyendo.countDown();
+                    esperarSinInterrupciones(cerrar);
+                    return -1;
+                }
+            });
+        }
+    }
+
+    /** Como una lectura de pipe o un arranque de proceso: la interrupción no los corta. */
+    private static void esperarSinInterrupciones(CountDownLatch latch) {
+        boolean interrumpido = false;
+        while (latch.getCount() > 0) {
+            try {
+                latch.await();
+            } catch (InterruptedException e) {
+                interrumpido = true;
+            }
+        }
+        if (interrumpido) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void esperar(CountDownLatch latch) throws InterruptedException {
+        assertTrue(latch.await(5, TimeUnit.SECONDS), "no ha llegado a ocurrir");
+    }
+
+    @Test
+    @DisplayName("Parar y arrancar seguido no mata el proceso nuevo (#181)")
+    void parar_y_arrancar_seguido_no_mata_el_proceso_nuevo() throws Exception {
+        ProcesoFalso viejo = new ProcesoFalso();
+        ProcesoFalso nuevo = new ProcesoFalso();
+        when(supervisor.iniciarProcesoPython(any())).thenReturn(viejo.process, nuevo.process);
+        StrategyRuntimeCoordinator coordinator = coordinador();
+
+        try {
+            coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
+            esperar(viejo.leyendo);
+            coordinator.detenerEstrategia(7L);
+            coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
+            esperar(nuevo.leyendo);
+
+            viejo.cerrar.countDown();
+            assertTrue(viejo.lector.get().join(java.time.Duration.ofSeconds(5)), "el hilo viejo no termina");
+
+            assertTrue(coordinator.getIdsEstrategiasActivas().contains(7L));
+            verify(supervisor, never()).destroyProcessForcibly(nuevo.process);
+            verify(colaReintentos, never()).cleanup(7L);
+        } finally {
+            viejo.cerrar.countDown();
+            nuevo.cerrar.countDown();
+            coordinator.apagarSistema();
+        }
+    }
+
+    @Test
+    @DisplayName("Una parada pedida mientras el proceso arranca lo destruye en cuanto existe (#181)")
+    void parar_durante_el_arranque_destruye_el_proceso() throws Exception {
+        ProcesoFalso proceso = new ProcesoFalso();
+        CountDownLatch arrancando = new CountDownLatch(1);
+        CountDownLatch arrancado = new CountDownLatch(1);
+        when(supervisor.iniciarProcesoPython(any())).thenAnswer(inv -> {
+            arrancando.countDown();
+            esperarSinInterrupciones(arrancado);
+            return proceso.process;
+        });
+        doAnswer(inv -> {
+            proceso.cerrar.countDown();
+            return null;
+        }).when(supervisor).destroyProcessForcibly(proceso.process);
+        StrategyRuntimeCoordinator coordinator = coordinador();
+
+        try {
+            coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
+            esperar(arrancando);
+            coordinator.detenerEstrategia(7L);
+            arrancado.countDown();
+
+            verify(supervisor, timeout(2000).atLeastOnce()).destroyProcessForcibly(proceso.process);
+            verify(colaReintentos, timeout(2000)).cleanup(7L);
+            verify(supervisor, never()).enviarPayload(any(), any(), any(), any());
+            assertTrue(coordinator.getIdsEstrategiasActivas().isEmpty());
+        } finally {
+            arrancado.countDown();
+            proceso.cerrar.countDown();
+            coordinator.apagarSistema();
+        }
+    }
+
+    @Test
+    @DisplayName("El apagado no termina hasta destruir un proceso que estaba arrancando (#181)")
+    void apagar_durante_el_arranque_no_deja_el_proceso_vivo() throws Exception {
+        Process proceso = mock(Process.class);
+        CountDownLatch arrancando = new CountDownLatch(1);
+        when(supervisor.iniciarProcesoPython(any())).thenAnswer(inv -> {
+            arrancando.countDown();
+            try {
+                new CountDownLatch(1).await(); // hasta que el apagado interrumpe
+            } catch (InterruptedException e) {
+                // el arranque aún tarda un poco en volver; girando, para que no lo corte otra interrupción
+                long fin = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(200);
+                while (System.nanoTime() < fin) {
+                    Thread.onSpinWait();
+                }
+            }
+            return proceso;
+        });
+        StrategyRuntimeCoordinator coordinator = coordinador();
+        coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
+        esperar(arrancando);
+
+        coordinator.apagarSistema();
+
+        verify(supervisor).destroyProcessForcibly(proceso);
     }
 }

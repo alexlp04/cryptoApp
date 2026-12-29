@@ -7,7 +7,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 import org.springframework.stereotype.Service;
 
@@ -30,8 +29,6 @@ import lombok.extern.slf4j.Slf4j;
 public class RealtimeProcessSupervisor {
 
     private final PythonBridgeFacade pythonBridgeFacade;
-    
-    private final Map<Long, Process> activeProcesses = new ConcurrentHashMap<>();
 
     public RealtimeProcessSupervisor(PythonBridgeFacade pythonBridgeFacade) {
         this.pythonBridgeFacade = pythonBridgeFacade;
@@ -46,28 +43,14 @@ public class RealtimeProcessSupervisor {
         log.info("Arrancando proceso Python: {} (ID: {})", instancia.getNombreEstrategia(), instancia.getId());
         
         try {
-            Process process = pythonBridgeFacade.startProcess(
+            return pythonBridgeFacade.startProcess(
                     "trading-rt-" + instancia.getId(),
                     scriptPath,
                     false,
                     Collections.emptyList());
             
-            activeProcesses.put(instancia.getId(), process);
-            return process;
-            
         } catch (PythonBridgeExecutionException e) {
             throw new PythonProcessException("Fallo al iniciar proceso Python: " + e.getMessage(), e);
-        }
-    }
-
-    /**
-     * Destruye un proceso forzosamente y lo desregistra.
-     */
-    public void destroyProcessForcibly(Long instanciaId) {
-        Process process = activeProcesses.remove(instanciaId);
-        if (process != null && process.isAlive()) {
-            log.warn("Destruyendo proceso Python (ID: {}) forzadamente", instanciaId);
-            pythonBridgeFacade.destroyProcess(process);
         }
     }
 
