@@ -75,7 +75,7 @@ estrategias de todos los usuarios de la instalación.
 | `POST /api/v1/wallets` | crea una wallet de papel: `{"usuario","nombre","saldo"}` |
 | `POST /api/v1/strategies` | lanza una estrategia en papel: `{"estrategia","modelo"?,"timeframe","simbolos","walletId","capital","riesgo"}` |
 | `POST /api/v1/strategies/{id}/stop` \| `/start` | la pausa o la reanuda |
-| `POST /api/v1/strategies/{id}/terminate` | la termina y devuelve los fondos; cierra sus posiciones al precio de entrada (PnL 0), no al de mercado; no se puede deshacer |
+| `POST /api/v1/strategies/{id}/terminate` | la termina y devuelve los fondos; cierra sus posiciones a mercado (503 sin cambiar nada si Binance no da el precio); no se puede deshacer |
 | `POST /api/v1/users` | crea un usuario: `{"nombre","password"}` (12 caracteres o más) |
 | `POST /api/v1/jobs/fetch` | baja las velas que falten: `{"simbolos","timeframe","dias"?}` |
 | `POST /api/v1/jobs/backtest` | `{"estrategia","modelo"?,"timeframe","simbolos","capital"?,"riesgo"}` |

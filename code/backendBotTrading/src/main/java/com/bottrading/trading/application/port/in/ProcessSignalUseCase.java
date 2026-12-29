@@ -8,4 +8,10 @@ import com.bottrading.trading.infrastructure.bridge.SignalDTO;
 public interface ProcessSignalUseCase {
 
     void onSignal(Long instanciaId, SignalDTO signal);
+
+    /**
+     * Cierra a mercado lo que la estrategia tenga abierto y la termina, devolviendo los fondos a la wallet. Si no se
+     * puede saber el precio lanza DataFetchException y no cambia nada: se puede reintentar.
+     */
+    void liquidar(Long instanciaId);
 }

@@ -17,7 +17,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import com.bottrading.strategy.domain.InstanciaEstrategia;
-import com.bottrading.trading.application.port.in.AccountingUseCase;
 import com.bottrading.trading.application.port.in.ProcessSignalUseCase;
 
 class StrategyRuntimeCoordinatorTest {
@@ -33,7 +32,7 @@ class StrategyRuntimeCoordinatorTest {
         });
         StrategyRuntimeCoordinator coordinator = new StrategyRuntimeCoordinator(supervisor,
                 mock(SignalProtocolParser.class), mock(SignalRetryQueueService.class),
-                mock(ProcessSignalUseCase.class), mock(AccountingUseCase.class), mock(PythonBridgeFacade.class),
+                mock(ProcessSignalUseCase.class), mock(PythonBridgeFacade.class),
                 mock(com.bottrading.trading.application.port.out.PosicionRepositoryPort.class));
         InstanciaEstrategia inst = InstanciaEstrategia.inicializar("S", null, "1h", List.of("BTCUSDT"), false, 1L,
                 new BigDecimal("0.01"), new BigDecimal("100"));

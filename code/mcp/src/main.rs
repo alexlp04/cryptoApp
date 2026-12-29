@@ -262,7 +262,7 @@ impl CryptoApp {
 
     #[tool(
         description = "Termina una estrategia para siempre y devuelve los fondos a la wallet. Sus posiciones abiertas se cierran al \
-            precio de entrada (PnL 0), no al de mercado: lo que ganen o pierdan no cuenta en los resultados. No se puede deshacer ni reanudar: confírmalo antes con el usuario",
+            precio de mercado, con su ganancia o pérdida; si Binance no da el precio, falla sin cambiar nada. No se puede deshacer ni reanudar: confírmalo antes con el usuario",
         annotations(read_only_hint = false, destructive_hint = true)
     )]
     async fn terminar_estrategia(&self, Parameters(e): Parameters<Estrategia>) -> Result<String, String> {
