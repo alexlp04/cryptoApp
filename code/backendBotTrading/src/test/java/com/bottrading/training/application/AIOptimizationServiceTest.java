@@ -720,6 +720,36 @@ class AIOptimizationServiceTest {
         }
 
         @Test
+        @DisplayName("✓ Los pesos de la nota que se enseñan son los de F1 y Sharpe")
+        void should_show_score_weights() {
+            ConsoleLoader loader = crearLoaderMock();
+            try (MockedStatic<ConsoleLoader> cs = mockStatic(ConsoleLoader.class);
+                 MockedStatic<StrategyInspector> si = mockStatic(StrategyInspector.class);
+                 MockedStatic<PathConfig> pc = mockStatic(PathConfig.class)) {
+
+                cs.when(ConsoleLoader::getInstance).thenReturn(loader);
+                si.when(() -> StrategyInspector.getWarmupPeriod(STRATEGY)).thenReturn(FAKE_WARMUP);
+                si.when(() -> StrategyInspector.getCandlesRequired(STRATEGY, TIMEFRAME, DIAS))
+                        .thenReturn(FAKE_CANDLES);
+                pc.when(() -> PathConfig.getValidStrategyPath(STRATEGY))
+                        .thenReturn(FAKE_STRATEGY_PATH);
+                when(velaRepo.findBySymbolAndIntervalAndOpenTimeGreaterThanEqualOrderByOpenTimeAsc(
+                        anyString(), anyString(), anyLong()))
+                        .thenReturn(crearVelasTestList(100));
+                when(optimizationEnginePort.ejecutarOptimizacion(
+                        anyString(), anyString(), anyMap(), anyString(), any(Double.class), any(), anyInt(), anyInt()))
+                        .thenReturn(new OptimizationResult(Map.of("status", "success",
+                                "data_info", Map.of("objetivo_pesos", Map.of("F1_cv", 0.25, "sharpe", 0.75))),
+                                true, null));
+
+                String resultado = optimizationService.optimizarHiperparametros(
+                        MODELO, TIMEFRAME, SYMBOL, DIAS, STRATEGY, MIN_COMPOSITE, N_TRIALS, CV_FOLDS);
+
+                assertThat(resultado, containsString("Objetivo pesos  : F1=0.25 Sharpe=0.75\n"));
+            }
+        }
+
+        @Test
         @DisplayName("✓ El resultado debe contener información de trials")
         void should_contain_trials_info_in_result() {
             ConsoleLoader loader = crearLoaderMock();

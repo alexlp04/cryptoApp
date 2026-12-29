@@ -206,8 +206,6 @@ public class AIOptimizationService implements OptimizeModelUseCase {
             Object pesos = di.get("objetivo_pesos");
             if (pesos instanceof Map<?, ?> pm) {
                 sb.append("Objetivo pesos  : F1=").append(pm.get("F1_cv"))
-                  .append(" WinRate=").append(pm.get("win_rate"))
-                  .append(" ProfitFactor=").append(pm.get("profit_factor"))
                   .append(" Sharpe=").append(pm.get("sharpe")).append("\n");
             }
         }

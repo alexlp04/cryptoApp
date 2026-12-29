@@ -95,6 +95,7 @@ project_root = PROJECT_ROOT  # alias utilizado en el módulo para rutas de model
 DEFAULT_N_TRIALS: int = 100
 DEFAULT_CV_FOLDS: int = 5
 DEFAULT_MIN_COMPOSITE: float = 0.55
+MIN_TRADES: int = 10  # con menos operaciones simuladas un trial no demuestra nada
 
 # Almacén persistente de estudios Optuna. Sin él los estudios viven solo en memoria y
 # se pierden al terminar el proceso, impidiendo comparar ejecuciones o inspeccionarlas
@@ -156,29 +157,17 @@ def build_study_name(model_type: str, symbol: str, timeframe: str,
 # FUNCIÓN OBJETIVO COMPUESTA (multi-métrica)
 # =============================================================================
 
-def _compute_composite_score(
-    f1_cv: float,
-    win_rate_frac: float,
-    pf_norm: float,
-    sharpe_norm: float,
-    overfit_gap: float,
-) -> float:
+def _compute_composite_score(f1_cv: float, sharpe_cv: float, op_totales: int, overfit_gap: float) -> float:
     """
-    Función de scoring compuesta (maximizar).
-    Combina calidad de clasificación + métricas de trading reales.
-    Penaliza overfitting.
+    Nota de un trial (maximizar): 25 % F1 y 75 % Sharpe (de -1 a 2, llevado a 0-1), menos el sobreajuste.
 
-    win_rate_frac: fracción 0-1 (no porcentaje).
-    pf_norm / sharpe_norm: ya normalizados a [0, 1].
+    Con menos de MIN_TRADES operaciones entre todos los folds vale 0: una sola con suerte daba casi la nota máxima.
     """
-    base = (
-        0.25 * f1_cv           # calidad de clasificación (reducido: ya no domina el total)
-        + 0.40 * win_rate_frac  # % de trades ganadores (clave para rentabilidad real)
-        + 0.25 * pf_norm        # profit factor normalizado
-        + 0.10 * sharpe_norm    # retorno ajustado a riesgo
-    )
+    if op_totales < MIN_TRADES:
+        return 0.0
+    sharpe_score = max(0.0, min((sharpe_cv + 1.0) / 3.0, 1.0))
     penalty = max(0.0, overfit_gap - 0.05) * 2.0
-    return base - penalty
+    return 0.25 * f1_cv + 0.75 * sharpe_score - penalty
 
 
 # =============================================================================
@@ -309,10 +298,10 @@ def _build_and_eval_neural_network(
     symbol: str = "UNKNOWN",
     optuna_max_samples: int = OPTUNA_NN_MAX_SAMPLES,
     trial: optuna.Trial | None = None,
-) -> tuple[float, float, float, float, float, float]:
+) -> tuple[float, float, float, float, float, float, int]:
     """
     Entrena una red neuronal con los parámetros dados y devuelve
-    (cv_accuracy_mean, train_accuracy, f1_cv, win_rate_cv, pf_norm_cv, sharpe_norm_cv).
+    (cv_accuracy_mean, train_accuracy, f1_cv, win_rate_cv, pf_norm_cv, sharpe_cv, op_totales).
     No usa cross_val_score (Keras no es compatible) → hace k-fold manual.
     Cuando se proporcionan df_enriched, strategy, timestamps y label_encoder,
     ejecuta un backtest por fold y promedia las métricas de trading reales.
@@ -351,7 +340,8 @@ def _build_and_eval_neural_network(
     cv_f1_scores: list[float] = []
     cv_win_rates: list[float] = []
     cv_pf_norms: list[float] = []
-    cv_sharpe_norms: list[float] = []
+    cv_sharpes: list[float] = []
+    op_totales = 0
     has_backtest_data = (
         df_enriched is not None
         and strategy is not None
@@ -385,7 +375,8 @@ def _build_and_eval_neural_network(
                                                 hold_on_neutral=-1 in label_encoder.classes_)
             cv_win_rates.append(sim["win_rate"] / 100.0)
             cv_pf_norms.append(min(sim["profit_factor"], 5.0) / 5.0)
-            cv_sharpe_norms.append(max(0.0, min(sim.get("sharpe", 0.0) / 2.0, 1.0)))
+            cv_sharpes.append(sim["sharpe"])
+            op_totales += sim["op_totales"]
 
         logger.debug("NN fold %d/%d — val_acc=%.4f f1=%.4f", fold_idx + 1, cv_folds, fold_acc, fold_f1)
         tf.keras.backend.clear_session()
@@ -404,9 +395,9 @@ def _build_and_eval_neural_network(
     f1_cv_result = float(np.mean(cv_f1_scores)) if cv_f1_scores else cv_mean
     win_rate_cv_result = float(np.mean(cv_win_rates)) if cv_win_rates else 0.5
     pf_norm_cv_result = float(np.mean(cv_pf_norms)) if cv_pf_norms else 0.5
-    sharpe_norm_cv_result = float(np.mean(cv_sharpe_norms)) if cv_sharpe_norms else 0.5
+    sharpe_cv_result = float(np.mean(cv_sharpes)) if cv_sharpes else 0.0
 
-    return cv_mean, train_acc, f1_cv_result, win_rate_cv_result, pf_norm_cv_result, sharpe_norm_cv_result
+    return cv_mean, train_acc, f1_cv_result, win_rate_cv_result, pf_norm_cv_result, sharpe_cv_result, op_totales
 
 
 # =============================================================================
@@ -483,9 +474,7 @@ def _make_objective(
     Cierra sobre X, y, df_enriched, strategy, timestamps y devuelve la función
     objetivo multi-métrica para Optuna.
 
-    Puntuación compuesta:
-      score = 0.40*F1_cv + 0.30*win_rate_cv + 0.20*pf_norm + 0.10*sharpe_norm
-              - penalización_overfitting
+    La nota de cada trial la pone _compute_composite_score; win_rate y profit factor son solo informativos.
 
     Por cada fold sklearn se corre un backtest real con run_backtest_with_predictions
     para obtener métricas de trading fidedignas a la estrategia.
@@ -531,11 +520,12 @@ def _make_objective(
             cv_acc_scores: list[float] = []
             cv_win_rates: list[float] = []
             cv_pf_norms: list[float] = []
-            cv_sharpe_norms: list[float] = []
+            cv_sharpes: list[float] = []
+            op_totales = 0
 
             if is_neural:
                 (
-                    cv_acc, train_acc, f1_cv, win_rate_cv, pf_norm_cv, sharpe_norm_cv
+                    cv_acc, train_acc, f1_cv, win_rate_cv, pf_norm_cv, sharpe_cv, op_totales
                 ) = _build_and_eval_neural_network(
                     X, y, params, cv_folds,
                     df_enriched=df_enriched,
@@ -580,7 +570,8 @@ def _make_objective(
                         hold_on_neutral=-1 in label_encoder.classes_)
                     cv_win_rates.append(sim["win_rate"] / 100.0)
                     cv_pf_norms.append(min(sim["profit_factor"], 5.0) / 5.0)
-                    cv_sharpe_norms.append(max(0.0, min(sim.get("sharpe", 0.0) / 2.0, 1.0)))
+                    cv_sharpes.append(sim["sharpe"])
+                    op_totales += sim["op_totales"]
 
                     # Poda real: el pruner descarta trials claramente peores que la mediana tras cada fold.
                     trial.report(float(np.mean(cv_f1_scores)), step=fold_idx)
@@ -601,20 +592,18 @@ def _make_objective(
                 cv_acc = float(np.mean(cv_acc_scores))
                 win_rate_cv = float(np.mean(cv_win_rates))
                 pf_norm_cv = float(np.mean(cv_pf_norms))
-                sharpe_norm_cv = float(np.mean(cv_sharpe_norms))
+                sharpe_cv = float(np.mean(cv_sharpes))
                 train_acc = float(np.mean(cv_train_acc_scores))
 
             overfit_gap = train_acc - cv_acc
-            composite = _compute_composite_score(
-                f1_cv, win_rate_cv, pf_norm_cv, sharpe_norm_cv, overfit_gap
-            )
+            composite = _compute_composite_score(f1_cv, sharpe_cv, op_totales, overfit_gap)
 
             elapsed = time.monotonic() - trial_start
             logger.info(
                 "Trial %3d | %s | f1_cv=%.4f acc_cv=%.4f win_rate=%.4f pf_norm=%.4f "
-                "sharpe_norm=%.4f gap=%.4f → composite=%.4f (%.1fs)",
+                "sharpe=%.4f op=%d gap=%.4f → composite=%.4f (%.1fs)",
                 trial.number, model_type, f1_cv, cv_acc, win_rate_cv, pf_norm_cv,
-                sharpe_norm_cv, overfit_gap, composite, elapsed,
+                sharpe_cv, op_totales, overfit_gap, composite, elapsed,
             )
 
             trial_log.append({
@@ -624,7 +613,8 @@ def _make_objective(
                 "accuracy_train": round(train_acc, 6),
                 "win_rate_cv": round(win_rate_cv, 6),
                 "profit_factor_norm_cv": round(pf_norm_cv, 6),
-                "sharpe_norm_cv": round(sharpe_norm_cv, 6),
+                "sharpe_cv": round(sharpe_cv, 6),
+                "op_totales": op_totales,
                 "overfit_gap": round(overfit_gap, 6),
                 "composite_score": round(composite, 6),
                 "elapsed_s": round(elapsed, 2),
@@ -647,7 +637,8 @@ def _make_objective(
                 "accuracy_train": None,
                 "win_rate_cv": None,
                 "profit_factor_norm_cv": None,
-                "sharpe_norm_cv": None,
+                "sharpe_cv": None,
+                "op_totales": None,
                 "overfit_gap": None,
                 "composite_score": None,
                 "elapsed_s": None,
@@ -827,7 +818,8 @@ def _save_results_csv(
             "accuracy_train": entry.get("accuracy_train"),
             "win_rate_cv": entry.get("win_rate_cv"),
             "profit_factor_norm_cv": entry.get("profit_factor_norm_cv"),
-            "sharpe_norm_cv": entry.get("sharpe_norm_cv"),
+            "sharpe_cv": entry.get("sharpe_cv"),
+            "op_totales": entry.get("op_totales"),
             "overfit_gap": entry.get("overfit_gap"),
             "composite_score": entry.get("composite_score"),
             "elapsed_s": entry.get("elapsed_s"),
@@ -1052,9 +1044,7 @@ def _construir_payload_respuesta(
             "n_trials_completados": trials_completed,
             "objetivo_pesos": {
                 "F1_cv": 0.25,
-                "win_rate": 0.40,
-                "profit_factor": 0.25,
-                "sharpe": 0.10,
+                "sharpe": 0.75,
             },
         },
     }
@@ -1113,7 +1103,8 @@ def main() -> None:
             n_trials, cv_folds,
         )
         logger.info(
-            "Fórmula objetivo compuesta: F1_cv*0.25 + WinRate*0.40 + PF_norm*0.25 + Sharpe_norm*0.10 - penalización_overfitting",
+            "Nota de cada trial: 0.25*F1 + 0.75*Sharpe (de -1 a 2) - sobreajuste; 0 con menos de %d operaciones",
+            MIN_TRADES,
         )
 
         trial_log: list[dict[str, Any]] = []

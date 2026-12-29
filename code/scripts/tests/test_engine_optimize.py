@@ -173,7 +173,7 @@ def _objective_fixture(monkeypatch, model_type="random_forest"):
     df = pd.DataFrame({"timestamp": ts, "close": 1.0})
     enc = LabelEncoder().fit([-1, 0, 1])
     monkeypatch.setattr(eo, "run_backtest_with_predictions",
-                        lambda *a, **k: {"win_rate": 50.0, "profit_factor": 1.0, "sharpe": 0.5})
+                        lambda *a, **k: {"win_rate": 50.0, "profit_factor": 1.0, "sharpe": 0.5, "op_totales": 20})
     log: list = []
     objective = eo._make_objective(model_type, x, y, df, object(), ts, "BTCUSDT", 3, log, enc)
     return eo, objective, log
@@ -336,7 +336,7 @@ def test_el_entrenamiento_final_neuronal_prepara_los_metadatos():
     assert y_pred.shape == (10,)
 
 
-def test_la_evaluacion_cv_neuronal_devuelve_las_seis_metricas():
+def test_la_evaluacion_cv_neuronal_devuelve_las_siete_metricas():
     pytest.importorskip("tensorflow")
     from engine_optimize import _build_and_eval_neural_network
 
@@ -344,7 +344,7 @@ def test_la_evaluacion_cv_neuronal_devuelve_las_seis_metricas():
 
     resultado = _build_and_eval_neural_network(x, y, _PARAMS_RAPIDOS, cv_folds=2)
 
-    assert len(resultado) == 6 and all(np.isfinite(v) for v in resultado)
+    assert len(resultado) == 7 and all(np.isfinite(v) for v in resultado)
 
 
 # ── Score con todos los folds, poda de la red y modelo final = modelo evaluado (#74 #90) ──
@@ -353,7 +353,7 @@ def test_el_score_promedia_el_backtest_de_todos_los_folds(monkeypatch):
     eo, objective, log = _objective_fixture(monkeypatch)
     llamadas = []
     monkeypatch.setattr(eo, "run_backtest_with_predictions",
-                        lambda *a, **k: llamadas.append(1) or {"win_rate": 50.0, "profit_factor": 1.0, "sharpe": 0.5})
+                        lambda *a, **k: llamadas.append(1) or {"win_rate": 50.0, "profit_factor": 1.0, "sharpe": 0.5, "op_totales": 20})
 
     study = optuna.create_study(direction="maximize")
     study.optimize(objective, n_trials=1, catch=(Exception,))
@@ -362,10 +362,47 @@ def test_el_score_promedia_el_backtest_de_todos_los_folds(monkeypatch):
     assert log[0]["status"] == "COMPLETE"
 
 
+# ── Nota de Optuna: F1 y Sharpe, y nada si apenas opera (#183) ───────────────
+
+def test_la_nota_es_un_cuarto_de_f1_y_tres_de_sharpe_llevado_de_menos_uno_a_dos():
+    from engine_optimize import _compute_composite_score
+
+    assert _compute_composite_score(0.4, 0.5, 40, 0.0) == pytest.approx(0.25 * 0.4 + 0.75 * 0.5)
+    assert _compute_composite_score(0.4, -3.0, 40, 0.0) == pytest.approx(0.25 * 0.4)
+    assert _compute_composite_score(0.4, 9.0, 40, 0.0) == pytest.approx(0.25 * 0.4 + 0.75)
+    assert _compute_composite_score(0.4, 0.5, 40, 0.15) == pytest.approx(0.25 * 0.4 + 0.75 * 0.5 - 0.2)
+
+
+def test_una_operacion_con_suerte_puntua_menos_que_cuarenta_con_sharpe_uno():
+    from engine_optimize import _compute_composite_score
+
+    suerte = _compute_composite_score(0.9, 5.0, 1, 0.0)
+
+    assert suerte == 0.0 and suerte < _compute_composite_score(0.4, 1.0, 40, 0.0)
+    assert _compute_composite_score(0.4, 1.0, 9, 0.0) == 0.0
+    assert _compute_composite_score(0.4, 1.0, 10, 0.0) > 0.0
+
+
+def test_el_sharpe_se_promedia_sin_recortar_y_las_operaciones_se_suman(monkeypatch):
+    eo, objective, log = _objective_fixture(monkeypatch)
+    folds = iter([(3.0, 4), (-2.0, 4), (0.5, 4)])
+
+    def simular(*args, **kwargs):
+        sharpe, operaciones = next(folds)
+        return {"win_rate": 50.0, "profit_factor": 1.0, "sharpe": sharpe, "op_totales": operaciones}
+
+    monkeypatch.setattr(eo, "run_backtest_with_predictions", simular)
+
+    optuna.create_study(direction="maximize").optimize(objective, n_trials=1, catch=(Exception,))
+
+    assert log[0]["sharpe_cv"] == pytest.approx(0.5) and log[0]["op_totales"] == 12
+    assert log[0]["win_rate_cv"] == 0.5 and log[0]["composite_score"] != 0  # con 12 operaciones puntúa
+
+
 def _simulacion_que_anota(reglas):
     def simular(*args, hold_on_neutral=False, **kwargs):
         reglas.append(bool(hold_on_neutral))
-        return {"win_rate": 50.0, "profit_factor": 1.0, "sharpe": 0.5}
+        return {"win_rate": 50.0, "profit_factor": 1.0, "sharpe": 0.5, "op_totales": 20}
     return simular
 
 
