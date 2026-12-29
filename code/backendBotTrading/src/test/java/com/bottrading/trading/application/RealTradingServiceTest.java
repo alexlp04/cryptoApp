@@ -378,6 +378,19 @@ class RealTradingServiceTest {
     }
 
     @Test
+    @DisplayName("No da por perdidas unas monedas que retiene un stop que aún no se ve")
+    void held_by_invisible_stop() {
+        exchange.stopInvisible = true;
+        senal("BUY", "50000");
+        exchange.precio = new BigDecimal("20000"); // vale menos que el mínimo
+
+        service.vigilar();
+
+        assertTrue(unica().isAbierta());
+        assertEquals(1, exchange.vivas(), "el stop sigue vivo y puede vender");
+    }
+
+    @Test
     @DisplayName("Un rechazo por otro motivo no abandona la posición: se reintenta")
     void rejected_sell_is_retried() {
         senal("BUY", "50000");

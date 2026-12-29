@@ -314,7 +314,7 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
             try {
                 venta = exchange.vender(base, resto, UUID.fromString(p.getOrdenSalida()));
             } catch (ExchangeException ex) {
-                if (ex.isIncierta() || llegaAlMinimo(resto, exchange, base)) {
+                if (ex.isIncierta() || llegaAlMinimo(resto, exchange, base) || hayRetenidas(p, resto, exchange, base)) {
                     throw ex; // se reintentará
                 }
                 log.error("Quedan {} {} en {} que no llegan al mínimo para venderse: la posición se cierra sin ellos",
@@ -330,6 +330,15 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
                 anotarVenta(p, resultado);
             });
         }
+    }
+
+    /** Un stop cuya respuesta se perdió puede estar vivo sin verse: entonces es él quien retiene las monedas. */
+    private static boolean hayRetenidas(Posicion p, BigDecimal unidades, ExchangePort exchange, String base) {
+        if (p.getOrdenStop() == null) {
+            return false;
+        }
+        BigDecimal libres = exchange.saldos().getOrDefault(base, BigDecimal.ZERO);
+        return libres.compareTo(unidades) < 0;
     }
 
     private static boolean llegaAlMinimo(BigDecimal unidades, ExchangePort exchange, String base) {
