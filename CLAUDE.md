@@ -55,16 +55,19 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (572 tests)
+mvn test          # JUnit + H2 (586 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 428 tests
+pytest code/scripts/tests -q   # 432 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
+
+# MCP (Rust)
+cd code/mcp && cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check
 ```
 
-Las cuatro comprobaciones corren solas en cada PR y en cada push a `main`
+Estas comprobaciones corren solas en cada PR y en cada push a `main`
 (`.github/workflows/ci.yml`), más un job extra que valida las migraciones contra MySQL 8 real.
 La auditoría de dependencias (Java contra OSV con `.github/scripts/osv_audit.py` + `pip-audit`) va aparte en
 `security-audit.yml`, semanal y bajo demanda: está fuera de `mvn verify` a propósito porque son APIs externas
@@ -94,15 +97,24 @@ el apagado de la aplicación (`pausarPorApagado`) pausa sin limpiarla. Al arranc
 (caída brusca), `reanudarMarcadas` reanuda las DETENIDA marcadas, y una que falla no impide las demás. Probado en Docker con
 `docker stop` y con SIGKILL.
 
-## API de solo lectura (`interfaces/api/`)
+## API y MCP (`interfaces/api/`, `code/mcp/`)
 
-Solo `GET`, JSON, para la UI y el móvil: `/api/v1/{health,status,strategies,strategies/{id}/positions|pnl|ledger,wallets}`
-(tabla en `deploy/README.md`). Decisiones que no deben deshacerse: **apagada por defecto**
-(`spring.main.web-application-type=none`: la CLI y los tests no abren puerto); se habilita con
-`SPRING_MAIN_WEBAPPLICATIONTYPE=servlet` y entonces `CRYPTOAPP_API_TOKEN` (32+ caracteres) es obligatorio, sin él no
-arranca; todo exige `Authorization: Bearer` salvo `/health` (solo UP/DOWN, 503 si una estrategia ACTIVA no tiene proceso
-o falla la base de datos); escucha en loopback y en Docker el puerto solo se publica en `127.0.0.1`; sin operaciones de
-escritura. Un solo token ve todo, también las estrategias de todos los usuarios.
+JSON, para la UI, el móvil y el MCP (tabla en `deploy/README.md`). Consultas (`ApiController`, solo `GET`):
+`/api/v1/{health,status,strategies,strategies/{id}/positions|pnl|ledger,wallets}`. Control de paper trading
+(`ApiControlController`): `POST /wallets`, `/strategies`, `/strategies/{id}/stop|start`. Decisiones que no deben deshacerse:
+
+- **Apagada por defecto** (`spring.main.web-application-type=none`: la CLI y los tests no abren puerto); se habilita con
+  `SPRING_MAIN_WEBAPPLICATIONTYPE=servlet` y entonces `CRYPTOAPP_API_TOKEN` (32+ caracteres) es obligatorio, sin él no arranca.
+- **Dos tokens.** El de consulta solo sirve para `GET`; para todo lo demás hace falta `CRYPTOAPP_API_CONTROL_TOKEN` (32+ y
+  distinto; sin él no se puede operar). Todo exige `Authorization: Bearer` salvo `/health` (solo UP/DOWN, 503 si una
+  estrategia ACTIVA no tiene proceso o falla la base de datos). Con cualquiera se ve todo, de todos los usuarios.
+- **Fuera de la API a propósito:** el modo real y terminar una estrategia (liquida sus posiciones), que se hace en la CLI.
+- Escucha en loopback, y en Docker el puerto solo se publica en `127.0.0.1`.
+- Las comprobaciones de `ApiControlService.lanzar` son las del comando `trade`: si cambia una, cambia la otra.
+
+`code/mcp` es un servidor MCP (stdio, Rust, `rmcp`) que solo traduce herramientas a esa API. Lee el token de un fichero
+(`CRYPTOAPP_API_TOKEN_FILE` o `CRYPTOAPP_API_CONTROL_TOKEN_FILE`); sin el de control no ofrece las herramientas de operar. No
+des el de control a un agente que lea contenido de terceros. stdout es el protocolo: los avisos van a stderr.
 
 ## Esquema de base de datos
 

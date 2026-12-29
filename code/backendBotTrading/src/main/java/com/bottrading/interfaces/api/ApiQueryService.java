@@ -59,6 +59,10 @@ public class ApiQueryService {
         return instanciaRepo.findAll(Sort.by(Sort.Direction.DESC, "id")).stream().map(this::toView).toList();
     }
 
+    public Optional<Strategy> strategy(Long strategyId) {
+        return instanciaRepo.findById(strategyId).map(this::toView);
+    }
+
     public boolean exists(Long strategyId) {
         return instanciaRepo.existsById(strategyId);
     }
