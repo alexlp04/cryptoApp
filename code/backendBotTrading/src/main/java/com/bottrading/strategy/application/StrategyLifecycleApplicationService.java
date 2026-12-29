@@ -143,7 +143,7 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
 
     /**
      * Reanuda una estrategia detenida (PAUSA -> ACTIVA). También reanuda una ACTIVA huérfana
-     * (sin runtime vivo), p. ej. tras salir el motor Python con código 0.
+     * (sin runtime vivo).
      */
     @Override
     public void iniciarEstrategiaDetenida(Long instanciaId) {

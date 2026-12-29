@@ -233,4 +233,25 @@ class StrategyRuntimeCoordinatorTest {
             coordinator.apagarSistema();
         }
     }
+
+    @Test
+    @DisplayName("Un motor que se cierra solo con código 0 también se vuelve a lanzar (#181)")
+    void un_motor_que_termina_solo_se_relanza() throws Exception {
+        Process terminado = mock(Process.class); // exitValue() del mock: 0
+        when(terminado.getInputStream()).thenReturn(InputStream.nullInputStream());
+        ProcesoFalso relanzado = new ProcesoFalso();
+        when(supervisor.iniciarProcesoPython(any())).thenReturn(terminado, relanzado.process);
+        StrategyRuntimeCoordinator coordinator = coordinador();
+        coordinator.acortarEsperasDeReinicio(1L, 5L);
+
+        try {
+            coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
+            esperar(relanzado.leyendo);
+
+            assertTrue(coordinator.getIdsEstrategiasActivas().contains(7L));
+        } finally {
+            relanzado.cerrar.countDown();
+            coordinator.apagarSistema();
+        }
+    }
 }

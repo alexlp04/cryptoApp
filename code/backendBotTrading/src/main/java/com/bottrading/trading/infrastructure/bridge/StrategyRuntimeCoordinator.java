@@ -61,17 +61,7 @@ public class StrategyRuntimeCoordinator {
     private static final long SHUTDOWN_WAIT_SECONDS = 5L;
 
     /** La ejecución registrada de cada estrategia. */
-    private final Map<Long, Ejecucion> runtimeThreads = new ConcurrentHashMap<>();
-
-    /**
-     * Un lanzamiento de una estrategia: su hilo, su proceso y si se le ha pedido parar. Así una ejecución que se
-     * está cerrando no puede tocar lo de la que la sustituye.
-     */
-    private static final class Ejecucion {
-        private volatile Thread hilo;
-        private volatile Process proceso;
-        private volatile boolean paradaPedida;
-    }
+    private final Map<Long, Ejecucion> ejecuciones = new ConcurrentHashMap<>();
 
     private long restartBaseDelayMs = RESTART_BASE_DELAY_MS;
     private long restartMaxDelayMs = RESTART_MAX_DELAY_MS;
@@ -118,7 +108,7 @@ public class StrategyRuntimeCoordinator {
     public void ejecutarTradeEnTiempoReal(InstanciaEstrategia instancia, List<String> symbols) {
         // compute es atómico por clave: no se lanzan dos procesos para la misma instancia ni puede
         // gestionarCierre (remove) adelantarse al registro del hilo si este termina enseguida.
-        runtimeThreads.compute(instancia.getId(), (id, actual) -> {
+        ejecuciones.compute(instancia.getId(), (id, actual) -> {
             if (actual != null) {
                 log.warn("La estrategia {} ya tiene un runtime en marcha: no se lanza otro", id);
                 return actual;
@@ -133,9 +123,9 @@ public class StrategyRuntimeCoordinator {
 
     /**
      * Supervisor de ejecución 24/7: mantiene la estrategia viva reiniciando el
-     * proceso Python con backoff exponencial si cae de forma anómala, hasta que
-     * (a) el usuario la detiene o (b) termina limpiamente. Por muchos fallos que
-     * encadene, sigue reintentando: un fallo técnico nunca vende ni termina nada.
+     * proceso Python con backoff exponencial cada vez que termina sin que se le haya
+     * pedido (también con código 0: el motor no tiene un final normal), hasta que
+     * el usuario la detiene. Un fallo técnico nunca vende ni termina nada.
      */
     private void runEngineRT(Ejecucion ejecucion, InstanciaEstrategia instancia, List<String> symbols) {
         ejecucion.hilo = Thread.currentThread();
@@ -146,14 +136,11 @@ public class StrategyRuntimeCoordinator {
         try {
             while (!ejecucion.paradaPedida && !Thread.currentThread().isInterrupted()) {
                 long runStart = System.currentTimeMillis();
-                boolean crashed = runOneProcess(ejecucion, instancia, symbols);
+                runOneProcess(ejecucion, instancia, symbols);
                 long uptimeMs = System.currentTimeMillis() - runStart;
 
                 if (ejecucion.paradaPedida || Thread.currentThread().isInterrupted()) {
                     break;                      // parada intencional durante la ejecución
-                }
-                if (!crashed) {
-                    break;                      // terminó por sí mismo sin error: no reiniciar en bucle
                 }
 
                 long delayMs = backoff.onRunEnded(uptimeMs);
@@ -170,21 +157,17 @@ public class StrategyRuntimeCoordinator {
 
     /**
      * Ejecuta UNA instancia del proceso Python de principio a fin.
-     *
-     * @return {@code true} si terminó de forma anómala (candidato a reinicio);
-     *         {@code false} si terminó limpiamente o por parada solicitada.
      */
-    private boolean runOneProcess(Ejecucion ejecucion, InstanciaEstrategia instancia, List<String> symbols) {
+    private void runOneProcess(Ejecucion ejecucion, InstanciaEstrategia instancia, List<String> symbols) {
         Process process = null;
         Future<?> stderrFuture = null;
         long startTime = System.currentTimeMillis();
-        boolean crashed = false;
 
         try {
             process = processSupervisor.iniciarProcesoPython(instancia);
             ejecucion.proceso = process;
             if (ejecucion.paradaPedida) {
-                return false;               // se pidió parar mientras arrancaba: el finally lo destruye
+                return;                     // se pidió parar mientras arrancaba: el finally lo destruye
             }
 
             stderrFuture = iniciarLecturaErroresPython(process, instancia);
@@ -203,8 +186,7 @@ public class StrategyRuntimeCoordinator {
             }
 
             int exitCode = process.exitValue();
-            if (exitCode != 0 && !ejecucion.paradaPedida && !Thread.currentThread().isInterrupted()) {
-                crashed = true;
+            if (!ejecucion.paradaPedida && !Thread.currentThread().isInterrupted()) {
                 log.warn("Proceso Python de estrategia {} terminó con código {}", instancia.getId(), exitCode);
             }
 
@@ -213,7 +195,6 @@ public class StrategyRuntimeCoordinator {
             log.warn("Hilo de estrategia {} interrumpido", instancia.getId());
         } catch (Exception | Error e) { // un Error sin capturar dejaría la estrategia sin hilo
             if (!ejecucion.paradaPedida && !Thread.currentThread().isInterrupted()) {
-                crashed = true;
                 log.error("Error en motor Python ({}): {}", instancia.getNombreEstrategia(), e.getMessage(), e);
             }
         } finally {
@@ -224,7 +205,6 @@ public class StrategyRuntimeCoordinator {
                 processSupervisor.destroyProcessForcibly(process);
             }
         }
-        return crashed;
     }
 
     private boolean dormirInterrumpible(long ms) {
@@ -349,8 +329,8 @@ public class StrategyRuntimeCoordinator {
      */
     private void gestionarCierre(Ejecucion ejecucion, InstanciaEstrategia instancia) {
         Long instanciaId = instancia.getId();
-        boolean seguiaRegistrada = runtimeThreads.remove(instanciaId, ejecucion);
-        if (!seguiaRegistrada && runtimeThreads.containsKey(instanciaId)) {
+        boolean seguiaRegistrada = ejecuciones.remove(instanciaId, ejecucion);
+        if (!seguiaRegistrada && ejecuciones.containsKey(instanciaId)) {
             return;
         }
 
@@ -369,7 +349,7 @@ public class StrategyRuntimeCoordinator {
      * que el supervisor NO reinicie el proceso.
      */
     public void detenerEstrategia(Long instanciaId) {
-        Ejecucion ejecucion = runtimeThreads.remove(instanciaId);
+        Ejecucion ejecucion = ejecuciones.remove(instanciaId);
         if (ejecucion != null) {
             ejecucion.paradaPedida = true;
             Thread hilo = ejecucion.hilo;
@@ -387,12 +367,12 @@ public class StrategyRuntimeCoordinator {
      * Detiene todas las estrategias activas.
      */
     public void detenerTodo() {
-        if (runtimeThreads.isEmpty()) {
+        if (ejecuciones.isEmpty()) {
             return;
         }
 
-        log.info("Deteniendo {} procesos activos...", runtimeThreads.size());
-        Set<Long> ids = new HashSet<>(runtimeThreads.keySet());
+        log.info("Deteniendo {} procesos activos...", ejecuciones.size());
+        Set<Long> ids = new HashSet<>(ejecuciones.keySet());
         ids.forEach(this::detenerEstrategia);
     }
 
@@ -400,7 +380,7 @@ public class StrategyRuntimeCoordinator {
      * Obtiene los IDs de estrategias activas.
      */
     public Set<Long> getIdsEstrategiasActivas() {
-        return new HashSet<>(runtimeThreads.keySet());
+        return new HashSet<>(ejecuciones.keySet());
     }
 
     /**
@@ -418,5 +398,15 @@ public class StrategyRuntimeCoordinator {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /**
+     * Un lanzamiento de una estrategia: su hilo, su proceso y si se le ha pedido parar. Así una ejecución que se
+     * está cerrando no puede tocar lo de la que la sustituye.
+     */
+    private static final class Ejecucion {
+        private volatile Thread hilo;
+        private volatile Process proceso;
+        private volatile boolean paradaPedida;
     }
 }
