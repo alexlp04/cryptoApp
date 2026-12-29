@@ -29,7 +29,13 @@ class BreakoutStrategy(BaseStrategy):
         df["atr_daily"] = true_range.rolling(self.ATR_PERIOD).mean() * self.CANDLES_PER_DAY ** 0.5
         df["entry_high"] = df["high"].rolling(self.ENTRY_PERIOD).max().shift(1)
         df["exit_low"] = df["low"].rolling(self.EXIT_PERIOD).min().shift(1)
+        df["dist_entrada"] = df["close"] / df["entry_high"] - 1
+        df["dist_salida"] = df["close"] / df["exit_low"] - 1
+        df["atr_pct"] = df["atr_daily"] / df["close"]
         return df
+
+    def get_feature_columns(self, df: pd.DataFrame) -> list[str]:
+        return ["dist_entrada", "dist_salida", "atr_pct"]  # proporciones: un precio no se compara entre años
 
     def should_buy(self, row) -> bool:
         return bool(row["close"] > row["entry_high"])
