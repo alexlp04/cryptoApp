@@ -281,7 +281,7 @@ impl CryptoApp {
             .await;
         // Solo si la API lo rechaza: tras un corte puede que el usuario sí exista y esta sea su única contraseña.
         if result.as_ref().is_err_and(|e| e.starts_with("HTTP 4"))
-            && let Err(e) = fs::remove_file(&path)
+            && let Err(e) = tokio::fs::remove_file(&path).await
         {
             eprintln!("no se pudo borrar {}: {e}", path.display());
         }
