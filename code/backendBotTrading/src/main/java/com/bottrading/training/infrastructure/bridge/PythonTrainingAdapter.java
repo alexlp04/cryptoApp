@@ -48,6 +48,7 @@ public class PythonTrainingAdapter implements TrainingEnginePort {
             PythonBridgeRequest<TrainingResult> request = PythonBridgeRequest
                     .<TrainingResult>builder(PathConfig.ENGINE_TRAIN_PATH)
                     .operationName("train-model")
+                    .noTimeout()
                     .inactivityTimeout(ProcessExecutorConfig.TRAIN_INACTIVITY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     // No idempotente ni barato: un fallo del script debe llegar al usuario, no relanzar horas de trabajo.
                     .maxRetries(1)

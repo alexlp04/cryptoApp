@@ -245,6 +245,25 @@ class PaperTradingServiceTest {
         }
 
         @Test
+        @DisplayName("✓ Si falla la confirmación en la base de datos, la señal no cuenta como aplicada (#180)")
+        void should_reprocess_when_commit_fails() {
+            var gestor = org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class);
+            org.mockito.Mockito.doThrow(new IllegalStateException("se cayó MySQL")).doNothing()
+                    .when(gestor).commit(any());
+            PaperTradingService svc = new PaperTradingService(accountingService, instanciaRepo, posicionRepo,
+                    new ProcessedSignalRegistry(), marketData, new TransactionTemplate(gestor));
+            InstanciaEstrategia inst = crearInstanciaActivaTest(new BigDecimal("500"));
+            when(instanciaRepo.findByIdWithLock(10L)).thenReturn(Optional.of(inst));
+            when(posicionRepo.existsByInstanciaAndSimboloAndAbiertaTrue(any(), anyString())).thenReturn(false);
+            SignalDTO sig = crearSignalBUY();
+
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> svc.onSignal(10L, sig));
+            svc.onSignal(10L, sig);
+
+            verify(accountingService, times(2)).commitCapital(anyLong(), any(), any(), any());
+        }
+
+        @Test
         @DisplayName("✓ Debe reintentar si la primera aplicación falló (no se marcó como procesada)")
         void should_reprocess_when_first_application_failed() {
             PaperTradingService svc = serviceConRegistroReal();

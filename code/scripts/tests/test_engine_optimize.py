@@ -365,6 +365,42 @@ def test_el_score_promedia_el_backtest_de_todos_los_folds(monkeypatch):
     assert log[0]["status"] == "COMPLETE"
 
 
+def _simulacion_que_anota(reglas):
+    def simular(*args, hold_on_neutral=False, **kwargs):
+        reglas.append(bool(hold_on_neutral))
+        return {"win_rate": 50.0, "profit_factor": 1.0, "sharpe": 0.5}
+    return simular
+
+
+def test_los_folds_no_cierran_con_la_prediccion_neutral(monkeypatch):
+    """Optuna debe elegir con la regla del motor en vivo: con 3 clases el 0 no cierra (#180)."""
+    eo, objective, _ = _objective_fixture(monkeypatch)
+    reglas: list[bool] = []
+    monkeypatch.setattr(eo, "run_backtest_with_predictions", _simulacion_que_anota(reglas))
+
+    optuna.create_study(direction="maximize").optimize(objective, n_trials=1, catch=(Exception,))
+
+    assert reglas == [True, True, True]
+
+
+def test_los_folds_de_la_red_tampoco(monkeypatch):
+    pytest.importorskip("tensorflow")
+    import engine_optimize as eo
+    import pandas as pd
+    from sklearn.preprocessing import LabelEncoder
+
+    x, y = _datos(3, n=150)
+    ts = np.arange(150, dtype=np.int64)
+    reglas: list[bool] = []
+    monkeypatch.setattr(eo, "run_backtest_with_predictions", _simulacion_que_anota(reglas))
+
+    eo._build_and_eval_neural_network(
+        x, y, _PARAMS_RAPIDOS, cv_folds=2, df_enriched=pd.DataFrame({"timestamp": ts, "close": 1.0}),
+        strategy=object(), timestamps=ts, symbol="BTCUSDT", label_encoder=LabelEncoder().fit([-1, 0, 1]))
+
+    assert reglas == [True, True]
+
+
 def test_la_red_se_poda_tras_el_primer_fold_si_el_pruner_lo_pide():
     pytest.importorskip("tensorflow")
     from engine_optimize import _build_and_eval_neural_network

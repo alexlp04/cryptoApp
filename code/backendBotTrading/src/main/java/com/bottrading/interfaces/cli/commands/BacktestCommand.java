@@ -54,20 +54,16 @@ public final class BacktestCommand implements CliCommand {
                 : "Iniciando Backtest clásico...";
         context.println().accept(modoMsg);
 
-        try {
-            context.executeBacktestUseCase().ejecutarBacktest(
-                    args.getEstrategia(),
-                    args.getModelo(),
-                    args.getTimeframe(),
-                    args.getCoins(),
-                    capitalAsignado,
-                    risk,
-                    limpiarBacktestsPrevios,
-                    guardarTrades);
-            context.println().accept("Backtest finalizado. Resultados guardados en CSV.");
-        } catch (Exception e) {
-            context.println().accept("Error: " + e.getMessage());
-        }
+        context.executeBacktestUseCase().ejecutarBacktest(
+                args.getEstrategia(),
+                args.getModelo(),
+                args.getTimeframe(),
+                args.getCoins(),
+                capitalAsignado,
+                risk,
+                limpiarBacktestsPrevios,
+                guardarTrades);
+        context.println().accept("Backtest finalizado. Resultados guardados en CSV.");
     }
 
     private boolean validarModelo(CommandParser args, CliCommandContext context) {

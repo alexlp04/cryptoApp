@@ -201,11 +201,12 @@ class StrategyLifecycleApplicationServiceTest {
         }
 
         @Test
-        @DisplayName("✓ No debe hacer nada cuando la instancia no existe")
-        void should_do_nothing_when_instance_not_found() {
+        @DisplayName("✓ Falla cuando la instancia no existe")
+        void should_fail_when_instance_not_found() {
             doReturn(Optional.empty()).when(instanciaRepo).findByIdWithLock(anyLong());
 
-            lifecycleService.iniciarEstrategiaDetenida(99L);
+            org.junit.jupiter.api.Assertions.assertThrows(com.bottrading.shared.exceptions.ValidationException.class,
+                    () -> lifecycleService.iniciarEstrategiaDetenida(99L));
 
             verify(instanciaRepo, never()).save(any());
             verify(runtimeCoordinator, never()).ejecutarTradeEnTiempoReal(any(), any());
@@ -226,12 +227,13 @@ class StrategyLifecycleApplicationServiceTest {
         }
 
         @Test
-        @DisplayName("✓ No debe hacer nada cuando la instancia está en estado TERMINADA")
-        void should_do_nothing_when_state_is_terminada() {
+        @DisplayName("✓ Falla cuando está TERMINADA: antes la consola decía que se había iniciado (#180)")
+        void should_fail_when_state_is_terminada() {
             InstanciaEstrategia inst = crearInstanciaTest(7L, EstadoEstrategia.TERMINADA);
             doReturn(Optional.of(inst)).when(instanciaRepo).findByIdWithLock(7L);
 
-            lifecycleService.iniciarEstrategiaDetenida(7L);
+            org.junit.jupiter.api.Assertions.assertThrows(com.bottrading.shared.exceptions.ValidationException.class,
+                    () -> lifecycleService.iniciarEstrategiaDetenida(7L));
 
             verify(instanciaRepo, never()).save(any());
             verify(runtimeCoordinator, never()).ejecutarTradeEnTiempoReal(any(), any());
@@ -610,6 +612,39 @@ class StrategyLifecycleApplicationServiceTest {
                     org.mockito.ArgumentCaptor.forClass(InstanciaEstrategia.class);
             verify(runtimeCoordinator).ejecutarTradeEnTiempoReal(captor.capture(), any());
             org.junit.jupiter.api.Assertions.assertEquals(5L, captor.getValue().getUsuarioId());
+        }
+
+        @Test
+        @DisplayName("✓ term -all incluye las pausadas, y una que falla no impide terminar las demás (#180)")
+        void terminate_all_continues_after_a_failure() {
+            InstanciaEstrategia activa = crearInstanciaTest(1L, EstadoEstrategia.ACTIVA);
+            InstanciaEstrategia pausada = crearInstanciaTest(2L, EstadoEstrategia.DETENIDA);
+            doReturn(List.of(activa)).when(instanciaRepo).findByUsuarioIdAndEstado(5L, EstadoEstrategia.ACTIVA);
+            doReturn(List.of(pausada)).when(instanciaRepo).findByUsuarioIdAndEstado(5L, EstadoEstrategia.DETENIDA);
+            doThrow(new IllegalStateException("sin precio")).when(paperTradingService).liquidar(1L);
+
+            RuntimeException e = org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class,
+                    () -> lifecycleService.terminarTodas(5L));
+
+            assertThat(e.getMessage(), org.hamcrest.Matchers.containsString("1 (sin precio)"));
+            verify(paperTradingService).liquidar(2L);
+        }
+
+        @Test
+        @DisplayName("✓ start -all: una que no arranca no impide arrancar las demás (#180)")
+        void start_all_continues_after_a_failure() {
+            InstanciaEstrategia mala = crearInstanciaTest(1L, EstadoEstrategia.DETENIDA);
+            InstanciaEstrategia buena = crearInstanciaTest(2L, EstadoEstrategia.DETENIDA);
+            doReturn(List.of(mala, buena)).when(instanciaRepo).findByUsuarioIdAndEstado(5L, EstadoEstrategia.DETENIDA);
+            doReturn(Optional.of(mala)).when(instanciaRepo).findByIdWithLock(1L);
+            doReturn(Optional.of(buena)).when(instanciaRepo).findByIdWithLock(2L);
+            doThrow(new IllegalStateException("sin python")).when(runtimeCoordinator)
+                    .ejecutarTradeEnTiempoReal(eq(mala), any());
+
+            org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class,
+                    () -> lifecycleService.iniciarTodasDetenidas(5L));
+
+            verify(runtimeCoordinator).ejecutarTradeEnTiempoReal(eq(buena), any());
         }
 
         @Test

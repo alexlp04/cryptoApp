@@ -101,6 +101,7 @@ public class ApiJobService {
 
     public Job optimizar(NewOptimization o) {
         String simbolo = exigirEntrenable(o.modelo(), o.estrategia(), o.simbolo());
+        exigirOptimizable(o.modelo());
         int dias = dias(o.timeframe(), o.dias());
         int pruebas = Optional.ofNullable(o.pruebas()).orElse(DEFAULT_TRIALS);
         exigir(pruebas > 0 && pruebas <= MAX_TRIALS, "pruebas debe estar entre 1 y " + MAX_TRIALS);
@@ -168,6 +169,11 @@ public class ApiJobService {
         jobs.computeIfPresent(id, (k, j) -> j.estado().fin() ? j
                 : new Job(j.id(), j.tipo(), j.detalle(), estado, j.creado(), estado.fin() ? Instant.now() : null,
                         resultado));
+    }
+
+    /** La regresión logística se entrena, pero no tiene hiperparámetros que buscar en engine_optimize.py. */
+    private static void exigirOptimizable(String modelo) {
+        exigir(!"logistic_regression".equals(modelo), "logistic_regression no se puede optimizar: entrénalo directamente");
     }
 
     private static String exigirEntrenable(String modelo, String estrategia, String simbolo) {
