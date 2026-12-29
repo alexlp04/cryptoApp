@@ -207,6 +207,7 @@ trade -v o trade -r
 | --- | --- | --- |
 | Usuarios | `signup`, `login`, `logout` | alta, autenticacion y cierre de sesion |
 | Carteras | `mkpwallet`, `lw` | crea y lista paper wallets |
+| Exchange | `exchange` | comprueba las claves de Bitvavo o Bit2Me; solo lee, no opera |
 | Mercado | `fetch` | descarga velas historicas y rellena huecos |
 | Estrategias | `le` | lista estrategias disponibles |
 | Backtesting | `backtest` | simulacion historica clasica o con `-model` |
