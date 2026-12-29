@@ -184,8 +184,11 @@ public class AIOptimizationService implements OptimizeModelUseCase {
         }
 
         Object modelSaved = r.get("model_saved_at");
+        Object notSavedReason = r.get("not_saved_reason");
         if (modelSaved != null) {
             sb.append("\nModelo guardado : ").append(modelSaved).append("\n");
+        } else if (notSavedReason != null) {
+            sb.append("\n").append(ModelNotSavedMessage.of(notSavedReason.toString())).append("\n");
         }
         Object csvPath = r.get("csv_path");
         if (csvPath != null) {

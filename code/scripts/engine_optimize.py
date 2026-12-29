@@ -22,7 +22,8 @@ Payload de entrada (desde AIOptimizationService.java):
 Payload de salida:
   {
     "status":          "success" | "warning" | "error"
-    "model_saved_at":  str     — nombre del fichero guardado en models/
+    "model_saved_at":  str?    — nombre del fichero guardado en models/; null si no se guardó
+    "not_saved_reason": str?   — solo si no se guardó: el F1 no supera la referencia sin modelo
     "best_params":     dict    — hiperparámetros óptimos encontrados
     "best_accuracy_cv":float   — mejor accuracy en cross-validation
     "best_accuracy_train": float
@@ -42,7 +43,6 @@ Payload de salida:
 from __future__ import annotations
 
 import gc
-import json
 import math
 import os
 import sys
@@ -51,7 +51,6 @@ import warnings
 from datetime import UTC, datetime
 from typing import Any
 
-import joblib
 import numpy as np
 import optuna
 import pandas as pd
@@ -68,12 +67,13 @@ from shared_utils import (
     fit_sklearn_model,
     load_strategy_by_name,
     metric_average,
+    reason_not_to_save,
     require_name,
     require_symbol,
     require_timeframe,
-    save_model,
+    save_trained_model,
     setup_engine_logging,
-    warn_if_not_better_than_baseline,
+    write_provenance,
 )
 from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
 from sklearn.model_selection import TimeSeriesSplit
@@ -673,13 +673,12 @@ def _train_neural_final(
     feature_cols: list[str],
     strategy_name: str | None,
     warmup_candles: int | None,
-    models_dir: str,
     timeframe: str,
     symbol: str,
     label_encoder: LabelEncoder | None,
     train_end_ts: int | None = None,
-) -> tuple[Any, str, np.ndarray]:
-    """Entrena y guarda el modelo neural final. Devuelve (model, filename, y_pred_test)."""
+) -> tuple[Any, str, np.ndarray, dict[str, Any]]:
+    """Entrena el modelo neural final, sin guardarlo. Devuelve (model, filename, y_pred_test, metadata)."""
     import tensorflow as tf
 
     gpu_enabled, gpu_names = configure_tensorflow_runtime()
@@ -696,25 +695,16 @@ def _train_neural_final(
 
     suffix = f"_{strategy_name}"
     model_filename = f"{model_type}_{timeframe}_{symbol}{suffix}.keras"
-    model_path = os.path.join(models_dir, model_filename)
-    save_model(model_path, model.save)
-
-    metadata_path = model_path.replace(".keras", ".metadata.json")
-    with open(metadata_path, "w", encoding="utf-8") as mf:
-        json.dump(
-            {
-                "feature_cols": feature_cols,
-                "strategy_name": strategy_name,
-                "warmup_candles": warmup_candles,
-                "train_end_ts": train_end_ts,
-                "best_params": best_params,
-                "label_classes": label_encoder.classes_.tolist() if label_encoder is not None else None,
-            },
-            mf,
-            indent=2,
-        )
+    metadata = {
+        "feature_cols": feature_cols,
+        "strategy_name": strategy_name,
+        "warmup_candles": warmup_candles,
+        "train_end_ts": train_end_ts,
+        "best_params": best_params,
+        "label_classes": label_encoder.classes_.tolist() if label_encoder is not None else None,
+    }
     tf.keras.backend.clear_session()
-    return model, model_filename, y_pred
+    return model, model_filename, y_pred, metadata
 
 
 def _train_sklearn_final(
@@ -726,13 +716,12 @@ def _train_sklearn_final(
     feature_cols: list[str],
     strategy_name: str | None,
     warmup_candles: int | None,
-    models_dir: str,
     timeframe: str,
     symbol: str,
     label_encoder: LabelEncoder | None,
     train_end_ts: int | None = None,
 ) -> tuple[Any, str, np.ndarray]:
-    """Entrena y guarda el modelo sklearn final. Devuelve (model, filename, y_pred_test)."""
+    """Entrena el modelo sklearn final, sin guardarlo. Devuelve (model, filename, y_pred_test)."""
     fit_params = dict(best_params)
     if model_type == "svm":
         fit_params = _prepare_svm_fit_params(best_params)
@@ -761,8 +750,6 @@ def _train_sklearn_final(
 
     suffix = f"_{strategy_name}"
     model_filename = f"{model_type}_{timeframe}_{symbol}{suffix}.pkl"
-    model_path = os.path.join(models_dir, model_filename)
-    save_model(model_path, lambda tmp: joblib.dump(model, tmp))
     return model, model_filename, y_pred
 
 
@@ -780,26 +767,22 @@ def _train_final_model(
     timeframe: str,
     label_encoder: LabelEncoder | None = None,
     train_end_ts: int | None = None,
-) -> tuple[Any, str, dict[str, float]]:
-    """Entrena el modelo final con mejores hiperparámetros y guarda en disk."""
-    models_dir = os.path.join(project_root, "models")
-    os.makedirs(models_dir, exist_ok=True)
-
+) -> tuple[Any, str, dict[str, float], dict[str, Any] | None]:
+    """Entrena y evalúa el modelo final; guardarlo lo decide quien llama. El último valor es el metadata de Keras."""
     is_neural = model_type in ("neural_network", "deep_learning", "keras")
     if is_neural:
-        model, model_filename, y_pred = _train_neural_final(
+        model, model_filename, y_pred, keras_metadata = _train_neural_final(
             model_type, best_params, X, y, X_test,
             feature_cols, strategy_name, warmup_candles,
-            models_dir, timeframe, symbol, label_encoder, train_end_ts,
+            timeframe, symbol, label_encoder, train_end_ts,
         )
     else:
+        keras_metadata = None
         model, model_filename, y_pred = _train_sklearn_final(
             model_type, best_params, X, y, X_test,
             feature_cols, strategy_name, warmup_candles,
-            models_dir, timeframe, symbol, label_encoder, train_end_ts,
+            timeframe, symbol, label_encoder, train_end_ts,
         )
-
-    logger.info("Modelo final guardado en: %s/%s", models_dir, model_filename)
 
     if model_type == "svm":  # el SVM solo entrena con las últimas filas: el train es lo que vio
         X, y = X[-OPTUNA_SVM_MAX_SAMPLES:], y[-OPTUNA_SVM_MAX_SAMPLES:]
@@ -813,8 +796,7 @@ def _train_final_model(
         "f1_train": round(float(f1_score(y, y_pred_train, average=avg, zero_division=0)), 6),
         "f1_baseline": round(baseline_f1(y, y_test, avg), 6),
     }
-    warn_if_not_better_than_baseline(metrics["f1"], metrics["f1_baseline"])
-    return model, model_filename, metrics
+    return model, model_filename, metrics, keras_metadata
 
 
 # =============================================================================
@@ -982,7 +964,7 @@ def _preparar_dataset(
 
 def _construir_payload_respuesta(
     status: str,
-    model_filename: str,
+    model_filename: str | None,
     model_type_used: str,
     best_params: dict[str, Any],
     best_composite: float,
@@ -1204,12 +1186,12 @@ def main() -> None:
         if not min_composite_reached:
             logger.warning(
                 "No se alcanzó el mínimo de composite requerido (%.4f). "
-                "Mejor obtenido: %.4f. Se guarda igualmente el mejor modelo encontrado.",
+                "Mejor obtenido: %.4f. El modelo final solo se guarda si supera la referencia sin modelo.",
                 min_composite, best_composite,
             )
 
         logger.info("Entrenando modelo final con mejores hiperparámetros...")
-        final_model, model_filename, final_metrics = _train_final_model(
+        final_model, model_filename, final_metrics, keras_metadata = _train_final_model(
             model_type=model_type,
             best_params=best_params,
             X=x_train_full,
@@ -1224,6 +1206,20 @@ def main() -> None:
             label_encoder=label_encoder,
             train_end_ts=int(timestamps_train[-1]),
         )
+
+        # Se decide antes de tocar el disco: un modelo peor no debe sustituir al que usa el motor en vivo.
+        not_saved_reason = reason_not_to_save(final_metrics["f1"], final_metrics["f1_baseline"])
+        if not_saved_reason is None:
+            model_path = os.path.join(project_root, "models", model_filename)
+            os.makedirs(os.path.dirname(model_path), exist_ok=True)
+            save_trained_model(model_path, final_model, keras_metadata)
+            write_provenance(model_path, {
+                "symbol": symbol, "timeframe": timeframe, "model_type": model_type, "strategy_name": strategy_name,
+                "data_from_ts": int(timestamps_train[0]), "data_to_ts": int(timestamps_test[-1]),
+                "train_rows": len(x_train_full), "test_rows": len(X_test),
+                "metrics": final_metrics,
+            })
+            logger.info("Modelo final guardado en: %s", model_path)
 
         logger.info("Ejecutando backtest real sobre el conjunto de TEST (20%%)...")
         is_neural_final = model_type in ("neural_network", "deep_learning", "keras")
@@ -1252,7 +1248,7 @@ def main() -> None:
 
         resultado = _construir_payload_respuesta(
             status=status,
-            model_filename=model_filename,
+            model_filename=model_filename if not_saved_reason is None else None,
             model_type_used=model_type,
             best_params=best_params,
             best_composite=best_composite,
@@ -1280,6 +1276,9 @@ def main() -> None:
             model_type=model_type,
             trial_log=trial_log,
         )
+
+        if not_saved_reason is not None:
+            resultado["not_saved_reason"] = not_saved_reason
 
         write_response("OPTIMIZE_RESPONSE", resultado)
         logger.info("=== engine_optimize.py finalizado con éxito ===")

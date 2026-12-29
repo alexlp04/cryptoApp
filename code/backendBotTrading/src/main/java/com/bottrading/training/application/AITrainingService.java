@@ -146,7 +146,11 @@ public class AITrainingService implements TrainModelUseCase {
         output.put("symbol", symbol);
         output.put("timeframe", timeframe);
         output.put("candles", candles);
-        output.put("model_path", result.modelPath());
+        if (result.notSavedReason() == null) {
+            output.put("model_path", result.modelPath());
+        } else {
+            output.put("modelo", ModelNotSavedMessage.of(result.notSavedReason()));
+        }
         output.put("metrics", result.metrics());
         if (result.tradingSimulation() != null && !result.tradingSimulation().isEmpty()) {
             output.put("trading_simulation_test", result.tradingSimulation());

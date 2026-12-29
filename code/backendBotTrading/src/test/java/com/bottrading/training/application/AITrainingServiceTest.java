@@ -3,6 +3,7 @@ package com.bottrading.training.application;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -110,11 +111,12 @@ class AITrainingServiceTest {
                 Map.of("accuracy", 0.85, "f1", 0.82),
                 Map.of("win_rate", 60.0, "profit_factor", 1.5),
                 true,
+                null,
                 null);
     }
 
     private TrainingResult crearResultadoFallidoTest(String error) {
-        return new TrainingResult(null, null, null, false, error);
+        return new TrainingResult(null, null, null, false, error, null);
     }
 
     // ─── Tests ───────────────────────────────────────────────────────────────
@@ -656,6 +658,36 @@ class AITrainingServiceTest {
                         MODELO, TIMEFRAME, SYMBOL, DIAS, null, STRATEGY);
 
                 assertThat(resultado, containsString("model_path"));
+            }
+        }
+
+        @Test
+        @DisplayName("✓ Si el modelo no se guarda, lo dice con el motivo y sin ruta")
+        void should_say_when_model_was_not_saved() {
+            ConsoleLoader loader = crearLoaderMock();
+            try (MockedStatic<ConsoleLoader> cs = mockStatic(ConsoleLoader.class);
+                 MockedStatic<StrategyInspector> si = mockStatic(StrategyInspector.class);
+                 MockedStatic<PathConfig> pc = mockStatic(PathConfig.class)) {
+
+                cs.when(ConsoleLoader::getInstance).thenReturn(loader);
+                si.when(() -> StrategyInspector.getCandlesRequired(STRATEGY, TIMEFRAME, DIAS))
+                        .thenReturn(FAKE_CANDLES);
+                pc.when(() -> PathConfig.getValidStrategyPath(STRATEGY))
+                        .thenReturn(FAKE_STRATEGY_PATH);
+                when(velaRepository.findBySymbolAndIntervalAndOpenTimeGreaterThanEqualOrderByOpenTimeAsc(
+                        anyString(), anyString(), anyLong()))
+                        .thenReturn(crearVelasTestList(50));
+                when(trainingEnginePort.ejecutarEntrenamiento(
+                        anyString(), anyMap(), anyString(), anyMap(), anyString(), anyInt()))
+                        .thenReturn(new TrainingResult(null, Map.of("f1", "41%"), Map.of(), true, null,
+                                "F1 0,41 no supera la referencia sin modelo (0,45)"));
+
+                String resultado = trainingService.entrenarModelo(
+                        MODELO, TIMEFRAME, SYMBOL, DIAS, null, STRATEGY);
+
+                assertThat(resultado, containsString(
+                        "Modelo NO guardado: F1 0,41 no supera la referencia sin modelo (0,45). Se mantiene el anterior, si lo había."));
+                assertThat(resultado, not(containsString("model_path")));
             }
         }
 

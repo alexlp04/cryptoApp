@@ -7,14 +7,12 @@ Protocolo IPC:
 from __future__ import annotations
 
 import gc
-import json
 import os
 import sys
 import time
 import warnings
 from typing import Any
 
-import joblib
 import numpy as np
 import pandas as pd
 from backtest_engine import run_backtest_with_predictions
@@ -29,12 +27,12 @@ from shared_utils import (
     fit_sklearn_model,
     load_strategy_by_name,
     metric_average,
+    reason_not_to_save,
     require_name,
     require_symbol,
     require_timeframe,
-    save_model,
+    save_trained_model,
     setup_engine_logging,
-    warn_if_not_better_than_baseline,
     write_provenance,
 )
 from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
@@ -167,22 +165,13 @@ def main() -> None:
             )
             suffix = f"_{strategy_name}"
             model_filename = f"{model_type}_{timeframe}_{symbol}{suffix}.keras"
-            model_path = os.path.join(models_dir, model_filename)
-            save_model(model_path, model.save)
-            metadata_path = model_path.replace(".keras", ".metadata.json")
-            with open(metadata_path, "w", encoding="utf-8") as mf:
-                json.dump(
-                    {
-                        "feature_cols": feature_cols,
-                        "strategy_name": strategy_name,
-                        "warmup_candles": warmup_candles,
-                        "train_end_ts": train_end_ts,
-                        "label_classes": label_encoder.classes_.tolist(),
-                    },
-                    mf,
-                    indent=2,
-                )
-            logger.info("Red Neuronal guardada en: %s", model_path)
+            keras_metadata = {
+                "feature_cols": feature_cols,
+                "strategy_name": strategy_name,
+                "warmup_candles": warmup_candles,
+                "train_end_ts": train_end_ts,
+                "label_classes": label_encoder.classes_.tolist(),
+            }
 
         else:
             logger.info("Seleccionado: Modelo ML clasico (%s)", model_type.upper())
@@ -206,9 +195,7 @@ def main() -> None:
 
             suffix = f"_{strategy_name}"
             model_filename = f"{model_type}_{timeframe}_{symbol}{suffix}.pkl"
-            model_path = os.path.join(models_dir, model_filename)
-            save_model(model_path, lambda tmp: joblib.dump(model, tmp))
-            logger.info("Modelo ML clasico guardado en: %s", model_path)
+            keras_metadata = None
 
         training_time = time.monotonic() - start_time
 
@@ -226,15 +213,20 @@ def main() -> None:
             "Metricas clasificacion: acc=%.4f prec=%.4f rec=%.4f f1=%.4f (train %.4f, baseline %.4f)",
             acc, prec, rec, f1, f1_train, f1_base,
         )
-        warn_if_not_better_than_baseline(f1, f1_base)
 
-        write_provenance(model_path, {
-            "symbol": symbol, "timeframe": timeframe, "model_type": model_type, "strategy_name": strategy_name,
-            "data_from_ts": int(timestamps_all[0]), "data_to_ts": int(timestamps_all[-1]),
-            "train_rows": len(X_train), "test_rows": len(X_test),
-            "metrics": {"accuracy": acc, "precision": prec, "recall": rec, "f1": f1, "average": avg,
-                        "f1_train": f1_train, "f1_baseline": f1_base},
-        })
+        # Se decide antes de tocar el disco: un modelo peor no debe sustituir al que usa el motor en vivo.
+        not_saved_reason = reason_not_to_save(f1, f1_base)
+        if not_saved_reason is None:
+            model_path = os.path.join(models_dir, model_filename)
+            save_trained_model(model_path, model, keras_metadata)
+            write_provenance(model_path, {
+                "symbol": symbol, "timeframe": timeframe, "model_type": model_type, "strategy_name": strategy_name,
+                "data_from_ts": int(timestamps_all[0]), "data_to_ts": int(timestamps_all[-1]),
+                "train_rows": len(X_train), "test_rows": len(X_test),
+                "metrics": {"accuracy": acc, "precision": prec, "recall": rec, "f1": f1, "average": avg,
+                            "f1_train": f1_train, "f1_baseline": f1_base},
+            })
+            logger.info("Modelo guardado en: %s", model_path)
 
         # Backtest real sobre test set con predicciones del modelo (P1.1)
         y_pred_original = label_encoder.inverse_transform(y_pred)
@@ -259,7 +251,7 @@ def main() -> None:
         # Payload de respuesta
         resultado: dict[str, Any] = {
             "status": "success",
-            "model_saved_at": model_filename,
+            "model_saved_at": model_filename if not_saved_reason is None else None,
             "feature_cols": feature_cols,
             "strategy_name": strategy_name,
             "warmup_candles": warmup_candles,
@@ -296,6 +288,9 @@ def main() -> None:
                 "hiperparametros_aplicados": hyperparams,
             },
         }
+
+        if not_saved_reason is not None:
+            resultado["not_saved_reason"] = not_saved_reason
 
         write_response("TRAIN_RESPONSE", resultado)
         logger.info("=== engine_train.py finalizado con exito ===")

@@ -1,6 +1,8 @@
 """test_engine_optimize.py — Tests unitarios del motor de optimización."""
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import optuna
 import pytest
@@ -210,7 +212,7 @@ def test_balanced_class_weight_compensa_la_clase_minoritaria():
     assert pesos[1] == pytest.approx(5.0)
 
 
-def test_el_modelo_sklearn_final_recibe_class_weight(monkeypatch, tmp_path):
+def test_el_modelo_sklearn_final_recibe_class_weight(monkeypatch):
     import engine_optimize as eo
 
     capturado = {}
@@ -224,12 +226,11 @@ def test_el_modelo_sklearn_final_recibe_class_weight(monkeypatch, tmp_path):
         return _Modelo()
 
     monkeypatch.setattr(eo, "fit_sklearn_model", fake_fit)
-    monkeypatch.setattr(eo.joblib, "dump", lambda obj, path: open(path, "wb").close())
     y = np.array([0] * 9 + [1])
 
     eo._train_sklearn_final(
         "random_forest", {}, np.zeros((10, 2)), y, np.zeros((3, 2)), ["a", "b"],
-        "S", 1, str(tmp_path), "1h", "BTCUSDT", None,
+        "S", 1, "1h", "BTCUSDT", None,
     )
 
     assert capturado["class_weight"] == eo._balanced_class_weight(y)
@@ -318,25 +319,21 @@ def test_fit_keras_mlp_fija_las_unidades_por_n_classes_aunque_al_fold_le_falte_u
     assert model.output_shape[-1] == 3
 
 
-def test_el_entrenamiento_final_neuronal_guarda_modelo_y_metadatos(tmp_path):
+def test_el_entrenamiento_final_neuronal_prepara_los_metadatos():
     pytest.importorskip("tensorflow")
-    import json
-
     from engine_optimize import _train_neural_final
     from shared_utils import encode_labels
 
     x, y = _datos(3)
     encoder, y_enc, _, _ = encode_labels(y - 1, y - 1)  # etiquetas originales -1/0/1
 
-    _model, filename, y_pred = _train_neural_final(
+    _model, filename, y_pred, meta = _train_neural_final(
         "neural_network", _PARAMS_RAPIDOS, x, y_enc, x[:10], ["a", "b", "c", "d"], "Estrategia", 20,
-        str(tmp_path), "1h", "BTCUSDT", encoder, train_end_ts=12345)
+        "1h", "BTCUSDT", encoder, train_end_ts=12345)
 
-    assert (tmp_path / filename).exists()
-    meta = json.loads((tmp_path / filename.replace(".keras", ".metadata.json")).read_text())
+    assert filename.endswith(".keras")
     assert meta["train_end_ts"] == 12345 and meta["label_classes"] == [-1, 0, 1]
     assert y_pred.shape == (10,)
-    assert not list(tmp_path.glob("*.tmp*"))  # guardado atómico: sin temporales
 
 
 def test_la_evaluacion_cv_neuronal_devuelve_las_seis_metricas():
@@ -436,7 +433,7 @@ def test_best_params_incluye_los_parametros_fijos():
     assert "random_state" not in study.best_trial.params
 
 
-def test_el_svm_final_usa_las_mismas_filas_que_optuna(monkeypatch, tmp_path):
+def test_el_svm_final_usa_las_mismas_filas_que_optuna(monkeypatch):
     import engine_optimize as eo
 
     vistas = {}
@@ -447,11 +444,10 @@ def test_el_svm_final_usa_las_mismas_filas_que_optuna(monkeypatch, tmp_path):
         return type("M", (), {"predict": lambda self, xx: np.zeros(len(xx), dtype=int)})()
 
     monkeypatch.setattr(eo, "fit_sklearn_model", fake_fit)
-    monkeypatch.setattr(eo.joblib, "dump", lambda obj, path: open(path, "wb").close())
     x, y = _datos(2, n=200)
 
     eo._train_sklearn_final("svm", {"C": 1.0, "kernel": "rbf"}, x, y, x[:5], ["a"], "S", 1,
-                            str(tmp_path), "1h", "BTCUSDT", None)
+                            "1h", "BTCUSDT", None)
 
     assert vistas["n"] == 50
 
@@ -493,13 +489,48 @@ def optimizar(tmp_path, monkeypatch):
     return run
 
 
-def test_main_optimiza_y_guarda_el_mejor_modelo_firmado(optimizar, tmp_path):
+def _referencia(monkeypatch, valor: float) -> None:
+    """Fija el F1 a superar: con datos al azar, que un modelo lo supere o no sería cuestión de suerte."""
+    import engine_optimize
+    monkeypatch.setattr(engine_optimize, "baseline_f1", lambda *a: valor)
+
+
+def test_main_optimiza_y_guarda_el_mejor_modelo_firmado(optimizar, monkeypatch, tmp_path):
+    _referencia(monkeypatch, 0.0)
     salida = optimizar(_optimize_payload())
 
     assert salida["tipo"] == "OPTIMIZE_RESPONSE", salida.get("error")
     assert salida["body"]["status"] in ("success", "warning")
     modelos = list((tmp_path / "models").glob("*.pkl"))
     assert len(modelos) == 1 and modelos[0].with_suffix(".manifest.json").exists()
+    assert salida["body"]["model_saved_at"] == modelos[0].name and "not_saved_reason" not in salida["body"]
+    meta = json.loads(modelos[0].with_suffix(".metadata.json").read_text())
+    assert meta["provenance"]["symbol"] == "BTCUSDT" and meta["provenance"]["metrics"]["f1_baseline"] == 0.0
+
+
+@pytest.mark.parametrize("model_type", ["random_forest", "neural_network"])
+def test_main_no_sustituye_el_modelo_si_no_supera_la_referencia(optimizar, monkeypatch, tmp_path, model_type):
+    payload = _optimize_payload(model_type=model_type, n_trials=1)
+    if model_type == "neural_network":
+        import engine_optimize
+        monkeypatch.setitem(engine_optimize._SUGGEST_FN, model_type, lambda trial: dict(_PARAMS_RAPIDOS))
+    _referencia(monkeypatch, 0.0)
+    assert optimizar(dict(payload))["body"]["model_saved_at"]
+    antes = {f.name: f.read_bytes() for f in (tmp_path / "models").iterdir()}
+
+    _referencia(monkeypatch, 1.0)
+    body = optimizar(dict(payload))["body"]
+
+    assert body["model_saved_at"] is None
+    assert "no supera la referencia sin modelo (1,00)" in body["not_saved_reason"]
+    assert {f.name: f.read_bytes() for f in (tmp_path / "models").iterdir()} == antes
+
+
+def test_main_sin_modelo_anterior_no_crea_nada_si_es_malo(optimizar, monkeypatch, tmp_path):
+    _referencia(monkeypatch, 1.0)
+
+    assert optimizar(_optimize_payload(n_trials=1))["body"]["model_saved_at"] is None
+    assert not list((tmp_path / "models").glob("*"))
 
 
 def test_main_rechaza_un_tipo_de_modelo_desconocido(optimizar):

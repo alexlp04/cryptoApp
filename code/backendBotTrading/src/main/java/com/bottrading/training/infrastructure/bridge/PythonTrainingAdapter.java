@@ -60,10 +60,10 @@ public class PythonTrainingAdapter implements TrainingEnginePort {
             return pythonBridgeFacade.execute(request);
         } catch (PythonBridgeExecutionException e) {
             log.error("Falló el motor de entrenamiento Python: {}", e.getMessage(), e);
-            return new TrainingResult(null, Map.of(), Map.of(), false, e.getMessage());
+            return new TrainingResult(null, Map.of(), Map.of(), false, e.getMessage(), null);
         } catch (Exception e) {
             log.error("Error inesperado en el adapter de entrenamiento: {}", e.getMessage(), e);
-            return new TrainingResult(null, Map.of(), Map.of(), false, e.getMessage());
+            return new TrainingResult(null, Map.of(), Map.of(), false, e.getMessage(), null);
         }
     }
 
@@ -98,7 +98,7 @@ public class PythonTrainingAdapter implements TrainingEnginePort {
         Object payload = envelope.get("payload");
         if (!(payload instanceof Map<?, ?> rawPayload)) {
             return new TrainingResult(null, Map.of(), Map.of(), false,
-                    "Respuesta de entrenamiento sin payload válido");
+                    "Respuesta de entrenamiento sin payload válido", null);
         }
 
         Object statusValue = rawPayload.containsKey("status") ? rawPayload.get("status") : STATUS_ERROR;
@@ -122,7 +122,9 @@ public class PythonTrainingAdapter implements TrainingEnginePort {
         Object errorValue = firstPresent(rawPayload, "message", KEY_ERROR, "Entrenamiento fallido");
         String errorMessage = success ? null : String.valueOf(errorValue);
 
-        return new TrainingResult(modelPath, metrics, tradingSimulation, success, errorMessage);
+        String notSavedReason = rawPayload.get("not_saved_reason") instanceof String reason ? reason : null;
+
+        return new TrainingResult(modelPath, metrics, tradingSimulation, success, errorMessage, notSavedReason);
     }
 
     /** Python escribe el error en "message" (ipc_protocol.write_error); "error" se mantiene por compatibilidad. */
