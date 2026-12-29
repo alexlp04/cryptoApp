@@ -55,11 +55,11 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (603 tests)
+mvn test          # JUnit + H2 (600 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 439 tests
+pytest code/scripts/tests -q   # 442 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
 
@@ -218,6 +218,11 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
 - Ejecución en backtest: `execution` `market` (por defecto) o `limit` (orden pasiva al cierre, vive una vela, se llena solo si el precio la atraviesa; sin slippage). Medido en BTC/ETH/SOL con tendencia long-only: en 4h la orden límite rinde menos que mercado (se pierden las entradas que se escapan). No hay modo límite en vivo.
 - Terminar una estrategia (a mano, o sola tras varios fallos seguidos del motor) cierra lo abierto a mercado, con los mismos
   costes (`PaperTradingService.liquidar`). Si Binance no da el precio, falla y no cambia nada: nunca se inventa un resultado.
+- Una señal cuenta como aplicada solo cuando su transacción se ha confirmado. Si falla, se reintentan las salidas (`SELL`,
+  `COVER`) y nunca las entradas: abrirían tarde y al precio antiguo. La cola vive en memoria a propósito: tras un reinicio
+  el motor recibe las posiciones abiertas y vuelve a vigilarlas (la tabla `senal_fallida_pendiente` ya no se usa).
+- `start -all`, `stop -all` y `term -all` siguen con las demás si una falla y al final dicen cuáles; `term -all` incluye las
+  pausadas.
 - La señal `BUY` lleva `stop_loss` y `take_profit`; el `SELL`, `reason` (`SIGNAL`, `STOP`, `TARGET`).
 - Cortos (simulados): una estrategia pone `allow_short = True` y define `should_short` / `should_cover` (y, si quiere,
   `get_short_stop_loss` / `get_short_take_profit`; por defecto simétricos). Señales `SHORT` (lleva stop por encima y
@@ -260,7 +265,8 @@ de velas) lo comprueban antes de confiar en una estrategia:
   valores esperados en los dos lados.
 
 Regla de decisión de la IA (backtest = vivo): con un modelo de 3 clases, 1 abre un largo, -1 lo cierra (y abre un
-corto si la estrategia los permite) y la predicción neutral no hace nada. Antes el backtest cerraba con cualquier
+corto si la estrategia los permite) y la predicción neutral no hace nada (también en las simulaciones de `train` y
+`optimize`). Antes el backtest cerraba con cualquier
 predicción distinta de 1. Diferencias conocidas que quedan: el motor RT exige probabilidad >= 0,52 en modelos
 binarios de scikit-learn y el backtest usa el argmax; el RT omite la predicción si algún feature es NaN y el
 backtest los rellena con 0; el SVM final se guarda sin `predict_proba` (`probability=False`), así que en RT decide
@@ -302,7 +308,7 @@ El stream de velas de los dos motores RT lo lleva `rt_stream.kline_events`; el R
 - **Java (`FetchService.fetchRange`, relleno de huecos de la base):** mismas reglas que el REST de Python — reintenta
   red caída, 429/418/5xx (con `Retry-After`, sin esperar más de 60 s) y cuerpos que no son la lista de velas; un 4xx
   falla a la primera con el `code`/`msg` de Binance; una fila rota es un `DataFetchException` y lo ya descargado se
-  guarda. La URL se puede cambiar con `-Dcryptoapp.binance.klines-url` (un espejo, o el servidor falso de los tests).
+  guarda. La vela en curso no se guarda. La URL se puede cambiar con `-Dcryptoapp.binance.klines-url` (un espejo, o el servidor falso de los tests).
 
 ## Reglas de código
 

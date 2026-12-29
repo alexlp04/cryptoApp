@@ -158,6 +158,7 @@ public class FetchService implements FetchMarketDataUseCase {
                 .orElseGet(() -> velaRepo.findMinOpenTimeBySymbolAndInterval(symbol, interval));
 
         if (deletionAnchor != null) {
+            olvidarCobertura(symbol, interval); // antes de borrar: si la descarga falla, hay que volver a pedirlo
             velaRepo.deleteBySymbolAndIntervalAndOpenTimeGreaterThanEqual(symbol, interval, deletionAnchor);
         }
 
@@ -275,21 +276,28 @@ public class FetchService implements FetchMarketDataUseCase {
             List<Object[]> insertBatch) {
         long lastOpenTimeInPage = -1L;
         int inserted = 0;
+        long ahora = System.currentTimeMillis();
 
         for (JsonElement element : klines) {
             long openTime;
-            Object[] args;
+            Object[] args = null;
             try {
                 JsonArray candle = element.getAsJsonArray();
                 openTime = candle.get(0).getAsLong();
-                args = openTime >= fromMs && openTime <= toMs ? mapCandleToInsertArgs(candle, symbol, timeframe) : null;
+                boolean enRango = openTime >= fromMs && openTime <= toMs;
+                if (enRango) {
+                    lastOpenTimeInPage = openTime;
+                }
+                boolean cerrada = candle.get(6).getAsLong() < ahora; // la vela en curso quedaría a medias para siempre
+                if (enRango && cerrada) {
+                    args = mapCandleToInsertArgs(candle, symbol, timeframe);
+                }
             } catch (IllegalStateException | IndexOutOfBoundsException | NumberFormatException
                     | UnsupportedOperationException e) {
                 throw new DataFetchException("Vela con formato inesperado en la respuesta de Binance: "
                         + recortar(element.toString()), e);
             }
             if (args != null) {
-                lastOpenTimeInPage = openTime;
                 insertBatch.add(args);
 
                 if (insertBatch.size() >= BATCH_INSERT_SIZE) {
@@ -405,6 +413,11 @@ public class FetchService implements FetchMarketDataUseCase {
             }
         }
         return cubierto != null && desde >= cubierto;
+    }
+
+    private void olvidarCobertura(String symbol, String interval) {
+        jdbcTemplate.update("DELETE FROM cobertura_velas WHERE symbol = ? AND time_interval = ?", symbol, interval);
+        cubiertoDesde.remove(clave(symbol, interval));
     }
 
     private void marcarCubierto(String symbol, String interval, long desde) {

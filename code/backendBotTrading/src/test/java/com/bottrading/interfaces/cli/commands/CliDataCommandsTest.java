@@ -1,5 +1,6 @@
 package com.bottrading.interfaces.cli.commands;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -145,9 +146,27 @@ class CliDataCommandsTest {
 
         doThrow(new IllegalStateException("sin datos")).when(backtest)
                 .ejecutarBacktest(any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
+        CliCommandContext contexto = context("10000\n0.02\nn\nn\n");
+        // El error lo enseña AppBot; tragárselo aquí hacía que 'test' contase como bueno un backtest fallido.
+        assertThrows(IllegalStateException.class, () -> new BacktestCommand()
+                .execute(cmd("backtest -strategy EmaCross -tf 4h -coins BTCUSDT"), contexto));
+    }
+
+    @Test
+    @DisplayName("test: las respuestas fijas del backtest automático son válidas y llega a ejecutarse (#180)")
+    void automatic_backtest_answers_are_valid() throws Exception {
         new BacktestCommand().execute(cmd("backtest -strategy EmaCross -tf 4h -coins BTCUSDT"),
-                context("10000\n0.02\nn\nn\n"));
-        assertTrue(said("Error: sin datos"));
+                context(TestCommand.BACKTEST_TEST_INPUT));
+
+        verify(backtest).ejecutarBacktest(any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
+    }
+
+    @Test
+    @DisplayName("trade: un timeframe que la app no sabe medir se rechaza antes de preguntar nada (#180)")
+    void trade_rejects_unknown_timeframe() throws Exception {
+        new TradeCommand().execute(cmd("trade -v -strategy StressTestStrategy -tf 2h -coins BTCUSDT"), context(""));
+
+        assertTrue(said("Timeframe no soportado"));
     }
 
     @Test

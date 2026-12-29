@@ -75,7 +75,7 @@ public final class TradeCommand implements CliCommand {
             return false;
         }
 
-        return true;
+        return CliInputValidator.timeframeSoportado(args.getTimeframe(), context);
     }
 
     private boolean validarEstrategiaYModelo(CommandParser args, CliCommandContext context) {

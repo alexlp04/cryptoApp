@@ -207,6 +207,24 @@ class FetchServiceTest {
         }
 
         @Test
+        @DisplayName("✓ Si falla la descarga tras borrar, lo borrado ya no figura como descargado (#180)")
+        void should_forget_coverage_before_downloading() throws PythonBridgeExecutionException {
+            ConsoleLoader consoleMock = mock(ConsoleLoader.class);
+            try (MockedStatic<ConsoleLoader> cs = mockStatic(ConsoleLoader.class)) {
+                cs.when(ConsoleLoader::getInstance).thenReturn(consoleMock);
+                doThrow(new PythonBridgeExecutionException("sin red")).when(pythonBridgeFacade).execute(any());
+
+                assertThrows(RuntimeException.class, () -> fetchService.fullRefresh(SYMBOL, INTERVAL, 30));
+
+                org.mockito.InOrder orden = org.mockito.Mockito.inOrder(jdbcTemplate, velaRepo);
+                orden.verify(jdbcTemplate).update(org.mockito.ArgumentMatchers.startsWith("DELETE FROM cobertura_velas"),
+                        eq(SYMBOL), eq(INTERVAL));
+                orden.verify(velaRepo)
+                        .deleteBySymbolAndIntervalAndOpenTimeGreaterThanEqual(eq(SYMBOL), eq(INTERVAL), anyLong());
+            }
+        }
+
+        @Test
         @DisplayName("✓ No debe borrar nada cuando no existe historial previo (minTimestamp null)")
         void should_not_delete_when_no_previous_data_exists() throws PythonBridgeExecutionException {
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
@@ -547,6 +565,27 @@ class FetchServiceTest {
 
             assertThat(inserted, is(1));
             verify(spy, times(3)).requestKlines(any(), anyString(), anyString(), anyLong(), anyLong());
+        }
+
+        @Test
+        @DisplayName("✓ fetchRange no guarda la vela en curso: quedaría a medias para siempre (#180)")
+        void fetch_range_skips_the_open_candle() {
+            FetchService spy = org.mockito.Mockito.spy(fetchService);
+            long enCurso = System.currentTimeMillis() / INTERVAL_MILLIS * INTERVAL_MILLIS;
+            long cerrada = enCurso - INTERVAL_MILLIS;
+            LocalDateTime from = LocalDateTime.ofEpochSecond(cerrada / 1000, 0, java.time.ZoneOffset.UTC);
+            doReturn(velas(cerrada, enCurso)).when(spy).requestKlines(any(), anyString(), anyString(), anyLong(), anyLong());
+            java.util.List<Object> guardadas = new java.util.ArrayList<>();
+            org.mockito.Mockito.doAnswer(inv -> {
+                for (Object[] fila : inv.<java.util.List<Object[]>>getArgument(1)) {
+                    guardadas.add(fila[0]);
+                }
+                return new int[0];
+            }).when(jdbcTemplate).batchUpdate(anyString(), org.mockito.ArgumentMatchers.anyList());
+
+            spy.fetchRange(SYMBOL, INTERVAL, from, from.plusHours(1));
+
+            assertThat(guardadas, is(java.util.List.of(cerrada)));
         }
 
         @Test
