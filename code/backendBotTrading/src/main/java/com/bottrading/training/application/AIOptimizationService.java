@@ -165,6 +165,8 @@ public class AIOptimizationService implements OptimizeModelUseCase {
             sb.append("Precision : ").append(fmMap.get("precision")).append("%\n");
             sb.append("Recall    : ").append(fmMap.get("recall")).append("%\n");
             sb.append("F1        : ").append(fmMap.get("f1")).append("%\n");
+            sb.append("F1 train  : ").append(fmMap.get("f1_train")).append("% (muy por encima del de test = sobreajuste)\n");
+            sb.append("F1 base   : ").append(fmMap.get("f1_baseline")).append("% (sin modelo; hay que superarlo)\n");
         }
 
         sb.append("\n--- SIMULACION DE TRADING (conjunto test 20%) ---\n");

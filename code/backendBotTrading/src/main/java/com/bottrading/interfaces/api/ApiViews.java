@@ -4,7 +4,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 
-/** Lo que la API de solo lectura devuelve: copias planas de las entidades, sin exponer su modelo JPA. */
+/** Lo que la API devuelve: copias planas de las entidades, sin exponer su modelo JPA. */
 public final class ApiViews {
 
     private ApiViews() {
@@ -34,6 +34,24 @@ public final class ApiViews {
 
     public record Wallet(Long id, String nombre, Long usuarioId, String tipo, boolean activa, BigDecimal balanceReal,
             BigDecimal balanceDisponible) {
+    }
+
+    /** Estado de un trabajo largo; {@code fin} dice si ya no va a cambiar. */
+    public enum JobState {
+        EN_COLA, EN_MARCHA, TERMINADO, FALLIDO, CANCELADO;
+
+        boolean fin() {
+            return this != EN_COLA && this != EN_MARCHA;
+        }
+    }
+
+    /** {@code resultado}: lo que devolvió el motor (JSON o texto), o el motivo del fallo. */
+    public record Job(long id, String tipo, String detalle, JobState estado, Instant creado, Instant fin,
+            String resultado) {
+    }
+
+    /** Estrategias que se pueden lanzar y ficheros de modelos entrenados. */
+    public record Catalog(List<String> estrategias, List<String> modelos) {
     }
 
     /** Un punto de la curva de resultados: PnL neto de una operación cerrada y el acumulado hasta ella. */

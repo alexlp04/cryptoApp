@@ -13,6 +13,7 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -102,6 +103,16 @@ class FetchServiceBinanceFaultsTest {
     private int rellenar(int horas) {
         LocalDateTime from = LocalDateTime.ofEpochSecond(T0 / 1000, 0, ZoneOffset.UTC);
         return service.fetchRange("BTCUSDT", "1h", from, from.plusHours(horas - 1));
+    }
+
+    @Test
+    @DisplayName("El precio actual es el cierre de la última vela; sin velas falla en vez de inventarlo")
+    void current_price_is_last_close() {
+        script.add(new Reply(200, "[[1,\"1\",\"2\",\"0.5\",\"1.5\"],[2,\"1\",\"2\",\"0.5\",\"87654.32\"]]"));
+
+        assertEquals(new BigDecimal("87654.32"), service.precioActual("BTCUSDT"));
+
+        assertThrows(DataFetchException.class, () -> service.precioActual("BTCUSDT")); // el servidor falso responde []
     }
 
     @Test

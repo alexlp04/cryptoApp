@@ -1,9 +1,9 @@
 package com.bottrading.interfaces.api;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -17,10 +17,11 @@ import org.mockito.Mockito;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import com.bottrading.strategy.application.port.in.StrategyCatalogUseCase;
 import com.bottrading.interfaces.api.ApiViews.Pnl;
 import com.bottrading.interfaces.api.ApiViews.Status;
 
-@DisplayName("API de solo lectura: autenticación y rutas")
+@DisplayName("API de consulta: autenticación y rutas")
 class ApiControllerTest {
 
     private static final String TOKEN = "0123456789abcdef0123456789abcdef0123";
@@ -32,8 +33,8 @@ class ApiControllerTest {
     @BeforeEach
     void setUp() {
         queries = Mockito.mock(ApiQueryService.class);
-        mvc = MockMvcBuilders.standaloneSetup(new ApiController(queries))
-                .addFilters(new ApiTokenFilter(TOKEN)).build();
+        mvc = MockMvcBuilders.standaloneSetup(new ApiController(queries, mock(ApiJobService.class), mock(StrategyCatalogUseCase.class)))
+                .addFilters(new ApiTokenFilter(TOKEN, "")).build();
     }
 
     @Test
@@ -53,12 +54,6 @@ class ApiControllerTest {
         when(queries.strategies()).thenReturn(List.of());
 
         mvc.perform(get("/api/v1/strategies").header("Authorization", AUTH)).andExpect(status().isOk());
-    }
-
-    @Test
-    @DisplayName("No hay ninguna operación de escritura: un POST no existe")
-    void is_read_only() throws Exception {
-        mvc.perform(post("/api/v1/strategies").header("Authorization", AUTH)).andExpect(status().isMethodNotAllowed());
     }
 
     @Test
@@ -110,8 +105,8 @@ class ApiControllerTest {
     @Test
     @DisplayName("Con la API habilitada, un token ausente o corto impide arrancar")
     void refuses_to_start_without_a_strong_token() {
-        assertThrows(IllegalStateException.class, () -> new ApiTokenFilter(""));
-        assertThrows(IllegalStateException.class, () -> new ApiTokenFilter("corto"));
-        assertThrows(IllegalStateException.class, () -> new ApiTokenFilter(null));
+        assertThrows(IllegalStateException.class, () -> new ApiTokenFilter("", ""));
+        assertThrows(IllegalStateException.class, () -> new ApiTokenFilter("corto", ""));
+        assertThrows(IllegalStateException.class, () -> new ApiTokenFilter(null, ""));
     }
 }

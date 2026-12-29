@@ -55,16 +55,19 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (572 tests)
+mvn test          # JUnit + H2 (603 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 401 tests
+pytest code/scripts/tests -q   # 439 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
+
+# MCP (Rust)
+cd code/mcp && cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check
 ```
 
-Las cuatro comprobaciones corren solas en cada PR y en cada push a `main`
+Estas comprobaciones corren solas en cada PR y en cada push a `main`
 (`.github/workflows/ci.yml`), más un job extra que valida las migraciones contra MySQL 8 real.
 La auditoría de dependencias (Java contra OSV con `.github/scripts/osv_audit.py` + `pip-audit`) va aparte en
 `security-audit.yml`, semanal y bajo demanda: está fuera de `mvn verify` a propósito porque son APIs externas
@@ -94,15 +97,28 @@ el apagado de la aplicación (`pausarPorApagado`) pausa sin limpiarla. Al arranc
 (caída brusca), `reanudarMarcadas` reanuda las DETENIDA marcadas, y una que falla no impide las demás. Probado en Docker con
 `docker stop` y con SIGKILL.
 
-## API de solo lectura (`interfaces/api/`)
+## API y MCP (`interfaces/api/`, `code/mcp/`)
 
-Solo `GET`, JSON, para la UI y el móvil: `/api/v1/{health,status,strategies,strategies/{id}/positions|pnl|ledger,wallets}`
-(tabla en `deploy/README.md`). Decisiones que no deben deshacerse: **apagada por defecto**
-(`spring.main.web-application-type=none`: la CLI y los tests no abren puerto); se habilita con
-`SPRING_MAIN_WEBAPPLICATIONTYPE=servlet` y entonces `CRYPTOAPP_API_TOKEN` (32+ caracteres) es obligatorio, sin él no
-arranca; todo exige `Authorization: Bearer` salvo `/health` (solo UP/DOWN, 503 si una estrategia ACTIVA no tiene proceso
-o falla la base de datos); escucha en loopback y en Docker el puerto solo se publica en `127.0.0.1`; sin operaciones de
-escritura. Un solo token ve todo, también las estrategias de todos los usuarios.
+JSON, para la UI, el móvil y el MCP (tabla en `deploy/README.md`). Consultas (`ApiController`, solo `GET`):
+`/api/v1/{health,status,strategies,strategies/{id}/positions|pnl|ledger,wallets,catalog,jobs}`. Control
+(`ApiControlController`): `POST /users`, `/wallets`, `/strategies`, `/strategies/{id}/stop|start|terminate`,
+`/jobs/{fetch,backtest,train,optimize}`, `/jobs/{id}/cancel`. Decisiones que no deben deshacerse:
+
+- **Apagada por defecto** (`spring.main.web-application-type=none`: la CLI y los tests no abren puerto); se habilita con
+  `SPRING_MAIN_WEBAPPLICATIONTYPE=servlet` y entonces `CRYPTOAPP_API_TOKEN` (32+ caracteres) es obligatorio, sin él no arranca.
+- **Dos tokens.** El de consulta solo sirve para `GET`; para todo lo demás hace falta `CRYPTOAPP_API_CONTROL_TOKEN` (32+ y
+  distinto; sin él no se puede operar). Todo exige `Authorization: Bearer` salvo `/health` (solo UP/DOWN, 503 si una
+  estrategia ACTIVA no tiene proceso o falla la base de datos). Con cualquiera se ve todo, de todos los usuarios.
+- **Fuera de la API a propósito:** el modo real.
+- **Trabajos largos** (`ApiJobService`): se encolan y van de uno en uno, para no quitarle la máquina a las estrategias en
+  marcha. `fetch` usa `fetchIncremental`, que no borra velas (el `fetch` de la CLI sí borra antes de descargar).
+- La contraseña de un usuario creado por el MCP la genera el propio MCP en un fichero 0600: no debe pasar por el modelo.
+- Escucha en loopback, y en Docker el puerto solo se publica en `127.0.0.1`.
+- Las comprobaciones de `ApiControlService.lanzar` son las del comando `trade`: si cambia una, cambia la otra.
+
+`code/mcp` es un servidor MCP (stdio, Rust, `rmcp`) que solo traduce herramientas a esa API. Lee el token de un fichero
+(`CRYPTOAPP_API_TOKEN_FILE` o `CRYPTOAPP_API_CONTROL_TOKEN_FILE`); sin el de control no ofrece las herramientas de operar. No
+des el de control a un agente que lea contenido de terceros. stdout es el protocolo: los avisos van a stderr.
 
 ## Esquema de base de datos
 
@@ -178,6 +194,11 @@ Puntos que suelen malinterpretarse:
 - Las features de contexto (ATR, ROC, Bollinger) alimentan al modelo aunque no las use
   `should_buy` — dan señales ortogonales.
 
+Estrategias incluidas: `StressTestStrategy` (solo para probar la app) y `BreakoutStrategy` (ruptura de máximos, **solo
+con `-tf 12h`**: sus periodos van en velas). La segunda se eligió con datos hasta 2024; 2025-2026 ya se usó como examen
+único (0 % de media, frente a -56 % de mantener), así que no la ajustes mirando ese tramo: se valida con paper trading.
+Ojo: `should_close` solo lo aplica el backtest, el motor en vivo no; con un stop que cambie en cada vela darían distinto.
+
 ## Gestión de riesgo (backtest y vivo, mismas reglas)
 
 Como en una plataforma de trading: **`risk_per_trade` es lo que se pierde si salta el stop**, no el tamaño de la
@@ -192,7 +213,11 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
 - Stop y objetivo se ejecutan con el rango de la vela (`low`/`high`), no solo con el cierre; si una vela toca los dos
   gana el stop. En vivo los vigila el motor Python en cada mensaje del stream (`PositionTracker`) y emite un `SELL`
   con `reason` `STOP` u `TARGET`. Java le pasa las posiciones abiertas (`open_positions`) al (re)arrancar.
+- Tras un stop o un objetivo no se vuelve a entrar en esa misma vela: `stopped` en `_simulate` (backtest) y
+  `PositionTracker.actions` (los dos motores RT), también si la salida se detecta al reconectar.
 - Ejecución en backtest: `execution` `market` (por defecto) o `limit` (orden pasiva al cierre, vive una vela, se llena solo si el precio la atraviesa; sin slippage). Medido en BTC/ETH/SOL con tendencia long-only: en 4h la orden límite rinde menos que mercado (se pierden las entradas que se escapan). No hay modo límite en vivo.
+- Terminar una estrategia (a mano, o sola tras varios fallos seguidos del motor) cierra lo abierto a mercado, con los mismos
+  costes (`PaperTradingService.liquidar`). Si Binance no da el precio, falla y no cambia nada: nunca se inventa un resultado.
 - La señal `BUY` lleva `stop_loss` y `take_profit`; el `SELL`, `reason` (`SIGNAL`, `STOP`, `TARGET`).
 - Cortos (simulados): una estrategia pone `allow_short = True` y define `should_short` / `should_cover` (y, si quiere,
   `get_short_stop_loss` / `get_short_take_profit`; por defecto simétricos). Señales `SHORT` (lleva stop por encima y
@@ -242,6 +267,14 @@ backtest los rellena con 0; el SVM final se guarda sin `predict_proba` (`probabi
 sin umbral de confianza, igual que el backtest. Los modelos Keras decodifican su salida con una sola función
 (`model_loader.decode_deep_learning`) en backtest y RT; los modelos se cargan desde `model_loader.py`.
 
+El SVM y la regresión logística se guardan como `Pipeline` con su `StandardScaler`, ajustado solo con el train, así que
+backtest y vivo escalan igual sin código aparte. Ojo al añadir otro modelo en `Pipeline`: los pesos de clase solo llegan
+con el prefijo del paso (`_sample_weight_fit_kwargs`). Los árboles no necesitan escalado.
+
+Evaluación: con 3 clases el F1 es **macro** (con el ponderado ganaba predecir siempre neutral); `train` y `optimize`
+enseñan el F1 de test, el de train (sobreajuste) y el del baseline sin modelo (`baseline_f1`), y avisan si no lo supera.
+En la validación cruzada los pesos de clase salen solo del train de cada fold.
+
 Cada modelo entrenado deja en su `.metadata.json` un bloque `provenance` (git, momento, rango de datos, métricas).
 
 Hallazgo: el buffer RT es `max(100, WARMUP_PERIOD)`. Una estrategia sin `WARMUP_PERIOD` (como un cruce de EMA 20/50)
@@ -260,9 +293,12 @@ El stream de velas de los dos motores RT lo lleva `rt_stream.kline_events`; el R
   nada en 120 s se da por muerto. JSON roto, mensajes que no son velas, velas incompletas y velas retrasadas se
   descartan sin reconectar.
 - **Huecos:** al (re)conectar se resiembra el buffer por REST y se revisan las velas cerradas que se perdieron: si
-  en alguna saltó el stop o el objetivo de la posición abierta, se emite la salida con la fecha de esa vela. Si el REST
+  en alguna saltó el stop o el objetivo de la posición abierta, se emite la salida con la fecha de esa vela. Una vela
+  sigue pendiente de revisar hasta que el motor la recibe (`unwatched_from`), aunque haya varios cortes seguidos. Si el REST
   falla al resembrar, se reintenta en la siguiente vela, y mientras el buffer tenga huecos la estrategia **no se evalúa**
   (los indicadores saldrían distintos a los del backtest).
+- **Velocidad:** el histórico se baja con 10 peticiones a la vez (un año de 1m, unos 20 s). `rewriteBatchedStatements`, en
+  `application.properties`, hace que cada lote vaya a MySQL en un solo `INSERT`: sin él son 10 000, con un fsync cada uno.
 - **Java (`FetchService.fetchRange`, relleno de huecos de la base):** mismas reglas que el REST de Python — reintenta
   red caída, 429/418/5xx (con `Retry-After`, sin esperar más de 60 s) y cuerpos que no son la lista de velas; un 4xx
   falla a la primera con el `code`/`msg` de Binance; una fila rota es un `DataFetchException` y lo ya descargado se

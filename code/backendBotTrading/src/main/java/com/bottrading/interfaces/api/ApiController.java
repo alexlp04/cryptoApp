@@ -12,19 +12,23 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.bottrading.interfaces.api.ApiViews.Catalog;
 import com.bottrading.interfaces.api.ApiViews.Health;
+import com.bottrading.interfaces.api.ApiViews.Job;
 import com.bottrading.interfaces.api.ApiViews.LedgerLine;
 import com.bottrading.interfaces.api.ApiViews.Pnl;
 import com.bottrading.interfaces.api.ApiViews.Position;
 import com.bottrading.interfaces.api.ApiViews.Status;
 import com.bottrading.interfaces.api.ApiViews.Strategy;
 import com.bottrading.interfaces.api.ApiViews.Wallet;
+import com.bottrading.shared.utils.PathConfig;
+import com.bottrading.strategy.application.port.in.StrategyCatalogUseCase;
 
 import lombok.RequiredArgsConstructor;
 
 /**
- * API REST de solo lectura para la UI y el móvil. Solo GET: no hay ninguna operación que cambie estado.
- * Con un único token todo es visible, también las estrategias de todos los usuarios de la instalación.
+ * Consultas de la API REST para la UI y el móvil. Solo GET: lo que cambia estado vive en {@link ApiControlController}.
+ * Con cualquiera de los tokens todo es visible, también las estrategias de todos los usuarios de la instalación.
  */
 @RestController
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
@@ -33,6 +37,8 @@ import lombok.RequiredArgsConstructor;
 public class ApiController {
 
     private final ApiQueryService queries;
+    private final ApiJobService jobs;
+    private final StrategyCatalogUseCase catalogo;
 
     /** Sin autenticación (HEALTHCHECK de Docker): solo UP o DOWN, con 503 si falla algo o falta un proceso. */
     @GetMapping("/health")
@@ -83,6 +89,22 @@ public class ApiController {
     @GetMapping("/wallets")
     public List<Wallet> wallets() {
         return queries.wallets();
+    }
+
+    @GetMapping("/jobs")
+    public List<Job> jobs() {
+        return jobs.trabajos();
+    }
+
+    @GetMapping("/jobs/{id}")
+    public Job job(@PathVariable Long id) {
+        return jobs.trabajo(id).orElseThrow(
+                () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "trabajo " + id + " no encontrado"));
+    }
+
+    @GetMapping("/catalog")
+    public Catalog catalog() {
+        return new Catalog(catalogo.listarFicherosDeEstrategias(), PathConfig.listarModelos());
     }
 
     private void requireStrategy(Long id) {

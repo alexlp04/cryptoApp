@@ -24,6 +24,7 @@ public enum Timeframe {
     M15("15m", 900_000L, 96, 730, 180),
     H1("1h", 3_600_000L, 24, 1095, 365),
     H4("4h", 14_400_000L, 6, 1825, 730),
+    H12("12h", 43_200_000L, 2, 3650, 1095),
     D1("1d", 86_400_000L, 1, 3650, 1095);
 
     private static final Map<String, Timeframe> POR_CODIGO = Arrays.stream(values())

@@ -1,0 +1,323 @@
+package com.bottrading.interfaces.api;
+
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.http.MediaType;
+import org.springframework.test.json.JsonCompareMode;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import com.bottrading.backtesting.application.port.in.ExecuteBacktestUseCase;
+import com.bottrading.interfaces.api.ApiControlController.NewFetch;
+import com.bottrading.interfaces.api.ApiControlController.NewTraining;
+import com.bottrading.interfaces.api.ApiViews.Job;
+import com.bottrading.interfaces.api.ApiViews.JobState;
+import com.bottrading.interfaces.api.ApiViews.Strategy;
+import com.bottrading.shared.exceptions.ValidationException;
+import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
+import com.bottrading.strategy.application.port.in.StrategyCatalogUseCase;
+import com.bottrading.strategy.application.port.in.StrategyLifecycleUseCase;
+import com.bottrading.training.application.port.in.OptimizeModelUseCase;
+import com.bottrading.training.application.port.in.TrainModelUseCase;
+import com.bottrading.user.application.port.in.CreateUsuarioUseCase;
+import com.bottrading.user.application.port.in.GetUsuarioUseCase;
+import com.bottrading.user.domain.Usuario;
+import com.bottrading.wallet.application.port.in.WalletManagementUseCase;
+import com.bottrading.wallet.domain.Wallet;
+import com.bottrading.wallet.infrastructure.persistence.WalletRepository;
+
+@DisplayName("API de control: permisos y operaciones de paper trading")
+class ApiControlControllerTest {
+
+    private static final String LECTURA = "lectura-0123456789abcdef0123456789abcdef";
+    private static final String CONTROL = "control-0123456789abcdef0123456789abcdef";
+    private static final String LANZAR = """
+            {"estrategia":"%s","timeframe":"%s","simbolos":["%s"],"walletId":%s,"capital":1000,"riesgo":%s}""";
+
+    private final StrategyLifecycleUseCase lifecycle = mock(StrategyLifecycleUseCase.class);
+    private final WalletManagementUseCase wallets = mock(WalletManagementUseCase.class);
+    private final GetUsuarioUseCase usuarios = mock(GetUsuarioUseCase.class);
+    private final WalletRepository walletRepo = mock(WalletRepository.class);
+    private final ApiQueryService queries = mock(ApiQueryService.class);
+    private final CreateUsuarioUseCase alta = mock(CreateUsuarioUseCase.class);
+    private final FetchMarketDataUseCase fetch = mock(FetchMarketDataUseCase.class);
+    private final ExecuteBacktestUseCase backtest = mock(ExecuteBacktestUseCase.class);
+    private final TrainModelUseCase training = mock(TrainModelUseCase.class);
+    private final OptimizeModelUseCase optimization = mock(OptimizeModelUseCase.class);
+    private final ApiJobService jobs = new ApiJobService(fetch, backtest, training, optimization);
+
+    @BeforeEach
+    void setUp() {
+        Wallet w = mock(Wallet.class);
+        when(w.getId()).thenReturn(3L);
+        when(w.getUsuarioId()).thenReturn(9L);
+        when(walletRepo.findById(3L)).thenReturn(Optional.of(w));
+    }
+
+    private MockMvc mvc(String controlToken) {
+        ApiControlService service = new ApiControlService(lifecycle, wallets, usuarios, alta, walletRepo, queries);
+        return MockMvcBuilders.standaloneSetup(new ApiController(queries, jobs, mock(StrategyCatalogUseCase.class)),
+                new ApiControlController(service, jobs))
+                .addFilters(new ApiTokenFilter(LECTURA, controlToken)).build();
+    }
+
+    private ResultActions enviar(String path, String token, String body) throws Exception {
+        return mvc(CONTROL).perform(post("/api/v1" + path).header("Authorization", "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
+    private static Strategy vista(String estado) {
+        return new Strategy(7L, "BreakoutStrategy", null, estado, "12h", List.of("BTCUSDT"), null, null, null, null, null,
+                false, 9L, 3L, 0);
+    }
+
+    @Test
+    @DisplayName("El token de consulta no puede operar, y el de control también puede consultar")
+    void read_token_cannot_write() throws Exception {
+        enviar("/strategies/7/stop", LECTURA, "").andExpect(status().isForbidden());
+        enviar("/strategies/7/stop", "x", "").andExpect(status().isUnauthorized());
+        verifyNoInteractions(lifecycle);
+
+        mvc(CONTROL).perform(get("/api/v1/strategies").header("Authorization", "Bearer " + CONTROL))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("Sin token de control configurado nadie puede operar, tampoco con un token vacío")
+    void control_is_disabled_by_default() throws Exception {
+        for (String header : new String[] {"Bearer " + LECTURA, "Bearer " + CONTROL, "Bearer ", ""}) {
+            mvc("").perform(post("/api/v1/strategies/7/stop").header("Authorization", header))
+                    .andExpect(status().is4xxClientError());
+        }
+        verifyNoInteractions(lifecycle);
+    }
+
+    @Test
+    @DisplayName("Un token de control corto o igual al de consulta impide arrancar")
+    void weak_control_token_refuses_to_start() {
+        assertThrows(IllegalStateException.class, () -> new ApiTokenFilter(LECTURA, "corto"));
+        assertThrows(IllegalStateException.class, () -> new ApiTokenFilter(LECTURA, LECTURA));
+        assertDoesNotThrow(() -> new ApiTokenFilter(LECTURA, null));
+    }
+
+    @Test
+    @DisplayName("Lanzar: siempre en papel y a nombre del dueño de la wallet")
+    void launches_as_the_wallet_owner() throws Exception {
+        when(lifecycle.iniciarTradeRT(any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any()))
+                .thenReturn(7L);
+        when(queries.strategy(7L)).thenReturn(Optional.of(vista("ACTIVA")));
+
+        enviar("/strategies", CONTROL, LANZAR.formatted("BreakoutStrategy", "12h", "btcusdt", 3, "0.02"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value(7));
+
+        verify(lifecycle).iniciarTradeRT(eq("BreakoutStrategy"), isNull(), eq("12h"), eq(List.of("BTCUSDT")), eq(false),
+                eq(3L), eq(new BigDecimal("0.02")), eq(new BigDecimal("1000")), eq(9L));
+    }
+
+    @ParameterizedTest
+    @DisplayName("Lanzar con un dato inválido da 400 con el motivo y no toca nada")
+    @CsvSource({
+        "NoExiste, 12h, BTCUSDT, 3, 0.02, no existe la estrategia",
+        "../BaseStrategy, 12h, BTCUSDT, 3, 0.02, no existe la estrategia",
+        "BreakoutStrategy, 7h, BTCUSDT, 3, 0.02, timeframe",
+        "BreakoutStrategy, 12h, BTC/../X, 3, 0.02, símbolo",
+        "BreakoutStrategy, 12h, BTCUSDT, 99, 0.02, wallet 99",
+        "BreakoutStrategy, 12h, BTCUSDT, null, 0.02, walletId",
+        "BreakoutStrategy, 12h, BTCUSDT, 3, 0.5, riesgo",
+        "BreakoutStrategy, 12h, BTCUSDT, 3, null, riesgo",
+    })
+    void rejects_invalid_launches(String estrategia, String tf, String simbolo, String wallet, String riesgo,
+            String motivo) throws Exception {
+        enviar("/strategies", CONTROL, LANZAR.formatted(estrategia, tf, simbolo, wallet, riesgo))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error", containsString(motivo)));
+        verifyNoInteractions(lifecycle);
+    }
+
+    @Test
+    @DisplayName("Parar y reanudar devuelven el estado, y una transición imposible se dice")
+    void stops_and_starts() throws Exception {
+        when(queries.strategy(7L)).thenReturn(Optional.of(vista("DETENIDA")));
+        enviar("/strategies/7/stop", CONTROL, "").andExpect(status().isOk())
+                .andExpect(jsonPath("$.estado").value("DETENIDA"));
+        verify(lifecycle).detenerEstrategia(7L);
+
+        when(queries.strategy(7L)).thenReturn(Optional.of(vista("TERMINADA")));
+        enviar("/strategies/7/start", CONTROL, "").andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error", containsString("TERMINADA")));
+
+        enviar("/strategies/8/stop", CONTROL, "").andExpect(status().isBadRequest());
+        verify(lifecycle, never()).detenerEstrategia(8L);
+    }
+
+    @Test
+    @DisplayName("Crear wallet: de papel, para el usuario indicado y con saldo positivo")
+    void creates_a_paper_wallet() throws Exception {
+        Usuario u = mock(Usuario.class);
+        when(u.getId()).thenReturn(9L);
+        when(usuarios.obtenerPorNombre("alex")).thenReturn(u);
+        when(wallets.crearWalletDePapel(9L, "w", new BigDecimal("500"))).thenReturn(4L);
+
+        enviar("/wallets", CONTROL, "{\"usuario\":\"alex\",\"nombre\":\" w \",\"saldo\":500}")
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value(4));
+        enviar("/wallets", CONTROL, "{\"usuario\":\"alex\",\"nombre\":\"w\",\"saldo\":0}")
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("Terminar liquida la estrategia y devuelve cómo queda")
+    void terminates() throws Exception {
+        when(queries.strategy(7L)).thenReturn(Optional.of(vista("ACTIVA")), Optional.of(vista("TERMINADA")));
+        enviar("/strategies/7/terminate", CONTROL, "").andExpect(status().isOk())
+                .andExpect(jsonPath("$.estado").value("TERMINADA"));
+        verify(lifecycle).terminarEstrategia(7L);
+    }
+
+    @Test
+    @DisplayName("Sin precio de Binance, terminar responde 503 con el motivo")
+    void terminate_without_price_is_unavailable() throws Exception {
+        when(queries.strategy(7L)).thenReturn(Optional.of(vista("ACTIVA")));
+        org.mockito.Mockito.doThrow(new com.bottrading.shared.exceptions.DataFetchException("sin precio"))
+                .when(lifecycle).terminarEstrategia(7L);
+
+        enviar("/strategies/7/terminate", CONTROL, "").andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error").value("sin precio"));
+    }
+
+    @Test
+    @DisplayName("Crear un usuario exige una contraseña larga y no la devuelve")
+    void creates_user() throws Exception {
+        Usuario u = mock(Usuario.class);
+        when(u.getId()).thenReturn(4L);
+        when(alta.registrar("ana", "una-clave-larga")).thenReturn(u);
+        enviar("/users", CONTROL, """
+                {"nombre":"ana","password":"una-clave-larga"}""").andExpect(status().isCreated())
+                .andExpect(content().json("{\"id\":4}", JsonCompareMode.STRICT));
+        enviar("/users", CONTROL, """
+                {"nombre":"ana","password":"corta"}""").andExpect(status().isBadRequest());
+        enviar("/users", LECTURA, "{}").andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("Un backtest se encola, responde al momento y deja su resultado consultable con el token de lectura")
+    void runs_a_job() throws Exception {
+        when(backtest.ejecutarBacktest(any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean()))
+                .thenReturn("{\"total_trades\":3}");
+        enviar("/jobs/backtest", CONTROL, """
+                {"estrategia":"BreakoutStrategy","timeframe":"12h","simbolos":["btcusdt"],"riesgo":0.02}""")
+                .andExpect(status().isAccepted()).andExpect(jsonPath("$.id").value(1));
+        Job job = esperar(1);
+        assertEquals(JobState.TERMINADO, job.estado());
+        verify(backtest).ejecutarBacktest("BreakoutStrategy", null, "12h", List.of("BTCUSDT"), new BigDecimal("10000"),
+                new BigDecimal("0.02"), false, false);
+        mvc(CONTROL).perform(get("/api/v1/jobs/1").header("Authorization", "Bearer " + LECTURA))
+                .andExpect(jsonPath("$.resultado").value("{\"total_trades\":3}"));
+    }
+
+    @Test
+    @DisplayName("Un trabajo que falla explica el motivo y no para la cola")
+    void a_failed_job_does_not_stop_the_queue() throws Exception {
+        when(training.entrenarModelo(any(), any(), any(), anyInt(), any(), any()))
+                .thenThrow(new IllegalStateException("sin memoria")).thenReturn("Error: No hay datos").thenReturn("{}");
+        NewTraining t = new NewTraining("xgboost", "BreakoutStrategy", "1h", "BTCUSDT", null, null);
+        for (int i = 0; i < 3; i++) {
+            jobs.entrenar(t);
+        }
+        assertEquals(JobState.TERMINADO, esperar(3).estado());
+        assertEquals("sin memoria", jobs.trabajo(1L).orElseThrow().resultado());
+        assertEquals(JobState.FALLIDO, jobs.trabajo(2L).orElseThrow().estado());
+        verify(training, times(3)).entrenarModelo("xgboost", "1h", "BTCUSDT", 365, Map.of(), "BreakoutStrategy");
+    }
+
+    @Test
+    @DisplayName("Cancelar interrumpe el trabajo en marcha, y la cola tiene un máximo")
+    void cancels_and_limits() throws Exception {
+        CountDownLatch interrumpido = new CountDownLatch(1);
+        CountDownLatch empezado = new CountDownLatch(1);
+        when(fetch.fetchIncremental(any(), any(), anyInt(), anyLong())).thenAnswer(x -> {
+            empezado.countDown();
+            try {
+                Thread.sleep(60_000);
+            } catch (InterruptedException e) {
+                interrumpido.countDown();
+                throw new IllegalStateException("interrumpido", e);
+            }
+            return 0L;
+        });
+        NewFetch f = new NewFetch(List.of("BTCUSDT"), "1h", 30);
+        for (int i = 0; i < ApiJobService.MAX_PENDING; i++) {
+            jobs.descargar(f);
+        }
+        assertThrows(ValidationException.class, () -> jobs.descargar(f));
+        assertTrue(empezado.await(5, TimeUnit.SECONDS));
+        for (long id = ApiJobService.MAX_PENDING; id > 1; id--) {
+            jobs.cancelar(id);
+        }
+        for (int i = 0; i < ApiJobService.MAX_HISTORY; i++) {
+            jobs.cancelar(jobs.descargar(f).id());
+        }
+        assertEquals(ApiJobService.MAX_HISTORY, jobs.trabajos().size());
+        assertEquals(JobState.EN_MARCHA, jobs.trabajo(1L).orElseThrow().estado());
+        enviar("/jobs/1/cancel", CONTROL, "").andExpect(status().isOk())
+                .andExpect(jsonPath("$.estado").value("CANCELADO"));
+        assertTrue(interrumpido.await(5, TimeUnit.SECONDS));
+        assertEquals(JobState.CANCELADO, jobs.trabajo(1L).orElseThrow().estado());
+        verify(fetch, times(1)).fetchIncremental(any(), any(), anyInt(), anyLong());
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @CsvSource(delimiter = '|', textBlock = """
+            fetch    | {"simbolos":["BTCUSDT"],"timeframe":"1h","dias":99999}
+            fetch    | {"simbolos":["../x"],"timeframe":"1h"}
+            backtest | {"estrategia":"NoExiste","timeframe":"1h","simbolos":["BTCUSDT"],"riesgo":0.02}
+            backtest | {"estrategia":"BreakoutStrategy","timeframe":"1h","simbolos":["BTCUSDT"],"riesgo":0.5}
+            train    | {"modelo":"../x","estrategia":"BreakoutStrategy","timeframe":"1h","simbolo":"BTCUSDT"}
+            train    | {"modelo":"svm","estrategia":"BreakoutStrategy","timeframe":"1h"}
+            optimize | {"modelo":"svm","estrategia":"BreakoutStrategy","timeframe":"1h","simbolo":"BTCUSDT","pruebas":0}
+            """)
+    @DisplayName("Un trabajo con datos inválidos se rechaza sin encolarlo")
+    void rejects_invalid_jobs(String tipo, String body) throws Exception {
+        enviar("/jobs/" + tipo, CONTROL, body).andExpect(status().isBadRequest());
+        assertTrue(jobs.trabajos().isEmpty());
+    }
+
+    private Job esperar(long id) throws InterruptedException {
+        for (int i = 0; i < 500 && !jobs.trabajo(id).orElseThrow().estado().fin(); i++) {
+            Thread.sleep(10);
+        }
+        return jobs.trabajo(id).orElseThrow();
+    }
+}

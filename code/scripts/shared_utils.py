@@ -222,15 +222,14 @@ def fetch_recent_klines(symbol: str, timeframe: str, limit: int = 500) -> list[d
 
 async def seed_buffer(
     buffer: Any, symbol: str, timeframe: str, limit: int, fetch: Any = None,
-) -> tuple[bool, list[dict]]:
+) -> bool:
     """Rellena el buffer con velas cerradas por REST (`fetch` por defecto es fetch_recent_klines).
 
     Se llama al conectar y al reconectar el stream RT: sin esperar horas a juntar el calentamiento
     y sin huecos por las velas que se perdieron mientras el WebSocket estuvo caído.
 
-    Devuelve (ok, perdidas): ok=False si el REST falló (el buffer queda como estaba y puede tener un
-    hueco: el llamador debe reintentar); perdidas son las velas cerradas posteriores a la última que
-    había en el buffer, en las que no hubo ticks que vigilar (para revisar stop y objetivo).
+    Devuelve False si el REST falló: el buffer queda como estaba y puede tener un hueco, así que el llamador
+    debe reintentar.
     """
     import asyncio
 
@@ -239,13 +238,11 @@ async def seed_buffer(
         klines = await asyncio.to_thread(fetch or fetch_recent_klines, symbol, timeframe, limit)
     except Exception:
         log.exception("[%s] No se pudo sembrar el buffer por REST", symbol)
-        return False, []
-    last_seen = buffer[-1]["timestamp"] if buffer else None
-    missed = [c for c in klines if last_seen is not None and c["timestamp"] >= last_seen]
+        return False
     buffer.clear()
     buffer.extend(klines)
-    log.info("[%s] Buffer sembrado con %d velas cerradas (%d desde la última vista)", symbol, len(buffer), len(missed))
-    return True, missed
+    log.info("[%s] Buffer sembrado con %d velas cerradas", symbol, len(buffer))
+    return True
 
 
 def encode_labels(y_train_raw: Any, y_test_raw: Any) -> tuple[Any, Any, Any, Any]:
@@ -271,11 +268,34 @@ def encode_labels(y_train_raw: Any, y_test_raw: Any) -> tuple[Any, Any, Any, Any
 
 
 def metric_average(*labels: Any) -> str:
-    """'binary' solo si todas las etiquetas son 0/1 (pos_label=1 existe); si no, 'weighted'."""
+    """'binary' solo si todas las etiquetas son 0/1 (pos_label=1 existe); si no, 'macro'.
+
+    No 'weighted': con casi todo en la clase neutral, predecir siempre neutral daba el mejor F1.
+    """
     import numpy as np
 
     present = set(np.unique(np.concatenate([np.asarray(x).ravel() for x in labels])).tolist())
-    return "binary" if present <= {0, 1} else "weighted"
+    return "binary" if present <= {0, 1} else "macro"
+
+
+def baseline_f1(y_train: Any, y_test: Any, average: str) -> float:
+    """F1 en test del mejor predictor que no mira las features: siempre la mayoritaria, o al azar según el train."""
+    import numpy as np
+    from sklearn.dummy import DummyClassifier
+    from sklearn.metrics import f1_score
+
+    x_train, x_test = np.zeros((len(y_train), 1)), np.zeros((len(y_test), 1))
+    return max(
+        float(f1_score(y_test, DummyClassifier(strategy=s, random_state=42).fit(x_train, y_train).predict(x_test),
+                       average=average, zero_division=0))
+        for s in ("most_frequent", "stratified")
+    )
+
+
+def warn_if_not_better_than_baseline(f1: float, baseline: float) -> None:
+    if f1 <= baseline:
+        logging.getLogger(__name__).warning(
+            "El modelo NO mejora a predecir sin mirar los datos: F1 %.4f frente a %.4f del baseline", f1, baseline)
 
 
 def atomic_save(path: str, save_fn: Any) -> None:
@@ -574,6 +594,16 @@ def _fit_supports_sample_weight(model: Any) -> bool:
         return False
 
 
+def _sample_weight_fit_kwargs(model: Any, sample_weight: Any | None) -> dict[str, Any]:
+    """Argumentos de fit con los pesos; Pipeline.fit no los admite sin el prefijo de su último paso."""
+    if sample_weight is None:
+        return {}
+    name, estimator = model.steps[-1] if hasattr(model, "steps") else ("", model)
+    if not _fit_supports_sample_weight(estimator):
+        return {}
+    return {f"{name}__sample_weight" if name else "sample_weight": sample_weight}
+
+
 def _is_gpu_runtime_error(exc: Exception) -> bool:
     message = str(exc).lower()
     return any(token in message for token in GPU_ERROR_TOKENS)
@@ -844,12 +874,17 @@ def build_sklearn_model(
 
     GPU se usa solo para XGBoost. LightGBM, SVM y
     RandomForest quedan fijados a CPU para evitar rutas inestables o sin ventaja real.
+
+    SVM y regresión logística van en un Pipeline con StandardScaler: dependen de la escala, y así el escalado
+    se ajusta solo con el train, se guarda en el .pkl y es el mismo en backtest y en vivo.
     """
     try:
         import lightgbm as lgb
         import xgboost as xgb
         from sklearn.ensemble import RandomForestClassifier
         from sklearn.linear_model import LogisticRegression
+        from sklearn.pipeline import Pipeline
+        from sklearn.preprocessing import StandardScaler
         from sklearn.svm import SVC
     except ImportError as exc:
         raise ImportError(
@@ -889,12 +924,12 @@ def build_sklearn_model(
     if model_type == "svm":
         base = {"kernel": "rbf", "probability": True, "random_state": 42}
         base.update(clean)
-        return SVC(**base)
+        return Pipeline([("scaler", StandardScaler()), ("model", SVC(**base))])
 
     if model_type == "logistic_regression":
         base = {"max_iter": 1000, "random_state": 42}
         base.update(clean)
-        return LogisticRegression(**base)
+        return Pipeline([("scaler", StandardScaler()), ("model", LogisticRegression(**base))])
 
     if model_type == "random_forest":
         rf_keys = {"n_estimators", "max_depth", "min_samples_split",
@@ -926,12 +961,9 @@ def fit_sklearn_model(
     model = build_sklearn_model(model_type, params, prefer_gpu=True)
     _log_model_backend_once(model_type, model)
     sample_weight = _build_sample_weight(y_train, class_weight)
-    fit_kwargs: dict[str, Any] = {}
-    if sample_weight is not None and _fit_supports_sample_weight(model):
-        fit_kwargs["sample_weight"] = sample_weight
 
     try:
-        model.fit(x_train, y_train, **fit_kwargs)
+        model.fit(x_train, y_train, **_sample_weight_fit_kwargs(model, sample_weight))
         return model
     except Exception as exc:
         # random_forest/svm nunca usan GPU: reintentarlos "por GPU" entrenaba dos veces y desactivaba la GPU para todo el proceso
@@ -945,11 +977,21 @@ def fit_sklearn_model(
             prefer_gpu=False,
         )
         _log_model_backend_once(model_type, cpu_model)
-        cpu_fit_kwargs: dict[str, Any] = {}
-        if sample_weight is not None and _fit_supports_sample_weight(cpu_model):
-            cpu_fit_kwargs["sample_weight"] = sample_weight
-        cpu_model.fit(x_train, y_train, **cpu_fit_kwargs)
+        cpu_model.fit(x_train, y_train, **_sample_weight_fit_kwargs(cpu_model, sample_weight))
         return cpu_model
+
+
+def _predict_labels(model: Any, x: np.ndarray) -> np.ndarray:
+    """Etiquetas codificadas de un modelo Keras: argmax si es softmax, umbral 0,5 si es sigmoid.
+
+    Decide por la forma de la salida, así que no puede usarse la rama binaria con 3 clases.
+    """
+    import numpy as np
+
+    raw = model.predict(x, batch_size=1024, verbose=0)
+    if raw.ndim == 2 and raw.shape[1] > 1:
+        return np.argmax(raw, axis=1)
+    return (raw > 0.5).astype(int).flatten()
 
 
 def build_and_train_neural_network(
@@ -968,7 +1010,6 @@ def build_and_train_neural_network(
     Dropout → Dense(16) → output. Para arquitecturas configurables (Optuna) usar
     los helpers internos de engine_optimize.
     """
-    import numpy as np
 
     _logger = logging.getLogger(__name__)
     _logger.info("Importando TensorFlow/Keras para Deep Learning...")
@@ -1047,10 +1088,5 @@ def build_and_train_neural_network(
         class_weight=class_weight,
     )
 
-    if is_multiclass:
-        y_pred = np.argmax(model.predict(X_test, batch_size=1024, verbose=0), axis=1)
-    else:
-        y_pred = (model.predict(X_test, batch_size=1024, verbose=0) > 0.5).astype(int).flatten()
-
-    return model, y_pred
+    return model, _predict_labels(model, X_test)
 

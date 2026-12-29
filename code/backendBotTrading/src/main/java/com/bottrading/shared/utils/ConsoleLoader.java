@@ -76,7 +76,8 @@ public class ConsoleLoader {
         running = false;
         if (loaderThread != null && loaderThread.isAlive()) {
             try {
-                loaderThread.join(); // espera a que el hilo termine su ciclo
+                loaderThread.interrupt(); // corta la pausa entre fotogramas: esperarla retrasaba cada comando
+                loaderThread.join();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

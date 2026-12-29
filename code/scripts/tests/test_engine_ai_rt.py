@@ -472,6 +472,60 @@ def test_la_ia_sin_allow_short_ignora_la_prediccion_de_bajada_sin_posicion(monke
     assert _senales(monkeypatch, capsys, _ConStop(1.0), [_kline(100, 100.0, True)], ["SELL"]) == []
 
 
+@pytest.mark.parametrize(("strategy", "prediccion", "precio", "esperado"), [
+    (_ConStop(1.0), "BUY", 94.0, ["BUY", "SELL", "BUY"]),
+    (_ConStop(1.0), "BUY", 111.0, ["BUY", "SELL", "BUY"]),
+    (_ConStopYCortos(1.0), "SELL", 106.0, ["SHORT", "COVER", "SHORT"]),
+])
+def test_la_ia_no_reentra_en_la_vela_del_stop_o_del_objetivo(
+        monkeypatch, capsys, strategy, prediccion, precio, esperado):
+    """Como el backtest: la vela 2 (salida) no reabre aunque el modelo insista; la 3 sí (#157)."""
+    t1, t2, t3 = 60_000, 120_000, 180_000
+    mensajes = [_kline(t1, 100.0, True), _kline(t2, precio, False), _kline(t2, 100.0, True), _kline(t3, 100.0, True)]
+
+    senales = _senales(monkeypatch, capsys, strategy, mensajes, [prediccion] * 3)
+
+    assert [(s["action"], s["timestamp"]) for s in senales] == list(zip(esperado, (t1, t2, t3), strict=True))
+
+
+def test_si_el_stop_salta_en_el_mensaje_de_cierre_la_vela_entra_en_el_buffer(monkeypatch, capsys):
+    """Si no entrase quedaría un hueco y el motor dejaría de predecir (#160)."""
+    mensajes = [_kline(60_000, 100.0, True), _kline(120_000, 94.0, True), _kline(180_000, 100.0, True)]
+
+    senales = _senales(monkeypatch, capsys, _ConStop(1.0), mensajes, ["BUY"] * 3)
+
+    assert [(s["action"], s["timestamp"]) for s in senales] == [("BUY", 60_000), ("SELL", 120_000), ("BUY", 180_000)]
+
+
+def test_la_ia_no_sale_al_reconectar_por_el_rango_de_la_vela_de_entrada(monkeypatch, capsys):
+    """Compra al cierre de la vela 2: su mínimo es anterior a la compra. El de la 3, perdida, sí cuenta (#160)."""
+    def vela(i, low):
+        return {"timestamp": i * 60_000, "open": 100.0, "high": 100.0, "low": low, "close": 100.0, "volume": 1.0}
+
+    monkeypatch.setattr(engine_ai_rt, "MIN_WARMUP_CANDLES", 1)
+    monkeypatch.setattr(engine_ai_rt, "load_strategy_by_path", lambda *a, **k: _ConStop(1.0))
+    monkeypatch.setattr(engine_ai_rt, "load_model", lambda *a: (object(), "ml_standard", None))
+    monkeypatch.setattr(engine_ai_rt, "_decide_action", lambda *a, **k: "BUY")
+    sembrados = iter([[vela(1, 100.0)], [vela(1, 100.0), vela(2, 94.0), vela(3, 94.0)]])
+    monkeypatch.setattr(engine_ai_rt, "fetch_recent_klines", lambda *a, **k: next(sembrados))
+    conexiones = iter([[_kline(120_000, 100.0, True)], [_kline(240_000, 100.0, False)]])
+    monkeypatch.setattr(rt_stream.websockets, "connect", lambda url: _FakeWS(next(conexiones)))
+    cortes: list = []
+
+    async def fake_sleep(delay):
+        cortes.append(delay)
+        if len(cortes) == 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(engine_ai_rt.asyncio, "sleep", fake_sleep)
+    with pytest.raises(KeyboardInterrupt):
+        asyncio.run(engine_ai_rt.run_symbol("BTCUSDT", "1m", "x.py", "xgb", 1000.0, 0.02, False))
+    senales = [json.loads(ln.split("\t", 1)[1]) for ln in capsys.readouterr().out.splitlines()
+               if ln.startswith("SIGNAL")]
+
+    assert [(s["action"], s["timestamp"]) for s in senales] == [("BUY", 120_000), ("SELL", 180_000)]
+
+
 # ── Decodificación compartida con el backtest ───────────────────────────────
 
 def test_decode_deep_learning_cubre_softmax_3_clases_binaria_y_sigmoide():

@@ -26,9 +26,16 @@ public class WalletApplicationService implements WalletManagementUseCase {
     @Override
     @Transactional
     public void crearWallet(String nombre, BigDecimal balanceInicial, boolean isReal) {
-        Usuario usuario = sessionManager.getCurrentUser();
-        Long usuarioId = usuario.getId();
+        crear(sessionManager.getCurrentUser().getId(), nombre, balanceInicial, isReal);
+    }
 
+    @Override
+    @Transactional
+    public Long crearWalletDePapel(Long usuarioId, String nombre, BigDecimal balanceInicial) {
+        return crear(usuarioId, nombre, balanceInicial, false);
+    }
+
+    private Long crear(Long usuarioId, String nombre, BigDecimal balanceInicial, boolean isReal) {
         if (walletRepositoryPort.existsByUsuarioIdAndNombre(usuarioId, nombre)) {
             throw new ValidationException("Ya existe una wallet con el nombre: " + nombre);
         }
@@ -45,7 +52,7 @@ public class WalletApplicationService implements WalletManagementUseCase {
         wallet.setType(isReal ? WalletType.REAL : WalletType.PAPER);
         wallet.setActive(false);
 
-        walletRepositoryPort.save(wallet);
+        return walletRepositoryPort.save(wallet).getId();
     }
 
     @Override

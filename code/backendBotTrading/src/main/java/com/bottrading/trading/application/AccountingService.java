@@ -234,9 +234,8 @@ public class AccountingService implements AccountingUseCase {
     }
 
     /**
-     * Cierra a coste (PnL 0) las posiciones que sigan abiertas y devuelve su margen al reservado.
-     * Sin esto, terminar una estrategia (orden del usuario, apagado o caída del motor) dejaba el
-     * margen comprometido fuera de todos los saldos y la posición abierta para siempre.
+     * Red de seguridad: PaperTradingService.liquidar ya cerró a mercado. Si aún quedara margen comprometido, se cierra
+     * a coste (PnL 0) y se devuelve; sin esto quedaría fuera de todos los saldos y la posición abierta para siempre.
      */
     private void liquidarPosicionesAbiertas(Wallet w, InstanciaEstrategia e) {
         BigDecimal comprometido = e.getCapitalComprometido();

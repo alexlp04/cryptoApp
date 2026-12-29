@@ -21,7 +21,6 @@ import com.bottrading.shared.exceptions.SignalProcessingException;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
 import com.bottrading.trading.application.port.out.PosicionRepositoryPort;
 import com.bottrading.trading.domain.Posicion;
-import com.bottrading.trading.application.port.in.AccountingUseCase;
 import com.bottrading.trading.application.port.in.ProcessSignalUseCase;
 
 import jakarta.annotation.PreDestroy;
@@ -41,7 +40,6 @@ public class StrategyRuntimeCoordinator {
     private final SignalProtocolParser signalParser;
     private final SignalRetryQueueService retryQueueService;
     private final ProcessSignalUseCase paperTradingService;
-    private final AccountingUseCase accountingService;
     private final PythonBridgeFacade pythonBridgeFacade;
     private final PosicionRepositoryPort posicionRepo;
 
@@ -73,14 +71,12 @@ public class StrategyRuntimeCoordinator {
             SignalProtocolParser signalParser,
             SignalRetryQueueService retryQueueService,
             ProcessSignalUseCase paperTradingService,
-            AccountingUseCase accountingService,
             PythonBridgeFacade pythonBridgeFacade,
             PosicionRepositoryPort posicionRepo) {
         this.processSupervisor = processSupervisor;
         this.signalParser = signalParser;
         this.retryQueueService = retryQueueService;
         this.paperTradingService = paperTradingService;
-        this.accountingService = accountingService;
         this.pythonBridgeFacade = pythonBridgeFacade;
         this.posicionRepo = posicionRepo;
     }
@@ -347,9 +343,10 @@ public class StrategyRuntimeCoordinator {
         
         if (errorCritico) {
             try {
-                accountingService.closeStrategy(instancia.getWalletAsociada(), instancia.getId());
+                paperTradingService.liquidar(instancia.getId());
             } catch (Exception ex) {
-                log.error("Fallo al liquidar estrategia: {}", ex.getMessage());
+                log.error("Fallo al liquidar la estrategia {}: queda sin proceso y con sus posiciones abiertas",
+                        instanciaId, ex);
                 detenerEstrategia(instancia.getId());
             }
         } else {

@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import pandas as pd
 from ipc_protocol import read_request_payload
-from risk_management import PositionTracker, signal_actions, strategy_levels
+from risk_management import PositionTracker, strategy_levels
 from rt_stream import kline_events
 from shared_utils import (
     buffer_is_contiguous,
@@ -112,7 +112,7 @@ async def run_symbol(
         """Cierra la posición abierta por stop u objetivo y se lo cuenta a Java."""
         nonlocal last_signal
         exit_action = "COVER" if tracker.side == "short" else "SELL"
-        tracker.close()
+        tracker.close(stopped_at=int(candle["timestamp"]))
         signal = _build_rt_signal(symbol, exit_action, timeframe, str(price), candle, is_real, reason=reason)
         last_signal = (int(candle["timestamp"]), exit_action)
         print(build_signal_line(signal), flush=True)
@@ -123,7 +123,8 @@ async def run_symbol(
         try:
             # Velas que se cerraron mientras el stream estaba caído: en ellas nadie vigiló el stop.
             for missed in event.missed:
-                hit = tracker.protective_exit_in_candle(missed["open"], missed["high"], missed["low"])
+                hit = tracker.protective_exit_in_candle(
+                    int(missed["timestamp"]), missed["open"], missed["high"], missed["low"])
                 if hit is not None:
                     logger.warning("[%s] El stop/objetivo se tocó durante la desconexión (vela %s)",
                                    symbol, missed["timestamp"])
@@ -172,8 +173,8 @@ async def run_symbol(
                 row = df.iloc[-1]
 
                 shorts = bool(getattr(strategy, "allow_short", False))
-                actions = signal_actions(
-                    tracker.side, bool(strategy.should_buy(row)), bool(strategy.should_sell(row)),
+                actions = tracker.actions(
+                    open_time, bool(strategy.should_buy(row)), bool(strategy.should_sell(row)),
                     shorts and bool(strategy.should_short(row)),
                     shorts and bool(strategy.should_cover(row)),
                 )
@@ -202,7 +203,8 @@ async def run_symbol(
                     continue
                 last_signal = (candle_ts, action)
                 if levels is not None:
-                    tracker.open(*levels, side="short" if action == "SHORT" else "long")
+                    tracker.open(*levels, side="short" if action == "SHORT" else "long",
+                                 range_from=open_time + int(k["x"]))
                 else:
                     tracker.close()
                 signal = _build_rt_signal(symbol, action, timeframe, raw_close, buffer[-1], is_real, levels)

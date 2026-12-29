@@ -123,11 +123,15 @@ class PositionTracker:
     shortcut: si Java rechaza una apertura (límite de riesgo, fondos), el tracker la da por abierta hasta su
     primera salida; la señal de cierre que emita Java la ignora por no haber posición. Subir a un canal
     de confirmación Java -> Python si esos rechazos se vuelven frecuentes.
+    shortcut: la vela del último stop solo vive en memoria; si el proceso se reinicia dentro de esa misma vela
+    puede reentrar. Pasarla en open_positions si los reinicios a mitad de vela se vuelven habituales.
     """
 
     def __init__(self, positions: dict | None = None):
         self._levels: tuple[float, float] | None = None
         self._side: str | None = None
+        self._stopped_at: int | None = None  # vela de la última salida por stop u objetivo
+        self._range_from = 0  # primera vela cuyo rango es posterior a la entrada
         if positions:
             self.open(float(positions["stop"]), float(positions["take_profit"]),
                       "short" if positions.get("side") == "SHORT" else "long")
@@ -141,21 +145,36 @@ class PositionTracker:
         """None sin posición, "long" o "short"."""
         return self._side
 
-    def open(self, stop: float, take_profit: float, side: str = "long") -> None:
+    def open(self, stop: float, take_profit: float, side: str = "long", range_from: int = 0) -> None:
+        """range_from: primer timestamp cuyo rango cuenta para el stop y el objetivo. Si se entra al cierre de una
+        vela es el suyo + 1: su rango es anterior a la entrada, y el backtest tampoco lo mira."""
         self._levels = (stop, take_profit)
         self._side = side
+        self._range_from = range_from
 
-    def close(self) -> None:
+    def close(self, stopped_at: int | None = None) -> None:
+        """stopped_at: timestamp de la vela en la que saltó el stop o el objetivo (None si cierra la estrategia)."""
         self._levels = None
         self._side = None
+        if stopped_at is not None:
+            self._stopped_at = stopped_at
 
-    def protective_exit_in_candle(self, open_: float, high: float, low: float) -> tuple[float, str] | None:
+    def actions(self, candle_ts: int, buy: bool, sell: bool, short: bool = False, cover: bool = False) -> list[str]:
+        """signal_actions para la posición abierta. Tras un stop u objetivo no se reentra en esa vela, como en el backtest."""
+        if candle_ts == self._stopped_at:
+            return []
+        return signal_actions(self._side, buy, sell, short, cover)
+
+    def protective_exit_in_candle(
+        self, candle_ts: int, open_: float, high: float, low: float,
+    ) -> tuple[float, str] | None:
         """(precio de salida, motivo) si el rango de una vela ya cerrada tocó el stop o el objetivo.
 
         Misma regla que el backtest (si toca los dos gana el stop). Sirve para revisar las velas que
         el motor se perdió mientras el stream estuvo caído: en ellas no hubo ticks que vigilar.
+        El rango de una vela anterior a la entrada no cuenta.
         """
-        if self._levels is None:
+        if self._levels is None or candle_ts < self._range_from:
             return None
         stop, take_profit = self._levels
         hit = (protective_exit_short if self._side == "short" else protective_exit_long)(

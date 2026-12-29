@@ -21,7 +21,9 @@ from backtest_engine import run_backtest_with_predictions
 from ipc_protocol import read_request_payload, write_error, write_response
 from shared_utils import (
     PROJECT_ROOT,
+    _predict_labels,
     apply_strategy_features,
+    baseline_f1,
     build_and_train_neural_network,
     encode_labels,
     fit_sklearn_model,
@@ -32,6 +34,7 @@ from shared_utils import (
     require_timeframe,
     save_model,
     setup_engine_logging,
+    warn_if_not_better_than_baseline,
     write_provenance,
 )
 from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
@@ -210,22 +213,27 @@ def main() -> None:
         training_time = time.monotonic() - start_time
 
         # Metricas de clasificacion
-        avg = metric_average(y_test, y_pred)
-        avg_note = "" if avg == "binary" else " (media ponderada por clase)"  # con 3 clases no es "acierto en subidas"
+        y_pred_train = _predict_labels(model, X_train) if is_deep_learning else model.predict(X_train)
+        avg = metric_average(y_train, y_test, y_pred, y_pred_train)
+        avg_note = "" if avg == "binary" else " (media por clase)"  # con 3 clases no es "acierto en subidas"
         acc = float(accuracy_score(y_test, y_pred))
         prec = float(precision_score(y_test, y_pred, average=avg, zero_division=0))
         rec = float(recall_score(y_test, y_pred, average=avg, zero_division=0))
         f1 = float(f1_score(y_test, y_pred, average=avg, zero_division=0))
+        f1_train = float(f1_score(y_train, y_pred_train, average=avg, zero_division=0))
+        f1_base = baseline_f1(y_train, y_test, avg)
         logger.info(
-            "Metricas clasificacion: acc=%.4f prec=%.4f rec=%.4f f1=%.4f",
-            acc, prec, rec, f1,
+            "Metricas clasificacion: acc=%.4f prec=%.4f rec=%.4f f1=%.4f (train %.4f, baseline %.4f)",
+            acc, prec, rec, f1, f1_train, f1_base,
         )
+        warn_if_not_better_than_baseline(f1, f1_base)
 
         write_provenance(model_path, {
             "symbol": symbol, "timeframe": timeframe, "model_type": model_type, "strategy_name": strategy_name,
             "data_from_ts": int(timestamps_all[0]), "data_to_ts": int(timestamps_all[-1]),
             "train_rows": len(X_train), "test_rows": len(X_test),
-            "metrics": {"accuracy": acc, "precision": prec, "recall": rec, "f1": f1, "average": avg},
+            "metrics": {"accuracy": acc, "precision": prec, "recall": rec, "f1": f1, "average": avg,
+                        "f1_train": f1_train, "f1_baseline": f1_base},
         })
 
         # Backtest real sobre test set con predicciones del modelo (P1.1)
@@ -261,6 +269,8 @@ def main() -> None:
                 f"Precision{avg_note}": f"{prec * 100:.2f}%",
                 f"Recall{avg_note}": f"{rec * 100:.2f}%",
                 f"F1-Score{avg_note}": f"{f1 * 100:.2f}%",
+                "F1-Score en train (muy por encima del de test = sobreajuste)": f"{f1_train * 100:.2f}%",
+                "F1-Score sin modelo (baseline a superar)": f"{f1_base * 100:.2f}%",
             },
             "trading_simulation_test": {
                 "op_totales": test_stats["op_totales"],
