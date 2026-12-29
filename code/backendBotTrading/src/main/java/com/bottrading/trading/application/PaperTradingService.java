@@ -3,12 +3,17 @@ package com.bottrading.trading.application;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
+import com.bottrading.shared.exceptions.ValidationException;
 import com.bottrading.strategy.domain.EstadoEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategiaRepository;
@@ -37,16 +42,22 @@ public class PaperTradingService implements ProcessSignalUseCase {
     private final InstanciaEstrategiaRepository instanciaRepo;
     private final PosicionRepositoryPort posicionRepo;
     private final ProcessedSignalRegistry signalRegistry;
+    private final FetchMarketDataUseCase marketData;
+    private final TransactionTemplate tx;
 
     @Autowired
     public PaperTradingService(AccountingUseCase accountingService,
             InstanciaEstrategiaRepository instanciaRepo,
             PosicionRepositoryPort posicionRepo,
-            ProcessedSignalRegistry signalRegistry) {
+            ProcessedSignalRegistry signalRegistry,
+            FetchMarketDataUseCase marketData,
+            TransactionTemplate tx) {
         this.accountingService = accountingService;
         this.instanciaRepo = instanciaRepo;
         this.posicionRepo = posicionRepo;
         this.signalRegistry = signalRegistry;
+        this.marketData = marketData;
+        this.tx = tx;
     }
 
     /**
@@ -101,6 +112,31 @@ public class PaperTradingService implements ProcessSignalUseCase {
         // Marcar solo tras aplicar con éxito: si algún handle lanzó, no se marca y
         // el reintento podrá volver a intentarlo (la @Transactional revierte el efecto parcial).
         signalRegistry.mark(instanciaId, idempotencyKey);
+    }
+
+    @Override
+    public void liquidar(Long instanciaId) {
+        // Los precios se piden antes de abrir la transacción: Binance puede tardar y dentro se bloquean filas.
+        Map<String, BigDecimal> precios = instanciaRepo.findById(instanciaId).stream()
+                .flatMap(e -> posicionRepo.findByInstanciaAndAbiertaTrue(e).stream())
+                .map(Posicion::getSimbolo)
+                .distinct()
+                .collect(Collectors.toMap(simbolo -> simbolo, marketData::precioActual));
+
+        tx.executeWithoutResult(status -> instanciaRepo.findByIdWithLock(instanciaId)
+                .filter(e -> EstadoEstrategia.TERMINADA != e.getEstado())
+                .ifPresent(e -> {
+                    for (Posicion pos : posicionRepo.findByInstanciaAndAbiertaTrue(e)) {
+                        BigDecimal precio = precios.get(pos.getSimbolo());
+                        if (precio == null) {
+                            throw new ValidationException("Se ha abierto una posición en " + pos.getSimbolo()
+                                    + " mientras se terminaba la estrategia: vuelve a intentarlo");
+                        }
+                        cerrar(e, pos, precio, "TERMINATED");
+                    }
+                    accountingService.closeStrategy(e.getWalletAsociada(), e.getId());
+                    log.info("Estrategia {} TERMINADA (fondos retornados)", e.getId());
+                }));
     }
 
     /**
@@ -205,10 +241,14 @@ public class PaperTradingService implements ProcessSignalUseCase {
             return;
         }
 
-        boolean ordenLimite = "TARGET".equals(signal.getReason());
-        BigDecimal precioSalida = lado == Lado.LONG
-                ? ExecutionCosts.precioVenta(signal.getPrice(), ordenLimite)
-                : ExecutionCosts.precioCompra(signal.getPrice(), ordenLimite);
+        cerrar(e, pos, signal.getPrice(), signal.getReason() != null ? signal.getReason() : "SIGNAL");
+    }
+
+    private void cerrar(InstanciaEstrategia e, Posicion pos, BigDecimal precio, String motivo) {
+        boolean ordenLimite = "TARGET".equals(motivo);
+        BigDecimal precioSalida = pos.getLado() == Lado.LONG
+                ? ExecutionCosts.precioVenta(precio, ordenLimite)
+                : ExecutionCosts.precioCompra(precio, ordenLimite);
         BigDecimal comisiones = calcularComisiones(pos, precioSalida);
         BigDecimal pnlNeto = calcularPnl(pos, precioSalida).subtract(comisiones);
 
@@ -222,8 +262,8 @@ public class PaperTradingService implements ProcessSignalUseCase {
         pos.setPnl(pnlNeto);
         pos.setFechaCierre(Instant.now());
         posicionRepo.save(pos);
-        log.info("[{}] {} {} @ {} ({}; PnL neto {}, comisiones {})", e.getId(), signal.getAction(), signal.getSymbol(),
-                precioSalida, signal.getReason() != null ? signal.getReason() : "SIGNAL", pnlNeto, comisiones);
+        log.info("[{}] Cierre {} {} @ {} ({}; PnL neto {}, comisiones {})", e.getId(), pos.getLado(), pos.getSimbolo(),
+                precioSalida, motivo, pnlNeto, comisiones);
     }
 
     private BigDecimal calcularComisiones(Posicion pos, BigDecimal precioSalida) {

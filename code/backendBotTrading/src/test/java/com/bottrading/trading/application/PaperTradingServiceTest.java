@@ -33,7 +33,11 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
+import com.bottrading.shared.exceptions.DataFetchException;
+import com.bottrading.shared.exceptions.ValidationException;
 import com.bottrading.strategy.domain.EstadoEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategiaRepository;
@@ -62,6 +66,14 @@ class PaperTradingServiceTest {
 
     @Mock
     private ProcessedSignalRegistry signalRegistry;
+
+    @Mock
+    private FetchMarketDataUseCase marketData;
+
+    /** Template real sobre un gestor de transacciones inerte: ejecuta los callbacks sin BBDD. */
+    @org.mockito.Spy
+    private TransactionTemplate tx = new TransactionTemplate(
+            org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class));
 
     @InjectMocks
     private PaperTradingService paperTradingService;
@@ -213,7 +225,7 @@ class PaperTradingServiceTest {
         private PaperTradingService serviceConRegistroReal() {
             return new PaperTradingService(
                     accountingService, instanciaRepo, posicionRepo,
-                    new ProcessedSignalRegistry());
+                    new ProcessedSignalRegistry(), marketData, tx);
         }
 
         @Test
@@ -584,6 +596,91 @@ class PaperTradingServiceTest {
         }
     }
 
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // liquidar()
+    // ─────────────────────────────────────────────────────────────────────────
+    @Nested
+    @DisplayName("liquidar() — Cierra a mercado y termina")
+    class LiquidarTests {
+
+        private Posicion abierta(String simbolo, Lado lado) {
+            Posicion p = new Posicion();
+            p.setSimbolo(simbolo);
+            p.setLado(lado);
+            p.setAbierta(true);
+            p.setPrecioEntrada(new BigDecimal("100"));
+            p.setUnidades(BigDecimal.ONE);
+            p.setMargenInvertido(new BigDecimal("100"));
+            p.setRiesgo(new BigDecimal("5"));
+            return p;
+        }
+
+        private void conPosiciones(EstadoEstrategia estado, List<Posicion> alPedirPrecio, List<Posicion> alCerrar) {
+            InstanciaEstrategia inst = crearInstanciaActivaTest(new BigDecimal("500"));
+            inst.setEstado(estado);
+            when(instanciaRepo.findById(10L)).thenReturn(Optional.of(inst));
+            when(instanciaRepo.findByIdWithLock(10L)).thenReturn(Optional.of(inst));
+            when(posicionRepo.findByInstanciaAndAbiertaTrue(inst)).thenReturn(alPedirPrecio, alCerrar);
+        }
+
+        @Test
+        @DisplayName("✓ Largo y corto se cierran al precio actual, con slippage y comisiones, y después se termina (#174)")
+        void closes_at_market_then_terminates() {
+            Posicion largo = abierta("BTCUSDT", Lado.LONG);
+            Posicion corto = abierta("ETHUSDT", Lado.SHORT);
+            conPosiciones(EstadoEstrategia.DETENIDA, List.of(largo, corto), List.of(largo, corto));
+            when(marketData.precioActual("BTCUSDT")).thenReturn(new BigDecimal("110"));
+            when(marketData.precioActual("ETHUSDT")).thenReturn(new BigDecimal("110"));
+
+            paperTradingService.liquidar(10L);
+
+            assertEquals(0, new BigDecimal("109.945").compareTo(largo.getPrecioSalida())); // vende: 110 - 0,05 %
+            assertEquals(0, new BigDecimal("9.735055").compareTo(largo.getPnl()));         // 9,945 - 0,209945
+            assertEquals(0, new BigDecimal("110.055").compareTo(corto.getPrecioSalida())); // compra: 110 + 0,05 %
+            assertEquals(0, new BigDecimal("-10.265055").compareTo(corto.getPnl()));       // -10,055 - 0,210055
+            assertThat(largo.isAbierta() || corto.isAbierta(), is(false));
+            org.mockito.InOrder orden = org.mockito.Mockito.inOrder(accountingService);
+            orden.verify(accountingService, times(2)).closeTrade(any(), eq(10L), any(), any(), any(), any());
+            orden.verify(accountingService).closeStrategy(any(), eq(10L));
+        }
+
+        @Test
+        @DisplayName("✓ Sin precio no se termina ni se cierra nada")
+        void without_price_nothing_changes() {
+            Posicion largo = abierta("BTCUSDT", Lado.LONG);
+            conPosiciones(EstadoEstrategia.ACTIVA, List.of(largo), List.of(largo));
+            when(marketData.precioActual("BTCUSDT")).thenThrow(new DataFetchException("sin red"));
+
+            assertThrows(DataFetchException.class, () -> paperTradingService.liquidar(10L));
+
+            assertThat(largo.isAbierta(), is(true));
+            org.mockito.Mockito.verifyNoInteractions(accountingService);
+        }
+
+        @Test
+        @DisplayName("✓ Una posición abierta mientras se pedían los precios obliga a reintentar")
+        void position_opened_meanwhile_forces_retry() {
+            conPosiciones(EstadoEstrategia.ACTIVA, List.of(), List.of(abierta("BTCUSDT", Lado.LONG)));
+
+            assertThrows(ValidationException.class, () -> paperTradingService.liquidar(10L));
+
+            verify(accountingService, never()).closeStrategy(any(), any());
+        }
+
+        @Test
+        @DisplayName("✓ Sin posiciones termina sin pedir precios, y una ya TERMINADA no se toca")
+        void no_positions_needs_no_price() {
+            conPosiciones(EstadoEstrategia.ACTIVA, List.of(), List.of());
+            paperTradingService.liquidar(10L);
+            verify(accountingService).closeStrategy(any(), eq(10L));
+
+            conPosiciones(EstadoEstrategia.TERMINADA, List.of(), List.of());
+            paperTradingService.liquidar(10L);
+            verify(accountingService, times(1)).closeStrategy(any(), any());
+            verify(marketData, never()).precioActual(any());
+        }
+    }
 
     // ─────────────────────────────────────────────────────────────────────────
     // CORTOS

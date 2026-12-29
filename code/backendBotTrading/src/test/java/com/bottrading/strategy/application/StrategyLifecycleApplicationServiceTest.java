@@ -33,6 +33,7 @@ import com.bottrading.strategy.application.port.out.InstanciaEstrategiaRepositor
 import com.bottrading.strategy.domain.EstadoEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
 import com.bottrading.trading.application.port.in.AccountingUseCase;
+import com.bottrading.trading.application.port.in.ProcessSignalUseCase;
 import com.bottrading.trading.infrastructure.bridge.StrategyRuntimeCoordinator;
 
 import lombok.extern.slf4j.Slf4j;
@@ -47,6 +48,9 @@ class StrategyLifecycleApplicationServiceTest {
 
     @Mock
     private AccountingUseCase accountingService;
+
+    @Mock
+    private ProcessSignalUseCase paperTradingService;
 
     @Mock
     private StrategyRuntimeCoordinator runtimeCoordinator;
@@ -356,50 +360,24 @@ class StrategyLifecycleApplicationServiceTest {
     class TerminarEstrategiaTests {
 
         @Test
-        @DisplayName("✓ Debe detener proceso y cerrar contabilidad cuando no está TERMINADA")
-        void should_stop_process_and_close_accounting_when_not_terminada() {
-            InstanciaEstrategia inst = crearInstanciaTest(30L, EstadoEstrategia.ACTIVA);
-            doReturn(Optional.of(inst)).when(instanciaRepo).findByIdWithLock(30L);
-
+        @DisplayName("✓ Liquida y detiene el proceso")
+        void should_liquidate_and_stop_process() {
             lifecycleService.terminarEstrategia(30L);
 
-            verify(runtimeCoordinator, times(1)).detenerEstrategia(30L);
-            verify(accountingService, times(1)).closeStrategy(
-                    eq(inst.getWalletAsociada()), eq(30L));
+            verify(paperTradingService).liquidar(30L);
+            verify(runtimeCoordinator).detenerEstrategia(30L);
         }
 
         @Test
-        @DisplayName("✓ No debe cerrar contabilidad si la instancia ya está TERMINADA")
-        void should_not_close_accounting_when_already_terminada() {
-            InstanciaEstrategia inst = crearInstanciaTest(30L, EstadoEstrategia.TERMINADA);
-            doReturn(Optional.of(inst)).when(instanciaRepo).findByIdWithLock(30L);
+        @DisplayName("✓ Si no se puede liquidar (sin precio) el proceso sigue vigilando los stops (#174)")
+        void should_keep_process_when_liquidation_fails() {
+            doThrow(new com.bottrading.shared.exceptions.DataFetchException("sin red"))
+                    .when(paperTradingService).liquidar(30L);
 
-            lifecycleService.terminarEstrategia(30L);
+            org.junit.jupiter.api.Assertions.assertThrows(com.bottrading.shared.exceptions.DataFetchException.class,
+                    () -> lifecycleService.terminarEstrategia(30L));
 
-            verify(runtimeCoordinator, times(1)).detenerEstrategia(30L);
-            verify(accountingService, never()).closeStrategy(anyLong(), anyLong());
-        }
-
-        @Test
-        @DisplayName("✓ No debe cerrar contabilidad si la instancia no existe con lock")
-        void should_not_close_accounting_when_not_found() {
-            doReturn(Optional.empty()).when(instanciaRepo).findByIdWithLock(anyLong());
-
-            lifecycleService.terminarEstrategia(99L);
-
-            verify(runtimeCoordinator, times(1)).detenerEstrategia(99L);
-            verify(accountingService, never()).closeStrategy(anyLong(), anyLong());
-        }
-
-        @Test
-        @DisplayName("✓ Debe terminar instancias detenidas también (no solo activas)")
-        void should_terminate_detenida_instances_too() {
-            InstanciaEstrategia inst = crearInstanciaTest(31L, EstadoEstrategia.DETENIDA);
-            doReturn(Optional.of(inst)).when(instanciaRepo).findByIdWithLock(31L);
-
-            lifecycleService.terminarEstrategia(31L);
-
-            verify(accountingService, times(1)).closeStrategy(anyLong(), eq(31L));
+            verify(runtimeCoordinator, never()).detenerEstrategia(anyLong());
         }
     }
 
@@ -423,7 +401,7 @@ class StrategyLifecycleApplicationServiceTest {
 
             verify(runtimeCoordinator, times(1)).detenerEstrategia(1L);
             verify(runtimeCoordinator, times(1)).detenerEstrategia(2L);
-            verify(accountingService, times(2)).closeStrategy(anyLong(), anyLong());
+            verify(paperTradingService, times(2)).liquidar(anyLong());
         }
 
         @Test
@@ -434,7 +412,7 @@ class StrategyLifecycleApplicationServiceTest {
             lifecycleService.terminarTodas();
 
             verify(runtimeCoordinator, never()).detenerEstrategia(anyLong());
-            verify(accountingService, never()).closeStrategy(anyLong(), anyLong());
+            verify(paperTradingService, never()).liquidar(anyLong());
         }
     }
 
@@ -535,8 +513,8 @@ class StrategyLifecycleApplicationServiceTest {
 
             lifecycleService.terminarEstrategia(10L);
 
-            org.mockito.InOrder order = org.mockito.Mockito.inOrder(accountingService, runtimeCoordinator);
-            order.verify(accountingService).closeStrategy(1L, 10L);
+            org.mockito.InOrder order = org.mockito.Mockito.inOrder(paperTradingService, runtimeCoordinator);
+            order.verify(paperTradingService).liquidar(10L);
             order.verify(runtimeCoordinator).detenerEstrategia(10L);
         }
 
@@ -646,7 +624,7 @@ class StrategyLifecycleApplicationServiceTest {
                 org.junit.jupiter.api.Assertions.assertThrows(
                         com.bottrading.shared.exceptions.ValidationException.class, op);
             }
-            verify(accountingService, never()).closeStrategy(anyLong(), anyLong());
+            verify(paperTradingService, never()).liquidar(anyLong());
             verify(runtimeCoordinator, never()).detenerEstrategia(anyLong());
         }
 
