@@ -439,23 +439,25 @@ def _signals_con_reconexion(monkeypatch, capsys, sembrados, conexiones, open_pos
                                          signal_mode=mode, open_position=open_position))
     senales = [json.loads(ln.split("\t", 1)[1]) for ln in capsys.readouterr().out.splitlines()
                if ln.startswith("SIGNAL")]
-    return [(s["action"], s["timestamp"] // MINUTE_MS) for s in senales]
+    return [(s["action"], s["timestamp"] // MINUTE_MS) for s in senales], [s.get("occurred_at") for s in senales]
 
 
 def test_no_se_reentra_en_la_vela_perdida_en_la_que_salto_el_stop(monkeypatch, capsys):
     """Tras reconectar, el REST ya da la vela 2 por cerrada y su mensaje de cierre llega después del sembrado."""
-    senales = _signals_con_reconexion(
+    senales, saltadas = _signals_con_reconexion(
         monkeypatch, capsys, [[_vela(1)], [_vela(1), _vela(2, low=94.0)]],
         [[_tick(2000, False)], [_tick(2000, True), _tick(3000, True)]], {"stop": 95.0, "take_profit": 110.0})
 
     assert senales == [("SELL", 2), ("BUY", 3)]
+    # solo la salida que pasó sin mirar dice cuándo saltó: Java cierra con esa fecha (#181)
+    assert saltadas == [2 * MINUTE_MS, None]
 
 
 # ── Al reconectar, el rango anterior a la entrada no cuenta, como en el backtest (#160) ──
 
 def test_al_reconectar_no_salta_el_stop_por_el_rango_de_la_vela_de_entrada(monkeypatch, capsys):
     """Compra al cierre de la vela 2: su mínimo es anterior a la compra. El de la 3, perdida, sí cuenta."""
-    senales = _signals_con_reconexion(
+    senales, _ = _signals_con_reconexion(
         monkeypatch, capsys, [[_vela(1)], [_vela(1), _vela(2, low=94.0), _vela(3, low=94.0)]],
         [[_tick(2000, True)], [_tick(4000, False)]])
 
@@ -464,7 +466,7 @@ def test_al_reconectar_no_salta_el_stop_por_el_rango_de_la_vela_de_entrada(monke
 
 
 def test_si_se_compro_a_la_apertura_el_rango_de_esa_vela_si_cuenta_al_reconectar(monkeypatch, capsys):
-    senales = _signals_con_reconexion(
+    senales, _ = _signals_con_reconexion(
         monkeypatch, capsys, [[_vela(1)], [_vela(1), _vela(2, low=94.0)]],
         [[_tick(1000, False), _tick(2000, False)], [_tick(3000, False)]], mode="open")
 

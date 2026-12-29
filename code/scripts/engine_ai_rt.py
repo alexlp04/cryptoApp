@@ -179,10 +179,12 @@ def _emit_signal(
     symbol: str, action: str, timeframe: str, new_row: dict,
     model_name: str, is_real: bool,
     levels: tuple[float, float] | None = None, reason: str = "SIGNAL",
+    occurred_at: int | None = None,
 ) -> None:
     """Formatea y emite la señal de trading por stdout para que Java la consuma.
 
     Un BUY lleva stop y objetivo (con ellos dimensiona Java); un SELL, el motivo (SIGNAL, STOP, TARGET).
+    occurred_at (ms UTC): solo en una salida que pasó sin que nadie mirase; Java la cierra con esa fecha.
     """
     signal = {
         "symbol": symbol,
@@ -197,6 +199,8 @@ def _emit_signal(
     if levels is not None:
         signal["stop_loss"] = levels[0]
         signal["take_profit"] = levels[1]
+    if occurred_at is not None:
+        signal["occurred_at"] = occurred_at
     print(build_signal_line(signal), flush=True)
     logger.info("SEÑAL %s ENVIADA: %s para %s a %s", model_name.upper(), action, symbol, signal["price"])
 
@@ -263,7 +267,8 @@ async def run_symbol(
     if watched is None:
         watched = {}
 
-    def emit_exit(price: float, reason: str, timestamp: int, candle_start: int) -> None:
+    def emit_exit(price: float, reason: str, timestamp: int, candle_start: int,
+                  occurred_at: int | None = None) -> None:
         """Cierra la posición abierta por stop u objetivo y se lo cuenta a Java.
 
         timestamp: cuándo saltó; candle_start: vela de la estrategia en la que ya no se reentra.
@@ -271,7 +276,7 @@ async def run_symbol(
         exit_action = "COVER" if tracker.side == "short" else "SELL"
         tracker.close(stopped_at=candle_start)
         _emit_signal(symbol, exit_action, timeframe, {"close": price, "timestamp": timestamp},
-                     model_name, is_real, reason=reason)
+                     model_name, is_real, reason=reason, occurred_at=occurred_at)
 
     async for event in kline_events(symbol, timeframe, df_buffer, buffer_size, fetch_recent_klines, watched):
         k, data = event.k, event.data
@@ -282,7 +287,8 @@ async def run_symbol(
             if hit is not None:
                 price, minute = hit
                 logger.warning("[%s] El stop se tocó sin que nadie mirase (minuto %s)", symbol, minute)
-                emit_exit(price, "STOP", minute, strategy_candle_start(df_buffer, int(k["t"]), minute))
+                emit_exit(price, "STOP", minute, strategy_candle_start(df_buffer, int(k["t"]), minute),
+                          occurred_at=minute)
 
             is_candle_closed = k["x"]
             new_row = {

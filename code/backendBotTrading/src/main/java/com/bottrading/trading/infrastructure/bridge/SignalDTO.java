@@ -19,6 +19,7 @@ public class SignalDTO {
     private BigDecimal stopLoss; // solo al abrir (BUY / SHORT): con él se dimensiona la posición
     private BigDecimal takeProfit;
     private String reason; // SIGNAL, STOP o TARGET
+    private Long occurredAt; // ms UTC; solo en una salida que pasó sin que nadie mirase
 
     public SignalDTO() {
         // Constructor vacío para serialización JSON
@@ -97,6 +98,15 @@ public class SignalDTO {
 
     public void setReason(String reason) {
         this.reason = reason;
+    }
+
+    public Long getOccurredAt() {
+        return occurredAt;
+    }
+
+    @JsonAlias("occurred_at")
+    public void setOccurredAt(Long occurredAt) {
+        this.occurredAt = occurredAt;
     }
 
     public String getTimeframe() {

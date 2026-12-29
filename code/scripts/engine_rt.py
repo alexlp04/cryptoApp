@@ -59,11 +59,13 @@ def _build_rt_signal(
     symbol: str, action: str, timeframe: str,
     raw_close: str, row: dict, is_real: bool,
     levels: tuple[float, float] | None = None, reason: str = "SIGNAL",
+    occurred_at: int | None = None,
 ) -> dict:
     """Construye el diccionario de señal para enviar a Java por stdout.
 
     Un BUY lleva el stop y el objetivo con los que Java dimensiona la posición; un SELL, el motivo
     (SIGNAL de la estrategia, STOP u TARGET si saltó una orden protectora).
+    occurred_at (ms UTC): solo en una salida que pasó sin que nadie mirase; Java la cierra con esa fecha.
     """
     signal = {
         "symbol": symbol,
@@ -77,6 +79,8 @@ def _build_rt_signal(
     if levels is not None:
         signal["stop_loss"] = str(Decimal(str(levels[0])))
         signal["take_profit"] = str(Decimal(str(levels[1])))
+    if occurred_at is not None:
+        signal["occurred_at"] = occurred_at
     return signal
 
 
@@ -111,7 +115,8 @@ async def run_symbol(
     if watched is None:
         watched = {}
 
-    def emit_exit(price: float, reason: str, timestamp: int, candle_start: int) -> None:
+    def emit_exit(price: float, reason: str, timestamp: int, candle_start: int,
+                  occurred_at: int | None = None) -> None:
         """Cierra la posición abierta por stop u objetivo y se lo cuenta a Java.
 
         timestamp: cuándo saltó; candle_start: vela de la estrategia en la que ya no se reentra.
@@ -120,7 +125,7 @@ async def run_symbol(
         exit_action = "COVER" if tracker.side == "short" else "SELL"
         tracker.close(stopped_at=candle_start)
         signal = _build_rt_signal(symbol, exit_action, timeframe, str(price), {"timestamp": timestamp},
-                                  is_real, reason=reason)
+                                  is_real, reason=reason, occurred_at=occurred_at)
         last_signal = (candle_start, exit_action)
         print(build_signal_line(signal), flush=True)
         logger.info("SEÑAL ENVIADA: %s (%s) para %s a precio %s", exit_action, reason, symbol, price)
@@ -136,7 +141,8 @@ async def run_symbol(
             if hit is not None:
                 price, minute = hit
                 logger.warning("[%s] El stop se tocó sin que nadie mirase (minuto %s)", symbol, minute)
-                emit_exit(price, "STOP", minute, strategy_candle_start(buffer, open_time, minute))
+                emit_exit(price, "STOP", minute, strategy_candle_start(buffer, open_time, minute),
+                          occurred_at=minute)
 
             # El primer mensaje tras (re)conectar no es una apertura real: se ignora como "nueva vela"
             new_candle = last_open_time is not None and open_time != last_open_time

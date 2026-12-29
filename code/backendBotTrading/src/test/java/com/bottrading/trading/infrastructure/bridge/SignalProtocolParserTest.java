@@ -10,6 +10,7 @@ import java.math.BigDecimal;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -309,6 +310,16 @@ class SignalProtocolParserTest {
             assertThat(dto.getTakeProfit().compareTo(new BigDecimal("110.5")), is(0));
         }
         assertThat(rt.getReason(), is("SIGNAL"));
+    }
+
+    @Test
+    @DisplayName("Un stop que saltó sin nadie mirando dice cuándo; las demás señales no (#181)")
+    void should_read_occurred_at_only_when_present() {
+        String base = "SIGNAL\t{\"symbol\":\"BTCUSDT\",\"action\":\"SELL\",\"price\":1,\"timestamp\":1";
+
+        assertEquals(1_800_000_000_000L,
+                parser.parseLineaLog(base + ",\"occurred_at\":1800000000000}", 1L).getOccurredAt());
+        assertNull(parser.parseLineaLog(base + "}", 1L).getOccurredAt());
     }
 
     @Test

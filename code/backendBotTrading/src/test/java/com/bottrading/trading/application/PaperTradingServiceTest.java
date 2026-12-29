@@ -19,6 +19,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -499,6 +500,28 @@ class PaperTradingServiceTest {
             paperTradingService.onSignal(10L, objetivo);
 
             assertThat(pos.getPrecioSalida(), is(new BigDecimal("31000.00000000")));
+        }
+
+        @Test
+        @DisplayName("✓ Un stop que saltó sin nadie mirando se cierra con su fecha; si no la trae, la actual (#181)")
+        void should_close_with_the_date_the_stop_was_hit() {
+            InstanciaEstrategia inst = crearInstanciaActivaTest(new BigDecimal("500"));
+            Posicion perdida = crearPosicionAbiertaTest(inst);
+            Posicion normal = crearPosicionAbiertaTest(inst);
+            when(instanciaRepo.findByIdWithLock(10L)).thenReturn(Optional.of(inst));
+            when(posicionRepo.findByInstanciaAndSimboloAndAbiertaTrue(any(), eq("BTCUSDT")))
+                    .thenReturn(Optional.of(perdida), Optional.of(normal));
+            Instant salto = Instant.parse("2026-12-20T03:04:00Z");
+            SignalDTO stop = crearSignalSELL();
+            stop.setReason("STOP");
+            stop.setOccurredAt(salto.toEpochMilli());
+            Instant antes = Instant.now();
+
+            paperTradingService.onSignal(10L, stop);
+            paperTradingService.onSignal(10L, crearSignalSELL());
+
+            assertThat(perdida.getFechaCierre(), is(salto));
+            assertThat(normal.getFechaCierre().isBefore(antes), is(false));
         }
 
         @Test

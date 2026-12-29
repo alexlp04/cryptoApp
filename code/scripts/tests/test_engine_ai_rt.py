@@ -532,6 +532,8 @@ def test_la_ia_no_sale_al_reconectar_por_el_rango_de_la_vela_de_entrada(monkeypa
 
     # y como el cierre de la 3 se perdió, al volver se predice otra vez y recompra (#181)
     assert [(s["action"], s["timestamp"]) for s in senales] == [("BUY", 120_000), ("SELL", 180_000), ("BUY", 240_000)]
+    # solo la salida que pasó sin mirar dice cuándo saltó: Java cierra con esa fecha (#181)
+    assert [s.get("occurred_at") for s in senales] == [None, 180_000, None]
 
 
 # ── Decodificación compartida con el backtest ───────────────────────────────
