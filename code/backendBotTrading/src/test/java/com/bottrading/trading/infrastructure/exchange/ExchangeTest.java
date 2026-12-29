@@ -1,0 +1,258 @@
+package com.bottrading.trading.infrastructure.exchange;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import com.bottrading.shared.exceptions.EnvironmentConfigException;
+import com.bottrading.shared.exceptions.ExchangeException;
+import com.bottrading.trading.application.port.out.ExchangePort;
+import com.bottrading.trading.application.port.out.ExchangePort.Estado;
+import com.bottrading.trading.application.port.out.ExchangePort.Orden;
+import com.sun.net.httpserver.HttpServer;
+
+/**
+ * Los mismos casos contra los dos exchanges: si uno se comporta distinto, cambiar de claves cambiaría lo que hace
+ * la app. El servidor de mentira contesta con el formato que documenta cada uno.
+ */
+@DisplayName("Exchanges: Bitvavo y Bit2Me se comportan igual")
+class ExchangeTest {
+
+    private static final String BITVAVO = "bitvavo";
+    private static final UUID ID = UUID.fromString("11111111-2222-3333-4444-555555555555");
+
+    private record Peticion(String metodo, String ruta, String cuerpo) {
+    }
+
+    private final List<Peticion> peticiones = new CopyOnWriteArrayList<>();
+    private HttpServer servidor;
+    private boolean bitvavo;
+    private boolean existe;
+    private String estadoOrden;
+    private int falloAlEnviar;
+
+    @BeforeEach
+    void arrancar() throws IOException {
+        existe = true;
+        falloAlEnviar = 0;
+        servidor = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        servidor.createContext("/", intercambio -> {
+            String cuerpo = new String(intercambio.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            String ruta = intercambio.getRequestURI().toString();
+            peticiones.add(new Peticion(intercambio.getRequestMethod(), ruta, cuerpo));
+            boolean envio = "POST".equals(intercambio.getRequestMethod());
+            int estado = envio && falloAlEnviar > 0 ? falloAlEnviar : 200;
+            String respuesta = estado == 200 ? responder(ruta) : error();
+            if (bitvavo && !existe && ruta.contains("/order?")) {
+                estado = 404;
+                respuesta = "{\"errorCode\":240,\"error\":\"No order found.\"}";
+            }
+            if (ruta.contains("ZZZ")) { // par que no existe
+                estado = bitvavo ? 400 : 200;
+                respuesta = bitvavo ? "{\"errorCode\":205,\"error\":\"market parameter is invalid.\"}" : "[]";
+            }
+            byte[] bytes = respuesta.getBytes(StandardCharsets.UTF_8);
+            intercambio.sendResponseHeaders(estado, bytes.length);
+            intercambio.getResponseBody().write(bytes);
+            intercambio.close();
+        });
+        servidor.start();
+    }
+
+    @AfterEach
+    void parar() {
+        servidor.stop(0);
+    }
+
+    private String error() {
+        return bitvavo ? "{\"errorCode\":216,\"error\":\"You do not have sufficient balance.\"}"
+                : "{\"statusCode\":412,\"message\":\"Not enough funds\",\"errorPayload\":{\"code\":\"NOT_ENOUGH_BALANCE\"}}";
+    }
+
+    private String responder(String ruta) {
+        if (bitvavo) {
+            if (ruta.contains("/markets")) {
+                return "{\"minOrderInBaseAsset\":\"0.0001\",\"minOrderInQuoteAsset\":\"5.00\",\"quantityDecimals\":8,"
+                        + "\"tickSize\":\"0.10\"}";
+            }
+            if (ruta.contains("/balance")) {
+                return "[{\"symbol\":\"EUR\",\"available\":\"37.5\",\"inOrder\":\"12.5\"}]";
+            }
+            return "{\"orderId\":\"abc\",\"status\":\"" + estadoOrden + "\",\"filledAmount\":\"0.0002\","
+                    + "\"filledAmountQuote\":\"9.02\",\"feePaid\":\"0.0225\",\"feeCurrency\":\"EUR\"}";
+        }
+        if (ruta.contains("/market-config")) {
+            return "[{\"minAmount\":0.0001,\"minOrderSize\":5,\"amountPrecision\":8,\"tickSize\":0.1}]";
+        }
+        if (ruta.contains("/balance")) {
+            return "[{\"currency\":\"EUR\",\"balance\":37.5,\"blockedBalance\":12.5}]";
+        }
+        String orden = "{\"id\":\"abc\",\"status\":\"" + estadoOrden + "\",\"filledAmount\":0.0002,\"cost\":9.02,"
+                + "\"feeAmount\":0.0225,\"feeCurrency\":\"EUR\"}";
+        if (ruta.contains("?clientOrderId=")) {
+            return existe ? "[" + orden + "]" : "[]";
+        }
+        return orden;
+    }
+
+    private ExchangePort conectar(String nombre) {
+        bitvavo = BITVAVO.equals(nombre);
+        estadoOrden = "filled";
+        String url = "http://127.0.0.1:" + servidor.getAddress().getPort();
+        return bitvavo ? new BitvavoExchange(url, "clave", "secreto") : new Bit2MeExchange(url, "clave", "secreto");
+    }
+
+    private List<Peticion> envios() {
+        return peticiones.stream().filter(p -> "POST".equals(p.metodo())).toList();
+    }
+
+    private static void igual(String esperado, BigDecimal real) {
+        assertEquals(0, new BigDecimal(esperado).compareTo(real), () -> esperado + " != " + real);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {BITVAVO, "bit2me"})
+    @DisplayName("Saldo libre, compra, venta y búsqueda dan lo mismo en los dos")
+    void operaciones(String nombre) {
+        ExchangePort exchange = conectar(nombre);
+
+        igual("37.5", exchange.saldos().get("EUR"));
+        Orden compra = exchange.comprar("BTC", new BigDecimal("9.0299"), ID);
+        assertEquals(Estado.EJECUTADA, compra.estado());
+        igual("0.0002", compra.unidades());
+        igual("9.02", compra.euros());
+        igual("0.0225", compra.comision());
+        assertTrue(envios().get(0).cuerpo().contains("\"9.02\""), "gasta euros, redondeados hacia abajo");
+        assertTrue(envios().get(0).cuerpo().contains(ID.toString()), "lleva nuestro id");
+
+        exchange.vender("BTC", new BigDecimal("0.000200009"), ID);
+        assertTrue(envios().get(1).cuerpo().contains("\"0.00020000\""), "nunca vende más de lo que hay");
+
+        assertEquals(compra, exchange.buscar("BTC", ID).orElseThrow());
+        existe = false;
+        assertTrue(exchange.buscar("BTC", ID).isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {BITVAVO, "bit2me"})
+    @DisplayName("El stop queda abierto en el exchange, con el precio ajustado al salto, y se puede cancelar")
+    void stop(String nombre) {
+        ExchangePort exchange = conectar(nombre);
+        estadoOrden = bitvavo ? "awaitingTrigger" : "inactive";
+
+        Orden stop = exchange.ponerStop("BTC", new BigDecimal("0.0002"), new BigDecimal("40000.17"), ID);
+
+        assertEquals(Estado.ABIERTA, stop.estado());
+        String cuerpo = envios().get(0).cuerpo();
+        assertTrue(cuerpo.contains(bitvavo ? "\"triggerAmount\":\"40000.1\"" : "\"stopPrice\":\"40000.1\""), cuerpo);
+        assertTrue(bitvavo || cuerpo.contains("\"price\":\"38000.0\""), cuerpo);
+
+        exchange.cancelar("BTC", ID);
+        Peticion borrado = peticiones.get(peticiones.size() - 1);
+        assertEquals("DELETE", borrado.metodo());
+        assertTrue(borrado.ruta().contains("abc"), borrado.ruta());
+        estadoOrden = bitvavo ? "canceled" : "cancelled";
+        assertEquals(Estado.CANCELADA, exchange.buscar("BTC", ID).orElseThrow().estado());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {BITVAVO, "bit2me"})
+    @DisplayName("Si se pierde la respuesta, busca la orden en vez de repetirla")
+    void respuestaPerdida(String nombre) {
+        ExchangePort exchange = conectar(nombre);
+        BigDecimal euros = BigDecimal.TEN;
+        falloAlEnviar = 503;
+
+        assertEquals(Estado.EJECUTADA, exchange.comprar("BTC", euros, ID).estado());
+        assertEquals(1, envios().size());
+
+        existe = false;
+        ExchangeException e = assertThrows(ExchangeException.class, () -> exchange.comprar("BTC", euros, ID));
+        assertTrue(e.isIncierta(), "no se sabe si compró");
+        assertEquals(2, envios().size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {BITVAVO, "bit2me"})
+    @DisplayName("Un rechazo es definitivo, y por debajo del mínimo ni se envía")
+    void rechazos(String nombre) {
+        ExchangePort exchange = conectar(nombre);
+        BigDecimal poco = new BigDecimal("4.99");
+        BigDecimal migaja = new BigDecimal("0.00009");
+        assertThrows(ExchangeException.class, () -> exchange.comprar("BTC", poco, ID));
+        assertThrows(ExchangeException.class, () -> exchange.vender("BTC", migaja, ID));
+        assertThrows(ExchangeException.class, () -> exchange.ponerStop("ZZZ", BigDecimal.TEN, BigDecimal.TEN, ID));
+        assertEquals(0, envios().size());
+
+        falloAlEnviar = bitvavo ? 400 : 412;
+        ExchangeException e = assertThrows(ExchangeException.class, () -> exchange.comprar("BTC", BigDecimal.TEN, ID));
+        assertFalse(e.isIncierta());
+        assertTrue(e.getMessage().contains(bitvavo ? "216" : "NOT_ENOUGH_BALANCE"), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("Las firmas coinciden con los ejemplos que publica cada exchange")
+    void firmas() {
+        assertEquals("44d022723a20973a18f7ee97398b9fdd405d2d019c8d39e24b8cc0dcb39ca016",
+                new BitvavoExchange("", "", "").firmar("k", "bitvavo", 1548172481125L, "POST", "/v2/order",
+                        "{\"market\":\"BTC-EUR\",\"side\":\"buy\",\"price\":\"5000\",\"amount\":\"1.23\","
+                                + "\"orderType\":\"limit\"}").get("Bitvavo-Access-Signature"));
+        Bit2MeExchange bit2me = new Bit2MeExchange("", "", "");
+        String secreto = "example_secret_do_not_use_in_production";
+        assertEquals("IgazRn9MPHcJjAfhrVHzI46U9iIDb7qbXYcTIN+9vrktJ6M4rET7WH+wasF+/8Thp9tzjkWaFCL8ASSzlY4D8g==",
+                bit2me.firmar("k", secreto, 1687155308L, "GET", "/v1/trading/wallet/balance", null)
+                        .get("api-signature"));
+        assertEquals("TnwJpXmBNukFWneZrjQk+SCRk9Ck13B2oK7kSpnKEpdQajo9l9pn5sUnwIQcsguFmFBHDGwS2aOjXlMnKSIyXQ==",
+                bit2me.firmar("k", secreto, 1687155308L, "POST", "/v1/trading/order",
+                        "{\"side\":\"buy\",\"symbol\":\"BTC/EUR\",\"price\":\"50000\",\"amount\":\"0.01\","
+                                + "\"orderType\":\"limit\"}").get("api-signature"));
+    }
+
+    @Test
+    @DisplayName("El fichero de claves decide el exchange, y tiene que ser privado")
+    void fichero(@TempDir Path carpeta) throws IOException {
+        Path fichero = carpeta.resolve("exchange.properties");
+        ExchangeFactory fabrica = new ExchangeFactory(fichero);
+        assertThrows(EnvironmentConfigException.class, fabrica::conectar);
+
+        escribir(fichero, "exchange=Bitvavo\nkey=k\nsecret=s\n");
+        assertInstanceOf(BitvavoExchange.class, fabrica.conectar());
+        escribir(fichero, "exchange=bit2me\nkey=k\nsecret=s\n");
+        assertInstanceOf(Bit2MeExchange.class, fabrica.conectar());
+        escribir(fichero, "exchange=otro\nkey=k\nsecret=mi-secreto\n");
+        String mensaje = assertThrows(EnvironmentConfigException.class, fabrica::conectar).getMessage();
+        assertFalse(mensaje.contains("mi-secreto"));
+        escribir(fichero, "exchange=bitvavo\nkey=k\nsecret=\n");
+        assertThrows(EnvironmentConfigException.class, fabrica::conectar);
+
+        escribir(fichero, "exchange=bitvavo\nkey=k\nsecret=s\n");
+        Files.setPosixFilePermissions(fichero, PosixFilePermissions.fromString("rw-r--r--"));
+        assertThrows(EnvironmentConfigException.class, fabrica::conectar);
+    }
+
+    private static void escribir(Path fichero, String texto) throws IOException {
+        Files.writeString(fichero, texto);
+        Files.setPosixFilePermissions(fichero, PosixFilePermissions.fromString("rw-------"));
+    }
+}

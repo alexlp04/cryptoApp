@@ -55,7 +55,7 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (603 tests)
+mvn test          # JUnit + H2 (613 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
@@ -225,9 +225,16 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
   liquidación ni funding; vende a mercado con slippage en contra. Un giro (cerrar un largo y abrir un corto en la
   misma vela) son dos señales seguidas. No se admiten con `execution="limit"`. En el modo IA, la predicción -1 abre
   el corto y la 1 lo cubre.
-- No existe modo real: `trade -r` y `iniciarTradeRT(isReal=true)` se rechazan porque no hay adaptador de exchange.
-  Una orden «real» sin él sería una simulación con otro nombre. Cuando haya adaptador, va detrás de un puerto de
-  ejecución y `PaperTradingService` pasa a ser una de sus implementaciones.
+- No existe modo real: `trade -r` y `iniciarTradeRT(isReal=true)` se rechazan porque el adaptador
+  de exchange aún no está conectado a la ejecución. `ExchangePort` (Bitvavo y Bit2Me, pares contra el euro) sabe leer saldos
+  y mínimos y poner, buscar y cancelar órdenes, pero hoy solo lo usa el comando `exchange`, que no opera. Falta: que
+  `PaperTradingService` y la ejecución real compartan puerto, el stop en el exchange, cuadrar saldos al arrancar y límites.
+- **El exchange lo decide el fichero de claves** (`CRYPTOAPP_EXCHANGE_FILE`, por defecto `~/.config/cryptoapp/exchange.properties`,
+  0600: `exchange`, `key`, `secret`). Los dos adaptadores deben comportarse igual (`ExchangeTest` pasa los mismos casos a
+  ambos). Una orden cuya respuesta se pierde se busca por su id, nunca se repite a ciegas. Diferencia que queda: el stop de
+  Bit2Me vende con un límite un 5 % por debajo, porque no tiene stop a mercado.
+- **Velas para operar en euros:** Binance en EUR (`BTCEUR`), no en USDT. Con la ruptura (2023-2026) las operaciones con
+  velas de Binance EUR coinciden en un 91 % con las de Bitvavo EUR; con USDT, en un 76 %. Importa la moneda, no el exchange.
 
 ## Seguridad (decisiones que no deben deshacerse)
 

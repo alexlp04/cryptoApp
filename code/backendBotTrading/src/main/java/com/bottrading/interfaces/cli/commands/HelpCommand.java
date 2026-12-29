@@ -20,6 +20,7 @@ public final class HelpCommand implements CliCommand {
                 -----------------------------------------------------
                  [USUARIO]  signup, login, logout
                  [WALLETS]  mkpwallet <nombre>, lw
+                 [EXCHANGE] exchange                  (comprueba las claves; solo lee, no opera)
                  [DATOS]    fetch -tf <tf> -coins <coin1> [coin2...] [-d <dias>]
                             fetch <coin> <tf> [-d <dias>] [--detect-gaps]
                  [IA]       train -model <modelo> -tf <tf> -coins <coin> [-strategy <nombre>] [-d <dias>] [-params k=v,...]
