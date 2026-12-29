@@ -53,6 +53,30 @@ public class Posicion extends BaseEntity {
     @Column(name = "fecha_cierre")
     private Instant fechaCierre;
 
+    // Solo en posiciones reales. El id de cada orden se guarda antes de enviarla (ver RealTradingService).
+
+    /** Dónde se abrió: con las claves de otro exchange sus órdenes no aparecen. */
+    @Column(length = 20)
+    private String exchange;
+
+    /** Compra que abre la posición. Mientras {@code unidades} sea null no se sabe si se ha ejecutado. */
+    @Column(name = "orden_entrada", length = 36)
+    private String ordenEntrada;
+
+    @Column(name = "orden_stop", length = 36)
+    private String ordenStop;
+
+    /** Si no es null hay que vender la posición, aunque la orden aún no se haya enviado. */
+    @Column(name = "orden_salida", length = 36)
+    private String ordenSalida;
+
+    @Column(name = "unidades_vendidas", precision = 24, scale = 8)
+    private BigDecimal unidadesVendidas;
+
+    /** Euros cobrados menos pagados, comisiones incluidas: al vender todo es el PnL. */
+    @Column(name = "flujo_euros", precision = 20, scale = 8)
+    private BigDecimal flujoEuros;
+
     @ManyToOne
     private InstanciaEstrategia instancia;
 
@@ -168,4 +192,51 @@ public class Posicion extends BaseEntity {
         this.comisiones = comisiones;
     }
 
+    public String getExchange() {
+        return exchange;
+    }
+
+    public void setExchange(String exchange) {
+        this.exchange = exchange;
+    }
+
+    public String getOrdenEntrada() {
+        return ordenEntrada;
+    }
+
+    public void setOrdenEntrada(String ordenEntrada) {
+        this.ordenEntrada = ordenEntrada;
+    }
+
+    public String getOrdenStop() {
+        return ordenStop;
+    }
+
+    public void setOrdenStop(String ordenStop) {
+        this.ordenStop = ordenStop;
+    }
+
+    public String getOrdenSalida() {
+        return ordenSalida;
+    }
+
+    public void setOrdenSalida(String ordenSalida) {
+        this.ordenSalida = ordenSalida;
+    }
+
+    public BigDecimal getUnidadesVendidas() {
+        return unidadesVendidas;
+    }
+
+    public void setUnidadesVendidas(BigDecimal unidadesVendidas) {
+        this.unidadesVendidas = unidadesVendidas;
+    }
+
+    public BigDecimal getFlujoEuros() {
+        return flujoEuros;
+    }
+
+    public void setFlujoEuros(BigDecimal flujoEuros) {
+        this.flujoEuros = flujoEuros;
+    }
 }

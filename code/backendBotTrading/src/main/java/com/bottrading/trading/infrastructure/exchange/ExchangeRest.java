@@ -33,8 +33,9 @@ abstract class ExchangeRest implements ExchangePort {
     private static final Duration TIMEOUT = Duration.ofSeconds(15);
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    /** Uno para todas las conexiones: cada HttpClient tiene su propio hilo. */
+    private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
 
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
     private final String url;
     private final String clave;
     private final String secreto;
@@ -164,7 +165,7 @@ abstract class ExchangeRest implements ExchangePort {
         }
         cabeceras.forEach(peticion::header);
         try {
-            HttpResponse<String> respuesta = http.send(peticion.build(), BodyHandlers.ofString());
+            HttpResponse<String> respuesta = HTTP.send(peticion.build(), BodyHandlers.ofString());
             int estado = respuesta.statusCode();
             if (estado >= 500) {
                 throw new ExchangeException(nombre() + " no responde bien (HTTP " + estado + ")", cambiaAlgo, null);

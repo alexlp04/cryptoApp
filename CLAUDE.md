@@ -55,7 +55,7 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (613 tests)
+mvn test          # JUnit + H2 (628 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
@@ -225,10 +225,18 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
   liquidación ni funding; vende a mercado con slippage en contra. Un giro (cerrar un largo y abrir un corto en la
   misma vela) son dos señales seguidas. No se admiten con `execution="limit"`. En el modo IA, la predicción -1 abre
   el corto y la 1 lo cubre.
-- No existe modo real: `trade -r` y `iniciarTradeRT(isReal=true)` se rechazan porque el adaptador
-  de exchange aún no está conectado a la ejecución. `ExchangePort` (Bitvavo y Bit2Me, pares contra el euro) sabe leer saldos
-  y mínimos y poner, buscar y cancelar órdenes, pero hoy solo lo usa el comando `exchange`, que no opera. Falta: que
-  `PaperTradingService` y la ejecución real compartan puerto, el stop en el exchange, cuadrar saldos al arrancar y límites.
+- **Modo real: escrito, apagado y sin probar con dinero.** `cryptoapp.real.max-euros` (`CRYPTOAPP_REAL_MAX_EUROS`) vale 0 y así ninguna
+  estrategia real se crea ni arranca; encendido es el tope entre todas. Ni `trade -r` ni la API permiten lanzarla todavía. Falta una
+  orden real mínima, hecha por el usuario, y avisos.
+- `SignalRouter` manda las señales de una estrategia `esReal` a `RealTradingService` y el resto a `PaperTradingService`; las reglas de
+  tamaño son las mismas (`PaperTradingService.dimensionar`). Solo largos y pares `*EUR`. En real, precio, unidades y comisión son los del
+  exchange. Lo que no debe deshacerse (`RealTradingServiceTest` lo comprueba con un exchange falso):
+  - El id de cada orden se confirma en la base de datos **antes** de enviarla y nunca se habla con el exchange dentro de una transacción.
+  - `avanzar` continúa una posición desde cualquier punto; `vigilar` lo repite cada 30 s, también con la estrategia en pausa.
+  - El stop vive en el exchange. Para vender se cancela antes, y se mira si ya había saltado.
+  - Una compra que falla se anula, no se reintenta a otro precio; una venta se reintenta hasta que sale.
+  - Al arrancar o reanudar se comparan euros, monedas y órdenes con el exchange; si no cuadran, la estrategia queda DETENIDA.
+  - Con `cryptoapp.real.max-perdida` (10 €) perdidos, la estrategia no vuelve a comprar.
 - **El exchange lo decide el fichero de claves** (`CRYPTOAPP_EXCHANGE_FILE`, por defecto `~/.config/cryptoapp/exchange.properties`,
   0600: `exchange`, `key`, `secret`). Los dos adaptadores deben comportarse igual (`ExchangeTest` pasa los mismos casos a
   ambos). Una orden cuya respuesta se pierde se busca por su id, nunca se repite a ciegas. Diferencia que queda: el stop de

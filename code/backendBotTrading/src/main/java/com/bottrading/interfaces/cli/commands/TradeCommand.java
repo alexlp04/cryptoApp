@@ -37,8 +37,8 @@ public final class TradeCommand implements CliCommand {
         }
 
         if (args.isReal()) {
-            // Una orden real necesita un adaptador de exchange; sin él sería una simulación con otro nombre.
-            context.println().accept("El modo real (-r) no está disponible: no hay ningún exchange conectado. "
+            // La ejecución real existe (RealTradingService), pero no se ofrece hasta probarla con una orden mínima.
+            context.println().accept("El modo real (-r) todavía no está disponible. "
                     + "Usa -v para operar en paper trading.");
             return;
         }

@@ -20,7 +20,7 @@ import com.bottrading.trading.application.port.out.ExchangePort;
  * otro es cambiar ese fichero. Se lee en cada conexión y las claves no salen nunca en un mensaje.
  */
 @Component
-public class ExchangeFactory {
+public class ExchangeFactory implements ExchangePort.Conexion {
 
     private final Path fichero;
 
@@ -28,6 +28,7 @@ public class ExchangeFactory {
         this.fichero = fichero;
     }
 
+    @Override
     public ExchangePort conectar() {
         Properties p = new Properties();
         try {
