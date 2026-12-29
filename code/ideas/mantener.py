@@ -2,7 +2,5 @@
 
 
 class Idea:
-    NOMBRE = "mantener"
-
     def posiciones(self, panel):
         return panel.close.notna() / len(panel.close.columns)

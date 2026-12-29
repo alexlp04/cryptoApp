@@ -139,15 +139,11 @@ def test_un_peso_fuera_de_0_a_1_es_un_error(peso):
 # ── mirar el futuro ──────────────────────────────────────────────────────────
 
 class _Adivina:
-    NOMBRE = "adivina"
-
     def posiciones(self, panel):
         return (panel.close.shift(-1) > panel.close).astype(float) / 3
 
 
 class _MediaCentrada:
-    NOMBRE = "media centrada"
-
     def posiciones(self, panel):
         return (panel.close > panel.close.rolling(21, center=True).mean()).astype(float) / 3
 
@@ -159,8 +155,6 @@ def test_una_idea_que_mira_el_futuro_se_detecta(idea):
 
 class _AdivinaLosLunes:
     """Solo decide una vez por semana: cortar al azar casi nunca cae en la vela en la que mira."""
-
-    NOMBRE = "adivina los lunes"
 
     def posiciones(self, panel):
         sube = (panel.close.shift(-1) > panel.close).astype(float) / 3
@@ -265,8 +259,6 @@ def test_el_veredicto_no_cambia_entre_ejecuciones():
 # ── recorrido por años ───────────────────────────────────────────────────────
 
 class _Espia:
-    NOMBRE = "espía"
-
     def __init__(self):
         self.entrenos: list[pd.Timestamp] = []
         self.pedidos: list[pd.Timestamp] = []
@@ -440,20 +432,18 @@ def test_una_moneda_sin_velas_es_un_error_y_no_deja_copia(monkeypatch, tmp_path)
 # ── registro e informe ───────────────────────────────────────────────────────
 
 IDEA_PLANA = """
+# {nombre}
 class Idea:
-    NOMBRE = "{nombre}"
     def posiciones(self, panel):
         return panel.close * 0
 """
 IDEA_TRAMPOSA = """
 class Idea:
-    NOMBRE = "tramposa"
     def posiciones(self, panel):
         return (panel.close.shift(-1) > panel.close).astype(float) / 3
 """
 IDEA_ROTA = """
 class Idea:
-    NOMBRE = "rota"
     def posiciones(self, panel):
         raise RuntimeError("rota")
 """

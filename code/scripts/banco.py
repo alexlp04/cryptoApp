@@ -184,6 +184,9 @@ def simular(panel: Panel, posiciones: pd.DataFrame, stops: pd.DataFrame | None, 
 
     El stop se fija al entrar. Si el mínimo de una vela lo toca se sale a min(stop, apertura), y esa moneda
     queda fuera hasta que su peso pedido haya sido 0 en algún cierre.
+
+    shortcut: mantener un peso constante mientras los precios cambian no paga comisiones; si una idea vive de
+    reequilibrar en cada vela, hay que cobrárselo.
     """
     apertura, minimo, cierre = (t.to_numpy(float) for t in (panel.open, panel.low, panel.close))
     pedidos = np.nan_to_num(_tabla_de_la_idea(posiciones, panel))

@@ -6,8 +6,6 @@ CUANTAS = 5
 
 
 class Idea:
-    NOMBRE = "impulso"
-
     def posiciones(self, panel):
         subida = panel.close / panel.close.shift(VELAS) - 1
         pesos = pd.DataFrame(float("nan"), index=subida.index, columns=subida.columns)

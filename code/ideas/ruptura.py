@@ -21,8 +21,6 @@ def _operar(velas: pd.DataFrame) -> tuple[list[bool], list[float]]:
 
 
 class Idea:
-    NOMBRE = "ruptura"
-
     def posiciones(self, panel):
         return self._tabla(panel, 0) / len(panel.close.columns)
 
