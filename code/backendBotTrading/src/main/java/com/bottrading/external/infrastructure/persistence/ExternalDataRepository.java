@@ -117,8 +117,11 @@ public class ExternalDataRepository {
     public List<ResumenSerie> resumenSeries() {
         String porSerie = "SELECT nombre, MAX(fecha) AS ultima, COUNT(DISTINCT NULLIF(moneda, '')) AS monedas "
                 + "FROM dato_externo GROUP BY nombre ORDER BY nombre";
-        return jdbc.query(porSerie, (rs, n) -> resumenDe(rs.getString("nombre"),
-                rs.getDate("ultima").toLocalDate(), rs.getInt("monedas")));
+        // Se lee entera antes de pedir los valores: así no hacen falta dos conexiones a la vez.
+        return jdbc.queryForList(porSerie).stream()
+                .map(f -> resumenDe((String) f.get("nombre"), ((Date) f.get("ultima")).toLocalDate(),
+                        ((Number) f.get("monedas")).intValue()))
+                .toList();
     }
 
     private ResumenSerie resumenDe(String nombre, LocalDate ultimaFecha, int monedas) {
