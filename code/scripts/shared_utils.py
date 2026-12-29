@@ -507,15 +507,15 @@ def build_signal_line(signal: dict) -> str:
 HEARTBEAT_PREFIX: str = "HEARTBEAT\t"
 
 
-def build_heartbeat_line() -> str:
+def build_heartbeat_line(watched: dict[str, int]) -> str:
     """Construye una línea de heartbeat para stdout (canal RT).
     Java la usa como señal de vida: mientras lleguen heartbeats, el proceso
-    está sano aunque no emita señales. 
+    está sano aunque no emita señales. `watched_until` dice hasta cuándo (ms) se ha vigilado cada moneda.
     """
-    return HEARTBEAT_PREFIX + json.dumps({"type": "heartbeat"})
+    return HEARTBEAT_PREFIX + json.dumps({"type": "heartbeat", "watched_until": watched})
 
 
-async def emit_heartbeats(interval_seconds: float = 15.0) -> None:
+async def emit_heartbeats(watched: dict[str, int], interval_seconds: float = 15.0) -> None:
     """Task asíncrona que emite un heartbeat por stdout cada ``interval_seconds``.
     Debe lanzarse junto a los streams de símbolos para que el canal RT nunca
     quede en silencio durante operación sana.
@@ -524,7 +524,7 @@ async def emit_heartbeats(interval_seconds: float = 15.0) -> None:
 
     while True:
         await asyncio.sleep(interval_seconds)
-        print(build_heartbeat_line(), flush=True)
+        print(build_heartbeat_line(watched), flush=True)
 
 
 @lru_cache(maxsize=1)

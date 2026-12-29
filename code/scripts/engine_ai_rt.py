@@ -247,6 +247,7 @@ async def run_symbol(
     max_candles: int = 100,
     high_activity_test_mode: bool = False,
     open_position: dict | None = None,
+    watched: dict[str, int] | None = None,
 ) -> None:
     logger.info("Iniciando AI Stream para %s en %s", symbol, timeframe)
     strategy = load_strategy_by_path(strategy_path, capital, risk_per_trade)
@@ -259,6 +260,8 @@ async def run_symbol(
     consecutive_failures = 0
     warned_gap_at = -1
     tracker = PositionTracker(open_position)
+    if watched is None:
+        watched = {}
 
     def emit_exit(price: float, reason: str, timestamp: int) -> None:
         """Cierra la posición abierta por stop u objetivo y se lo cuenta a Java."""
@@ -267,7 +270,7 @@ async def run_symbol(
         _emit_signal(symbol, exit_action, timeframe, {"close": price, "timestamp": timestamp},
                      model_name, is_real, reason=reason)
 
-    async for event in kline_events(symbol, timeframe, df_buffer, buffer_size, fetch_recent_klines):
+    async for event in kline_events(symbol, timeframe, df_buffer, buffer_size, fetch_recent_klines, watched):
         k, data = event.k, event.data
         try:
             # Velas que se cerraron mientras el stream estaba caído: en ellas nadie vigiló el stop.
@@ -389,6 +392,7 @@ def main() -> None:
             is_real=payload.get("is_real", False),
             high_activity_test_mode=high_activity_test_mode,
             open_positions=payload.get("open_positions") or {},
+            watched_until=payload.get("watched_until") or {},
         ))
     except Exception as e:
         logger.critical("Fallo catastrofico en el motor IA: %s", str(e), exc_info=True)
@@ -404,15 +408,18 @@ async def run_all(
     is_real: bool,
     high_activity_test_mode: bool = False,
     open_positions: dict | None = None,
+    watched_until: dict | None = None,
 ) -> None:
+    # Lo comparten los streams, que la actualizan, y el latido, que se la cuenta a Java.
+    watched = {symbol: int(ms) for symbol, ms in (watched_until or {}).items()}
     tasks = [
         run_symbol(sym, timeframe, strategy_path, model_name, capital, risk_per_trade, is_real,
                    high_activity_test_mode=high_activity_test_mode,
-                   open_position=(open_positions or {}).get(sym))
+                   open_position=(open_positions or {}).get(sym), watched=watched)
         for sym in symbols
     ]
     # Heartbeat de liveness: mantiene vivo el canal RT aunque no haya señales.
-    tasks.append(emit_heartbeats())
+    tasks.append(emit_heartbeats(watched))
     await asyncio.gather(*tasks)
 
 if __name__ == "__main__":

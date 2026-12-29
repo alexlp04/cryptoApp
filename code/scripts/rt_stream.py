@@ -56,10 +56,20 @@ def _parse(msg: str | bytes) -> tuple[dict, dict] | None:
     return data, k
 
 
+def _watched_time(data: dict, k: dict, timeframe: str) -> int:
+    """Hasta cuándo queda vigilado el precio con este mensaje: su hora y, si cierra la vela, como poco su final."""
+    hour = int(data.get("E") or k["t"])
+    if k["x"]:
+        hour = max(hour, int(k["t"]) + shared_utils.INTERVAL_MS.get(timeframe, 0))
+    return hour
+
+
 async def kline_events(
-    symbol: str, timeframe: str, buffer: Any, seed_limit: int, fetch: Any,
+    symbol: str, timeframe: str, buffer: Any, seed_limit: int, fetch: Any, watched: dict[str, int],
 ) -> AsyncIterator[KlineEvent]:
-    """Genera los mensajes de vela de `symbol` para siempre, reconectando solo y sembrando el buffer."""
+    """Genera los mensajes de vela de `symbol` para siempre, reconectando solo y sembrando el buffer.
+
+    En `watched[symbol]` apunta hasta cuándo se ha vigilado el precio, cuando el motor ya ha procesado el mensaje."""
     url = f"{shared_utils.WS_BASE_URL}/{symbol.lower().replace('/', '')}@kline_{timeframe}"
     retry_delay = INITIAL_RETRY_DELAY
     last_open_time: int | None = None  # vela del último mensaje; sobrevive a las reconexiones
@@ -104,6 +114,8 @@ async def kline_events(
                         unwatched_from = open_time
                     seeded = False  # las velas perdidas se entregan una sola vez
                     yield KlineEvent(data, k, missed)
+                    if not reseed_pending:
+                        watched[symbol] = _watched_time(data, k, timeframe)
             logger.warning("Stream de %s cerrado por el servidor; reconectando en %.0fs", symbol, retry_delay)
         except TimeoutError:
             logger.warning("Stream de %s sin datos en %.0fs; reconectando", symbol, STALE_AFTER_SECONDS)

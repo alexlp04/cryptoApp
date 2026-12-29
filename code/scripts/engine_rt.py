@@ -90,6 +90,7 @@ async def run_symbol(
     max_candles: int = 100,
     signal_mode: str = "close",
     open_position: dict | None = None,
+    watched: dict[str, int] | None = None,
 ) -> None:
     """Procesa stream kline de un simbolo y emite senales al runtime Java.
 
@@ -107,6 +108,8 @@ async def run_symbol(
     consecutive_errors = 0
     warned_gap_at: int | None = None
     tracker = PositionTracker(open_position)
+    if watched is None:
+        watched = {}
 
     def emit_exit(price: float, reason: str, candle: dict) -> None:
         """Cierra la posición abierta por stop u objetivo y se lo cuenta a Java."""
@@ -118,7 +121,7 @@ async def run_symbol(
         print(build_signal_line(signal), flush=True)
         logger.info("SEÑAL ENVIADA: %s (%s) para %s a precio %s", exit_action, reason, symbol, price)
 
-    async for event in kline_events(symbol, timeframe, buffer, buffer_len, fetch_recent_klines):
+    async for event in kline_events(symbol, timeframe, buffer, buffer_len, fetch_recent_klines, watched):
         k = event.k
         try:
             # Velas que se cerraron mientras el stream estaba caído: en ellas nadie vigiló el stop.
@@ -232,6 +235,7 @@ def main() -> None:
             is_real=payload.get("is_real", False),
             signal_mode=payload.get("signal_mode", "close"),
             open_positions=payload.get("open_positions") or {},
+            watched_until=payload.get("watched_until") or {},
         ))
     except Exception as e:
         logger.critical("Fallo catastrofico en el motor: %s", str(e), exc_info=True)
@@ -246,8 +250,11 @@ async def run_all(
     is_real: bool,
     signal_mode: str = "close",
     open_positions: dict | None = None,
+    watched_until: dict | None = None,
 ) -> None:
     """Lanza un task por simbolo y mantiene el proceso vivo mientras haya streams."""
+    # Lo comparten los streams, que la actualizan, y el latido, que se la cuenta a Java.
+    watched = {symbol: int(ms) for symbol, ms in (watched_until or {}).items()}
     tasks = [
         run_symbol(
             sym,
@@ -258,11 +265,12 @@ async def run_all(
             is_real,
             signal_mode=signal_mode,
             open_position=(open_positions or {}).get(sym),
+            watched=watched,
         )
         for sym in symbols
     ]
     # Heartbeat de liveness: mantiene vivo el canal RT aunque no haya señales.
-    tasks.append(emit_heartbeats())
+    tasks.append(emit_heartbeats(watched))
     await asyncio.gather(*tasks)
 
 if __name__ == "__main__":

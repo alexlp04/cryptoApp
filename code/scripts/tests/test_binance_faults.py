@@ -113,13 +113,15 @@ def test_si_el_rest_no_responde_el_sembrado_lo_dice_y_no_toca_el_buffer(monkeypa
 
 # ─────────────────────────── WebSocket: el stream ───────────────────────────
 
-async def _collect(n: int, ws_server: FakeWs, buffer: deque | None = None, timeout: float = 15.0):
+async def _collect(n: int, ws_server: FakeWs, buffer: deque | None = None, timeout: float = 15.0,
+                   watched: dict | None = None):
     """Recoge n eventos del stream real, metiendo cada vela en el buffer como hacen los motores."""
     buf = buffer if buffer is not None else deque(maxlen=500)
     events: list = []
 
     async def run() -> None:
-        async for event in rt_stream.kline_events("BTCUSDT", "1m", buf, 100, shared_utils.fetch_recent_klines):
+        async for event in rt_stream.kline_events("BTCUSDT", "1m", buf, 100, shared_utils.fetch_recent_klines,
+                                                  {} if watched is None else watched):
             shared_utils.upsert_candle(buf, {"timestamp": int(event.k["t"]), "open": 1.0, "high": 1.0,
                                              "low": 1.0, "close": 1.0, "volume": 1.0})
             events.append(event)
@@ -236,6 +238,30 @@ def test_si_el_rest_falla_al_resembrar_se_reintenta_en_la_siguiente_vela(monkeyp
     assert events[1].missed == []  # mismo tick de la vela 3: aún sin poder resembrar
     assert [c["timestamp"] for c in events[2].missed] == [BASE + 3 * MINUTE]  # la vela 4 lo reintenta y lo logra
     assert shared_utils.buffer_is_contiguous(buf, "1m")
+
+
+def test_la_hora_vigilada_se_apunta_cuando_el_motor_ya_ha_procesado_el_mensaje(monkeypatch):
+    watched: dict[str, int] = {}
+    vistas: list = []
+
+    async def main():
+        async with FakeWs([[Send(tick(0, closed=False)), Send(tick(0))]]) as ws:
+            monkeypatch.setattr(shared_utils, "WS_BASE_URL", ws.base_url)
+            stream = rt_stream.kline_events("BTCUSDT", "1m", deque(), 100,
+                                            shared_utils.fetch_recent_klines, watched)
+            for _ in range(2):
+                await anext(stream)
+                vistas.append(dict(watched))
+            task = asyncio.ensure_future(anext(stream))  # reanuda el generador: apunta el segundo mensaje
+            await asyncio.sleep(0.05)
+            task.cancel()
+
+    with _rest(monkeypatch):
+        asyncio.run(main())
+
+    # sin cerrar, la hora del mensaje (E); cerrada, como mínimo el final de la vela
+    assert vistas == [{}, {"BTCUSDT": BASE + 1000}]
+    assert watched == {"BTCUSDT": BASE + MINUTE}
 
 
 # ─────────────────────────── El motor, de punta a punta ───────────────────────────
