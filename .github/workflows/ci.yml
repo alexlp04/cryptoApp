@@ -127,3 +127,15 @@ jobs:
           -Dtest=SchemaMigrationMySqlIntegrationTest
           -Dintegration.db=true
           -DfailIfNoTests=false
+
+  rust:
+    name: Rust — fmt, clippy y tests del MCP
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: code/mcp
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked

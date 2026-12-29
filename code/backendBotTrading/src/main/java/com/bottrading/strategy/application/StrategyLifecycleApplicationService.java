@@ -91,7 +91,7 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
      */
     @SuppressWarnings("java:S107")
     @Override
-    public void iniciarTradeRT(String nombreEstra, String nombreModelo, String tf, List<String> coins,
+    public Long iniciarTradeRT(String nombreEstra, String nombreModelo, String tf, List<String> coins,
             boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, String signalMode,
             Long usuarioId) {
 
@@ -100,10 +100,11 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
             throw new ValidationException("El modo real no está disponible: no hay ningún exchange conectado.");
         }
 
-        InstanciaEstrategia instancia = tx.execute(status -> crearYActivarEstrategia(
-                nombreEstra, nombreModelo, tf, coins, isReal, walletId, risk, capital, signalMode, usuarioId));
+        InstanciaEstrategia instancia = Objects.requireNonNull(tx.execute(status -> crearYActivarEstrategia(
+                nombreEstra, nombreModelo, tf, coins, isReal, walletId, risk, capital, signalMode, usuarioId)));
 
-        lanzarRuntime(Objects.requireNonNull(instancia), coins);
+        lanzarRuntime(instancia, coins);
+        return instancia.getId();
     }
 
     /**

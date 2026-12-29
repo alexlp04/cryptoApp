@@ -14,7 +14,8 @@ git clone https://github.com/alexlp04/cryptoApp.git && cd cryptoApp/deploy
 cp env-example .env && nano .env                    # contraseñas largas y distintas
 mkdir -p secrets data/models data/results data/logs
 cp /ruta/a/model.key secrets/model.key && chmod 600 secrets/model.key
-openssl rand -hex 32 > secrets/api.token && chmod 600 secrets/api.token     # token de la API
+openssl rand -hex 32 > secrets/api.token && chmod 600 secrets/api.token     # token de consulta de la API
+openssl rand -hex 32 > secrets/api-control.token && chmod 600 secrets/api-control.token  # token para operar
 docker compose up -d --build
 ```
 La primera construcción tarda (Maven y paquetes Python); las siguientes aprovechan la caché. El usuario del
@@ -40,8 +41,10 @@ en marcha se reanudan solas** al arrancar (`CRYPTOAPP_AUTORESUME`): tanto tras u
 brusca (probado con `docker stop` y con `SIGKILL`). Las que pausaste a mano con `stop` se quedan pausadas. Una estrategia
 que ya estaba parada antes de actualizar a esta versión no tiene la marca y no se reanuda sola.
 
-## API de solo lectura
-Solo `GET`, JSON, con `Authorization: Bearer <token>` (salvo `/health`). Con un único token se ve todo, también las
+## API
+JSON, con `Authorization: Bearer <token>` (salvo `/health`). El token de consulta (`secrets/api.token`) solo sirve para los
+`GET`; el de control (`secrets/api-control.token`), también para operar. Si ese fichero está vacío (`: > secrets/api-control.token`),
+nadie puede operar por la API. Con cualquiera se ve todo, también las
 estrategias de todos los usuarios de la instalación.
 
 | Ruta | Qué devuelve |
@@ -54,12 +57,40 @@ estrategias de todos los usuarios de la instalación.
 | `/api/v1/strategies/{id}/ledger?limit=100` | movimientos contables |
 | `/api/v1/wallets` | wallets y saldos |
 
+| `POST /api/v1/wallets` | crea una wallet de papel: `{"usuario","nombre","saldo"}` |
+| `POST /api/v1/strategies` | lanza una estrategia en papel: `{"estrategia","modelo"?,"timeframe","simbolos","walletId","capital","riesgo"}` |
+| `POST /api/v1/strategies/{id}/stop` \| `/start` | la pausa o la reanuda |
+
+Terminar una estrategia (liquida sus posiciones) solo se hace en la CLI. El primer usuario también se crea en la CLI (`signup`).
+
 Prueba: `curl -H "Authorization: Bearer $(cat secrets/api.token)" http://127.0.0.1:8080/api/v1/strategies`.
 Fuera de Docker la API está apagada por defecto; se habilita con `SPRING_MAIN_WEBAPPLICATIONTYPE=servlet` y
 `CRYPTOAPP_API_TOKEN` (32+ caracteres; sin él la aplicación no arranca).
 
+## MCP: operar desde Claude
+`code/mcp` es un servidor MCP en Rust que traduce la API a herramientas. Habla por stdio, así que no abre ningún puerto. Un
+binario de unos 3 MB; se compila sin instalar Rust:
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -e CARGO_HOME=/tmp/cargo -v "$PWD/code/mcp:/src" -w /src rust:1-slim \
+  cargo build --release --locked
+```
+Registrarlo en Claude Code, en la misma máquina que la app (desde la raíz del repositorio):
+```bash
+claude mcp add --scope user cryptoapp \
+  -e CRYPTOAPP_API_CONTROL_TOKEN_FILE="$PWD/deploy/secrets/api-control.token" \
+  -- "$PWD/code/mcp/target/release/cryptoapp-mcp"
+```
+Para que solo pueda consultar, usa `CRYPTOAPP_API_TOKEN_FILE` con `api.token`: las herramientas de operar ni aparecen. Desde
+otro equipo, por SSH y sin abrir puertos:
+```bash
+claude mcp add --scope user cryptoapp -- ssh pi \
+  CRYPTOAPP_API_CONTROL_TOKEN_FILE=cryptoApp/deploy/secrets/api-control.token cryptoApp/code/mcp/target/release/cryptoapp-mcp
+```
+
 ## Seguridad
-- MySQL y la CLI no se ven desde la red. La API de solo lectura se publica solo en `127.0.0.1:8080` de la Pi y exige el
+- El token de control solo debe tenerlo quien pueda operar. Un asistente que lea webs o correos lleva como mucho el de consulta:
+  una página con instrucciones ocultas podría hacerle lanzar o parar estrategias.
+- MySQL y la CLI no se ven desde la red. La API se publica solo en `127.0.0.1:8080` de la Pi y exige el
   token (`Authorization: Bearer <contenido de secrets/api.token>`). Para verla desde el móvil usa una VPN (Tailscale o
   WireGuard) y no abras puertos en el router.
 - La app usa su propio usuario de MySQL, con permisos solo sobre `bottradingdb`; root solo existe dentro del contenedor.

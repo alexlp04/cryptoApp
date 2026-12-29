@@ -23,8 +23,8 @@ import com.bottrading.interfaces.api.ApiViews.Wallet;
 import lombok.RequiredArgsConstructor;
 
 /**
- * API REST de solo lectura para la UI y el móvil. Solo GET: no hay ninguna operación que cambie estado.
- * Con un único token todo es visible, también las estrategias de todos los usuarios de la instalación.
+ * Consultas de la API REST para la UI y el móvil. Solo GET: lo que cambia estado vive en {@link ApiControlController}.
+ * Con cualquiera de los tokens todo es visible, también las estrategias de todos los usuarios de la instalación.
  */
 @RestController
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
