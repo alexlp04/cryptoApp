@@ -65,7 +65,7 @@ estrategias de todos los usuarios de la instalación.
 | Ruta | Qué devuelve |
 |---|---|
 | `/api/v1/health` | `{"status":"UP"}` o 503 `DOWN` (sin token) |
-| `/api/v1/status` | estado, estrategias ACTIVAS y las que no tienen proceso |
+| `/api/v1/status` | estado, estrategias ACTIVAS y por qué es DOWN: sin proceso, monedas sin datos (5 min) o sin arrancar |
 | `/api/v1/strategies` | estrategias: estado, capital, riesgo abierto, nº de posiciones abiertas |
 | `/api/v1/strategies/{id}/positions?state=open\|closed&limit=100` | posiciones con lado, stop, objetivo, PnL y comisiones |
 | `/api/v1/strategies/{id}/pnl` | resultado neto, ganadas/perdidas, comisiones y serie acumulada para la curva |
@@ -133,7 +133,8 @@ claude mcp add --scope user cryptoapp -- ssh pi \
 - **Versiones de librerías:** el PC usa `requirements.txt` y la imagen `deploy/requirements.lock` (mismas versiones, con
   hashes). Si cambias una versión, regenera el bloqueo con `pip install uv && deploy/lock-requirements.sh` (un test
   falla si se desincronizan) y reentrena los modelos afectados.
-- **Healthcheck:** `/api/v1/health` da 503 si una estrategia ACTIVA se queda sin proceso, y Docker marca el contenedor como
+- **Healthcheck:** `/api/v1/health` da 503 si una estrategia ACTIVA se queda sin proceso o sin datos, o si una no consigue
+  reanudarse, y Docker marca el contenedor como
   `unhealthy` (`docker ps`), pero **no lo reinicia por sí solo**; para eso haría falta un vigilante aparte. Si el proceso
   Java muere, sí se reinicia.
 - **Probado en x86:** la imagen se ha construido y arrancado en x86. En arm64 las dependencias tienen rueda (comprobado

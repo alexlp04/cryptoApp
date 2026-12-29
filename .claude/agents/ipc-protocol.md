@@ -56,7 +56,7 @@ Para `engine_rt.py` y `engine_ai_rt.py`. Líneas UTF-8 en stdout, parseadas por
 | Prefijo | Efecto |
 |---|---|
 | `SIGNAL\t<json>` | Se deserializa a `SignalDTO`; requiere `symbol` y `action` no vacíos |
-| `HEARTBEAT` | Liveness; alimenta `RealtimeActivityTracker` (watchdog de inactividad) |
+| `HEARTBEAT` | Liveness (`RealtimeActivityTracker`) y `watched_until`: hasta qué hora se vigiló cada moneda (`RegistroVigilancia`) |
 | cualquier otra | Log `PYLOG`, se ignora |
 
 Tolerancia a fallos deliberada: JSON malformado se registra y se descarta, **no** aborta la
