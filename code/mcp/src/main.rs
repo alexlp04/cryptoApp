@@ -280,8 +280,10 @@ impl CryptoApp {
             .post("users", &json!({"nombre": u.nombre, "password": password}))
             .await;
         // Solo si la API lo rechaza: tras un corte puede que el usuario sí exista y esta sea su única contraseña.
-        if result.as_ref().is_err_and(|e| e.starts_with("HTTP 4")) {
-            let _ = fs::remove_file(&path);
+        if result.as_ref().is_err_and(|e| e.starts_with("HTTP 4"))
+            && let Err(e) = fs::remove_file(&path)
+        {
+            eprintln!("no se pudo borrar {}: {e}", path.display());
         }
         result.map(|body| {
             format!(
