@@ -307,7 +307,7 @@ public class StrategyRuntimeCoordinator {
             log.debug("Señal procesada correctamente: {} {}", signal.getAction(), signal.getSymbol());
             
         } catch (Exception e) {
-            log.warn("Fallo al procesar señal (será reintentada): {} - Error: {}", 
+            log.warn("Fallo al procesar señal: {} - Error: {}", 
                      signal.getSymbol(), e.getMessage());
             
             retryQueueService.enqueueFailedSignal(instancia.getId(), signal);
