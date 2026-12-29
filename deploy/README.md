@@ -71,6 +71,7 @@ estrategias de todos los usuarios de la instalación.
 | `/api/v1/strategies/{id}/pnl` | resultado neto, ganadas/perdidas, comisiones y serie acumulada para la curva |
 | `/api/v1/strategies/{id}/ledger?limit=100` | movimientos contables |
 | `/api/v1/wallets` | wallets y saldos |
+| `/api/v1/external` | datos externos: último valor de cada serie, cuántos titulares hay (sin su texto) y el error de cada fuente |
 
 | `POST /api/v1/wallets` | crea una wallet de papel: `{"usuario","nombre","saldo"}` |
 | `POST /api/v1/strategies` | lanza una estrategia en papel: `{"estrategia","modelo"?,"timeframe","simbolos","walletId","capital","riesgo"}` |
@@ -91,6 +92,10 @@ modelos pequeños; lo pesado, mejor en el PC. Las redes neuronales no funcionan 
 Prueba: `curl -H "Authorization: Bearer $(cat secrets/api.token)" http://127.0.0.1:8080/api/v1/strategies`.
 Fuera de Docker la API está apagada por defecto; se habilita con `SPRING_MAIN_WEBAPPLICATIONTYPE=servlet` y
 `CRYPTOAPP_API_TOKEN` (32+ caracteres; sin él la aplicación no arranca).
+
+### Datos externos
+El compose activa `CRYPTOAPP_EXTERNAL_DATA`: la app guarda cada noche (01:10 UTC) miedo y codicia, funding, VIX y el resto de
+series, y los titulares cada 4 horas. La primera descarga empieza a los 3 minutos de arrancar y trae desde 2017.
 
 ## MCP: operar desde Claude
 `code/mcp` es un servidor MCP en Rust que traduce la API a herramientas. Habla por stdio, así que no abre ningún puerto. Un

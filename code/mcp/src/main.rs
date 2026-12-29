@@ -210,6 +210,15 @@ impl CryptoApp {
     }
 
     #[tool(
+        description = "Datos externos guardados: por serie, su último valor y fecha; por fuente de titulares, cuántos hay \
+            (sin sus textos); y el error de cada fuente que falla",
+        annotations(read_only_hint = true)
+    )]
+    async fn datos_externos(&self) -> Result<String, String> {
+        self.get("external").await
+    }
+
+    #[tool(
         description = "Trabajos largos (velas, backtest, entrenar, optimizar) desde que arrancó la app, los más recientes primero; el resultado, con `trabajo`",
         annotations(read_only_hint = true)
     )]

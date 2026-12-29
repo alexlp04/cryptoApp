@@ -7,7 +7,7 @@ cada uno para evitar la confusión de que "todo es MessagePack binario".
 ## Canal 1 — Request/Response (batch): MessagePack framed
 
 Usado por: `fetch` (solo respuesta), `indicators`, `backtest`, `train`,
-`optimize`, y el envío de configuración inicial a los engines RT.
+`optimize`, los datos externos, y el envío de configuración inicial a los engines RT.
 
 Formato de cada mensaje, en ambos sentidos:
 
@@ -32,6 +32,22 @@ El envelope es un objeto con:
 MessagePack válidos. Rechaza con `ValueError` cualquier otra forma (JSON plano,
 msgpack sin frame, frame truncado, longitud inválida, envelope sin `payload`,
 versión no soportada). No hay rutas legacy.
+
+### Datos externos (`engine_external.py`)
+
+Petición `EXTERNAL_DATA_REQUEST`: `{"tipo": "series", "desde": "2017-01-01", "hasta": "2026-12-29"}` o `{"tipo": "titulares"}`.
+
+Respuesta `EXTERNAL_DATA_RESPONSE`:
+
+```
+{"status": "success",
+ "valores":   [[nombre, moneda, "YYYY-MM-DD", valor]],
+ "titulares": [[fuente, id_origen, publicado_ms, texto, respuestas]],
+ "errores":   {fuente: motivo}}
+```
+
+Una fuente que falla va en `errores` y lo demás vale. Si falla el motor entero, `status: "error"` y salida 1.
+La primera descarga de series ocupa varios MB.
 
 ## Canal 2 — Señales en tiempo real (streaming): NDJSON por líneas
 

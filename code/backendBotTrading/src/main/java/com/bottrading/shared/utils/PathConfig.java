@@ -8,6 +8,7 @@ import static com.bottrading.shared.utils.AppConstants.DIR_STRATEGIES;
 import static com.bottrading.shared.utils.AppConstants.EXTENSION_PYTHON;
 import static com.bottrading.shared.utils.AppConstants.FILE_ENGINE_AI_RT;
 import static com.bottrading.shared.utils.AppConstants.FILE_ENGINE_BACKTEST;
+import static com.bottrading.shared.utils.AppConstants.FILE_ENGINE_EXTERNAL;
 import static com.bottrading.shared.utils.AppConstants.FILE_ENGINE_OPTIMIZE;
 import static com.bottrading.shared.utils.AppConstants.FILE_ENGINE_RT;
 import static com.bottrading.shared.utils.AppConstants.FILE_ENGINE_TRAIN;
@@ -65,6 +66,7 @@ public final class PathConfig {
     public static final String ENGINE_TRAIN_PATH = resolvePath("code", DIR_SCRIPTS, FILE_ENGINE_TRAIN);
     public static final String ENGINE_OPTIMIZE_PATH = resolvePath("code", DIR_SCRIPTS, FILE_ENGINE_OPTIMIZE);
     public static final String ENGINE_AI_RT_PATH = resolvePath("code", DIR_SCRIPTS, FILE_ENGINE_AI_RT);
+    public static final String ENGINE_EXTERNAL_PATH = resolvePath("code", DIR_SCRIPTS, FILE_ENGINE_EXTERNAL);
 
     /** Variable de entorno (o propiedad del sistema) que fija la raíz del proyecto, p. ej. dentro de una imagen Docker. */
     static final String PROJECT_ROOT_ENV = "CRYPTOAPP_PROJECT_ROOT";

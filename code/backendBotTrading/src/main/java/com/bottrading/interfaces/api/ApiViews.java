@@ -5,6 +5,9 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
+import com.bottrading.external.infrastructure.persistence.ExternalDataRepository.ResumenSerie;
+import com.bottrading.external.infrastructure.persistence.ExternalDataRepository.ResumenTitulares;
+
 /** Lo que la API devuelve: copias planas de las entidades, sin exponer su modelo JPA. */
 public final class ApiViews {
 
@@ -57,6 +60,11 @@ public final class ApiViews {
 
     /** Estrategias que se pueden lanzar y ficheros de modelos entrenados. */
     public record Catalog(List<String> estrategias, List<String> modelos) {
+    }
+
+    /** Datos externos guardados. De los titulares, solo cuántos hay: su texto no sale de la base de datos. */
+    public record External(boolean activo, List<ResumenSerie> series, List<ResumenTitulares> titulares,
+            Map<String, String> errores) {
     }
 
     /** Un punto de la curva de resultados: PnL neto de una operación cerrada y el acumulado hasta ella. */
