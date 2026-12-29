@@ -34,12 +34,27 @@ Para construir en el PC y no en la Pi: `docker buildx build --platform linux/arm
 | Desplegar una estrategia o cambios de código | commit, `git pull` en la Pi y `docker compose up -d --build` (las estrategias van dentro de la imagen) |
 | Parar | `docker compose stop`: pausa las estrategias activas con los fondos en reserva; al volver a arrancar se reanudan solas |
 | Parar una estrategia de forma definitiva | `stop` en la CLI: no se reanuda sola; vuelve con `start` |
-| Copia de la base | `docker compose exec db sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" bottradingdb' > backup.sql` |
+| Copia de la base | `./copia-bd.sh /mnt/data` (ver [Copias de seguridad](#copias-de-seguridad)) |
 
 El contenedor se reinicia solo (`restart: unless-stopped`), también tras un corte de luz, y **las estrategias que estaban
 en marcha se reanudan solas** al arrancar (`CRYPTOAPP_AUTORESUME`): tanto tras una parada ordenada como tras una caída
 brusca (probado con `docker stop` y con `SIGKILL`). Las que pausaste a mano con `stop` se quedan pausadas. Una estrategia
 que ya estaba parada antes de actualizar a esta versión no tiene la marca y no se reanuda sola.
+
+## Copias de seguridad
+`copia-bd.sh <punto de montaje>` guarda la base en `Copias/cryptoapp/` de otro disco y conserva las 30 últimas. Si el disco no
+está montado o la copia sale incompleta, falla y no borra ninguna anterior. Para hacerla cada noche, sin `sudo`, con `crontab -e`:
+```
+30 3 * * * $HOME/cryptoApp/deploy/copia-bd.sh /mnt/data >> $HOME/cryptoApp/deploy/data/logs/copia-bd.log 2>&1
+```
+Restaurar (sustituye los datos actuales):
+```bash
+docker compose stop app
+zcat /mnt/data/Copias/cryptoapp/bottradingdb-AAAA-MM-DD.sql.gz | docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot bottradingdb'
+docker compose start app
+```
+No incluye `.env`, `secrets/` ni los modelos: guárdalos aparte. La copia lleva los usuarios con su contraseña cifrada, así que
+no la dejes en una carpeta compartida con más gente.
 
 ## API
 JSON, con `Authorization: Bearer <token>` (salvo `/health`). El token de consulta (`secrets/api.token`) solo sirve para los

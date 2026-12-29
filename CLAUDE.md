@@ -59,7 +59,7 @@ mvn test          # JUnit + H2 (597 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 435 tests
+pytest code/scripts/tests -q   # 439 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
 
