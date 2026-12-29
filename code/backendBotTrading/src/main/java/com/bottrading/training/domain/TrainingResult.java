@@ -7,5 +7,6 @@ public record TrainingResult(
         Map<String, Object> metrics,
         Map<String, Object> tradingSimulation,
         boolean success,
-        String errorMessage) {
+        String errorMessage,
+        String notSavedReason) {
 }

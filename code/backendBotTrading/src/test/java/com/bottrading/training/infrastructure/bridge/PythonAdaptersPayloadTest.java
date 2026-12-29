@@ -115,9 +115,26 @@ class PythonAdaptersPayloadTest {
 
         assertTrue(r.success());
         assertTrue(r.modelPath().endsWith("rf_1h_BTCUSDT_S.pkl"));
+        assertNull(r.notSavedReason());
         assertEquals(Map.of("F1-Score", "55%"), r.metrics());
         assertEquals(Map.of("op_totales", 4), r.tradingSimulation());
         assertNull(r.errorMessage());
+    }
+
+    @Test
+    @DisplayName("Un modelo que no se guarda llega sin ruta y con el motivo")
+    void training_not_saved_is_parsed() throws Exception {
+        Map<String, Object> payload = new java.util.HashMap<>();
+        payload.put("status", "success");
+        payload.put("model_saved_at", null);
+        payload.put("not_saved_reason", "F1 0,41 no supera la referencia sin modelo (0,45)");
+
+        TrainingResult r = new PythonTrainingAdapter(mock(PythonBridgeFacade.class))
+                .leerTrainingResult(respuesta(IpcMessageType.TRAIN_RESPONSE, payload));
+
+        assertTrue(r.success());
+        assertNull(r.modelPath());
+        assertEquals("F1 0,41 no supera la referencia sin modelo (0,45)", r.notSavedReason());
     }
 
     @Test

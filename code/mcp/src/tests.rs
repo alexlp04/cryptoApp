@@ -68,7 +68,7 @@ async fn sin_token_de_control_solo_se_ofrecen_consultas() {
         .await
         .unwrap();
 
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 10);
     assert!(
         tools
             .iter()
@@ -133,6 +133,18 @@ async fn una_consulta_llama_a_su_ruta_con_el_token_y_devuelve_el_cuerpo() {
 }
 
 #[tokio::test]
+async fn los_datos_externos_se_consultan_sin_token_de_control() {
+    let (url, api) = fake_api("200 OK", r#"{"activo":true}"#);
+
+    let (error, text) = call(&connect(&url, false).await, "datos_externos", json!({})).await;
+
+    assert!(!error);
+    assert_eq!(text, r#"{"activo":true}"#);
+    let request = api.join().unwrap();
+    assert!(request.starts_with("GET /api/v1/external "), "{request}");
+}
+
+#[tokio::test]
 async fn lanzar_manda_los_campos_con_los_nombres_de_la_api() {
     let (url, api) = fake_api("201 Created", "{}");
     let args = json!({"estrategia": "BreakoutStrategy", "timeframe": "12h", "simbolos": ["BTCUSDT"], "walletId": 3,
@@ -166,7 +178,7 @@ async fn con_la_app_apagada_se_explica_y_el_servidor_sigue_vivo() {
     let (error, text) = call(&client, "estado", json!({})).await;
 
     assert!(error && text.contains("no responde"), "{text}");
-    assert_eq!(client.list_all_tools().await.unwrap().len(), 9);
+    assert_eq!(client.list_all_tools().await.unwrap().len(), 10);
 }
 
 #[tokio::test]

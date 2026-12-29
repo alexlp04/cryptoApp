@@ -43,6 +43,7 @@ code/backendBotTrading/src/main/java/com/bottrading/
 code/scripts/       # engines Python (entrypoints invocados por Java)
 code/scripts/tests/ # suite pytest de los engines
 code/strategies/    # BaseStrategy.py + estrategias concretas
+code/ideas/         # ideas para el banco de pruebas (banco.py)
 .github/workflows/  # CI
 ruff.toml mypy.ini  # configuración de calidad Python
 models/ results/ logs/   # artefactos generados — no versionar
@@ -55,11 +56,11 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (663 tests)
+mvn test          # JUnit + H2 (691 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 494 tests
+pytest code/scripts/tests -q   # 579 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
 
@@ -88,7 +89,7 @@ volumen (se entrenan en el PC) y las estrategias van dentro de la imagen; las de
 `deploy/requirements.lock` (con hashes, solo ruedas; se regenera con `deploy/lock-requirements.sh` y un test vigila que
 siga a `requirements.txt`). TensorFlow no va en la imagen (no hay rueda de la versión fijada para arm64) y
 `PythonEnvironmentValidator` solo avisa si falta. Probado en x86
-con la pila completa (Flyway V13, registro, login, `fetch` por el motor Python, parada y reinicio con datos);
+con la pila completa (registro, login, `fetch` por el motor Python, parada y reinicio con datos; Flyway V16 y los datos externos);
 arm64 no se ha podido ejecutar todavía.
 
 **Reanudación en el arranque** (`CRYPTOAPP_AUTORESUME`, apagada por defecto y activa en el compose): la columna
@@ -100,7 +101,7 @@ minutos (`StrategyLifecycleHooks`) y mientras tanto `/health` da DOWN. Probado e
 ## API y MCP (`interfaces/api/`, `code/mcp/`)
 
 JSON, para la UI, el móvil y el MCP (tabla en `deploy/README.md`). Consultas (`ApiController`, solo `GET`):
-`/api/v1/{health,status,strategies,strategies/{id}/positions|pnl|ledger,wallets,catalog,jobs}`. Control
+`/api/v1/{health,status,strategies,strategies/{id}/positions|pnl|ledger,wallets,catalog,jobs,external}`. Control
 (`ApiControlController`): `POST /users`, `/wallets`, `/strategies`, `/strategies/{id}/stop|start|terminate`,
 `/jobs/{fetch,backtest,train,optimize}`, `/jobs/{id}/cancel`. Decisiones que no deben deshacerse:
 
@@ -281,14 +282,45 @@ backtest y vivo escalan igual sin código aparte. Ojo al añadir otro modelo en 
 con el prefijo del paso (`_sample_weight_fit_kwargs`). Los árboles no necesitan escalado.
 
 Evaluación: con 3 clases el F1 es **macro** (con el ponderado ganaba predecir siempre neutral); `train` y `optimize`
-enseñan el F1 de test, el de train (sobreajuste) y el del baseline sin modelo (`baseline_f1`), y avisan si no lo supera.
+enseñan el F1 de test, el de train (sobreajuste) y el del baseline sin modelo (`baseline_f1`). Si el modelo no supera el
+baseline, no se guarda: el anterior queda intacto y la respuesta dice por qué.
 En la validación cruzada los pesos de clase salen solo del train de cada fold.
+La nota de Optuna es 25 % F1 y 75 % Sharpe; con menos de 10 operaciones, la peor nota.
+La ruptura da al modelo proporciones (distancias a sus máximos y mínimos y ATR en porcentaje), no precios.
 
 Cada modelo entrenado deja en su `.metadata.json` un bloque `provenance` (git, momento, rango de datos, métricas).
 
 Hallazgo: el buffer RT es `max(100, WARMUP_PERIOD)`. Una estrategia sin `WARMUP_PERIOD` (como un cruce de EMA 20/50)
 con buffer 100 pierde entradas que el backtest sí hace; con 300 coincide. Fija siempre `WARMUP_PERIOD` al mayor
 periodo del indicador más lento (varias veces, para las medias exponenciales).
+
+## Banco de pruebas
+
+`python code/scripts/banco.py code/ideas/x.py [--desde 2021] [--hasta 2024] [--coste 0.003]` dice si una idea gana a la
+ruptura año a año, con comisiones y sin mirar el futuro. Una idea es un fichero con una clase `Idea` (ejemplos en `code/ideas/`).
+Las velas y los datos externos se guardan en `results/banco/`, y cada prueba deja una línea en `results/experimentos.csv`.
+
+Límites:
+- Solo ejecuta ideas de `code/ideas/`.
+- No lee 2025 en adelante, y ese tope no se quita: ya se usó como examen. El examen limpio es el paper trading.
+- Las 30 monedas se eligieron sabiendo cuáles eran grandes: los resultados salen algo optimistas.
+
+## Datos externos
+
+Miedo y codicia, visitas, funding, métricas on-chain, stablecoins, VIX, dólar y titulares (CoinDesk, Cointelegraph, /biz/).
+`scripts/external_data.py` es el único que habla con las fuentes. La app los guarda en `dato_externo` y `titular` con
+`CRYPTOAPP_EXTERNAL_DATA=true` (activado en el compose): las series a la 01:10 UTC y los titulares cada 4 horas. Se consultan con
+`GET /api/v1/external` o la herramienta `datos_externos` del MCP. Todavía no los usa nada en vivo.
+
+Decisiones que no deben deshacerse:
+- Los métodos `@Scheduled` solo encargan la descarga a un hilo propio (`ExternalDataSchedule`). Spring tiene un solo hilo para
+  todos, y de él dependen los reintentos de ventas y la reanudación de estrategias.
+- Cada valor guarda cuándo se vio. Un dato corregido añade una fila; no se modifica ni se borra la anterior.
+- El texto de los titulares lo escribe cualquiera: no sale por la API, el MCP ni los logs.
+- Una fuente caída no afecta a las demás ni pone la app en DOWN.
+
+Límite: se pide todo el histórico mientras alguna serie no tenga ninguna fila; después, solo los últimos 10 días. Una moneda del
+funding que falle la primera vez, o un corte de más de 10 días, deja un hueco que no se rellena solo.
 
 ## Conexión con Binance (REST y WebSocket)
 

@@ -1,0 +1,104 @@
+package com.bottrading.external.infrastructure.persistence;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Set;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
+import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+
+import com.bottrading.external.application.port.out.ExternalDataEnginePort.Titular;
+import com.bottrading.external.application.port.out.ExternalDataEnginePort.Valor;
+import com.bottrading.external.infrastructure.persistence.ExternalDataRepository.ResumenSerie;
+import com.bottrading.external.infrastructure.persistence.ExternalDataRepository.ResumenTitulares;
+
+@DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@ActiveProfiles("schema")
+class ExternalDataRepositoryTest {
+
+    private static final LocalDate DIA = LocalDate.of(2026, 1, 10);
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    private ExternalDataRepository repositorio;
+
+    @BeforeEach
+    void crear() {
+        repositorio = new ExternalDataRepository(jdbc);
+    }
+
+    private static Valor vix(double valor) {
+        return new Valor("vix", "", DIA, valor);
+    }
+
+    private List<Double> versiones() {
+        return jdbc.queryForList("SELECT valor FROM dato_externo ORDER BY visto_en", Double.class);
+    }
+
+    @Test
+    @DisplayName("Guardar dos veces lo mismo, o con ruido de redondeo, no añade filas (#183)")
+    void lo_mismo_no_se_repite() {
+        assertEquals(1, repositorio.guardarValores(List.of(vix(0.1 + 0.2)), 1));
+        assertEquals(0, repositorio.guardarValores(List.of(vix(0.1 + 0.2)), 2));
+        assertEquals(0, repositorio.guardarValores(List.of(vix(0.3)), 3));
+
+        assertEquals(1, versiones().size());
+    }
+
+    @Test
+    @DisplayName("Un valor corregido añade otra versión, y volver al de antes, una tercera (#183)")
+    void las_correcciones_se_conservan() {
+        repositorio.guardarValores(List.of(vix(15)), 1);
+        repositorio.guardarValores(List.of(vix(16)), 2);
+        repositorio.guardarValores(List.of(vix(15)), 3);
+
+        assertEquals(List.of(15.0, 16.0, 15.0), versiones());
+    }
+
+    @Test
+    @DisplayName("Un mismo día repetido en una respuesta se queda con el último (#183)")
+    void repetido_en_la_misma_respuesta() {
+        repositorio.guardarValores(List.of(vix(1), vix(2)), 1);
+
+        assertEquals(List.of(2.0), versiones());
+    }
+
+    @Test
+    @DisplayName("El resumen enseña el último día; en el funding, el valor de BTC (#183)")
+    void resumen_de_series() {
+        repositorio.guardarValores(List.of(vix(15), new Valor("vix", "", DIA.plusDays(1), 17),
+                new Valor("funding", "AAVE", DIA, 0.5), new Valor("funding", "BTC", DIA, 0.25)), 5);
+        repositorio.guardarValores(List.of(new Valor("vix", "", DIA.plusDays(1), 18)), 9);
+
+        assertEquals(List.of(
+                new ResumenSerie("funding", DIA, 0.25, 2, Instant.ofEpochMilli(5)),
+                new ResumenSerie("vix", DIA.plusDays(1), 18, 0, Instant.ofEpochMilli(9))),
+                repositorio.resumenSeries());
+        assertEquals(Set.of("funding", "vix"), repositorio.nombresGuardados());
+    }
+
+    @Test
+    @DisplayName("Un titular repetido se ignora; los emojis se conservan y lo largo se recorta a 500 (#183)")
+    void titulares() {
+        String conEmojis = "🚀".repeat(10) + "a".repeat(480);
+        repositorio.guardarTitulares(List.of(new Titular("biz", "1", 100, conEmojis, 3),
+                new Titular("biz", "2", 200, "b".repeat(10_000), 0)), 1);
+        repositorio.guardarTitulares(List.of(new Titular("biz", "1", 100, "cambiado", 99)), 2);
+
+        assertEquals(List.of(conEmojis, "b".repeat(500)),
+                jdbc.queryForList("SELECT texto FROM titular ORDER BY id_origen", String.class));
+        assertEquals(List.of(new ResumenTitulares("biz", 2, Instant.ofEpochMilli(200))),
+                repositorio.resumenTitulares());
+    }
+}

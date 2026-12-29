@@ -22,7 +22,8 @@ Payload de entrada (desde AIOptimizationService.java):
 Payload de salida:
   {
     "status":          "success" | "warning" | "error"
-    "model_saved_at":  str     — nombre del fichero guardado en models/
+    "model_saved_at":  str?    — nombre del fichero guardado en models/; null si no se guardó
+    "not_saved_reason": str?   — solo si no se guardó: el F1 no supera la referencia sin modelo
     "best_params":     dict    — hiperparámetros óptimos encontrados
     "best_accuracy_cv":float   — mejor accuracy en cross-validation
     "best_accuracy_train": float
@@ -42,7 +43,6 @@ Payload de salida:
 from __future__ import annotations
 
 import gc
-import json
 import math
 import os
 import sys
@@ -51,7 +51,6 @@ import warnings
 from datetime import UTC, datetime
 from typing import Any
 
-import joblib
 import numpy as np
 import optuna
 import pandas as pd
@@ -68,12 +67,13 @@ from shared_utils import (
     fit_sklearn_model,
     load_strategy_by_name,
     metric_average,
+    reason_not_to_save,
     require_name,
     require_symbol,
     require_timeframe,
-    save_model,
+    save_trained_model,
     setup_engine_logging,
-    warn_if_not_better_than_baseline,
+    write_provenance,
 )
 from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
 from sklearn.model_selection import TimeSeriesSplit
@@ -95,6 +95,9 @@ project_root = PROJECT_ROOT  # alias utilizado en el módulo para rutas de model
 DEFAULT_N_TRIALS: int = 100
 DEFAULT_CV_FOLDS: int = 5
 DEFAULT_MIN_COMPOSITE: float = 0.55
+MIN_TRADES: int = 10  # con menos operaciones simuladas un trial no demuestra nada
+#: Por debajo de cualquier otra nota: la penalización por sobreajuste llega como mucho a 1,9.
+TOO_FEW_TRADES_SCORE: float = -2.0
 
 # Almacén persistente de estudios Optuna. Sin él los estudios viven solo en memoria y
 # se pierden al terminar el proceso, impidiendo comparar ejecuciones o inspeccionarlas
@@ -156,29 +159,17 @@ def build_study_name(model_type: str, symbol: str, timeframe: str,
 # FUNCIÓN OBJETIVO COMPUESTA (multi-métrica)
 # =============================================================================
 
-def _compute_composite_score(
-    f1_cv: float,
-    win_rate_frac: float,
-    pf_norm: float,
-    sharpe_norm: float,
-    overfit_gap: float,
-) -> float:
+def _compute_composite_score(f1_cv: float, sharpe_cv: float, op_totales: int, overfit_gap: float) -> float:
     """
-    Función de scoring compuesta (maximizar).
-    Combina calidad de clasificación + métricas de trading reales.
-    Penaliza overfitting.
+    Nota de un trial (maximizar): 25 % F1 y 75 % Sharpe (de -1 a 2, llevado a 0-1), menos el sobreajuste.
 
-    win_rate_frac: fracción 0-1 (no porcentaje).
-    pf_norm / sharpe_norm: ya normalizados a [0, 1].
+    Con menos de MIN_TRADES operaciones entre todos los folds saca la peor nota: una sola con suerte daba casi la máxima.
     """
-    base = (
-        0.25 * f1_cv           # calidad de clasificación (reducido: ya no domina el total)
-        + 0.40 * win_rate_frac  # % de trades ganadores (clave para rentabilidad real)
-        + 0.25 * pf_norm        # profit factor normalizado
-        + 0.10 * sharpe_norm    # retorno ajustado a riesgo
-    )
+    if op_totales < MIN_TRADES:
+        return TOO_FEW_TRADES_SCORE
+    sharpe_score = max(0.0, min((sharpe_cv + 1.0) / 3.0, 1.0))
     penalty = max(0.0, overfit_gap - 0.05) * 2.0
-    return base - penalty
+    return 0.25 * f1_cv + 0.75 * sharpe_score - penalty
 
 
 # =============================================================================
@@ -309,10 +300,10 @@ def _build_and_eval_neural_network(
     symbol: str = "UNKNOWN",
     optuna_max_samples: int = OPTUNA_NN_MAX_SAMPLES,
     trial: optuna.Trial | None = None,
-) -> tuple[float, float, float, float, float, float]:
+) -> tuple[float, float, float, float, float, float, int]:
     """
     Entrena una red neuronal con los parámetros dados y devuelve
-    (cv_accuracy_mean, train_accuracy, f1_cv, win_rate_cv, pf_norm_cv, sharpe_norm_cv).
+    (cv_accuracy_mean, train_accuracy, f1_cv, win_rate_cv, pf_norm_cv, sharpe_cv, op_totales).
     No usa cross_val_score (Keras no es compatible) → hace k-fold manual.
     Cuando se proporcionan df_enriched, strategy, timestamps y label_encoder,
     ejecuta un backtest por fold y promedia las métricas de trading reales.
@@ -351,7 +342,8 @@ def _build_and_eval_neural_network(
     cv_f1_scores: list[float] = []
     cv_win_rates: list[float] = []
     cv_pf_norms: list[float] = []
-    cv_sharpe_norms: list[float] = []
+    cv_sharpes: list[float] = []
+    op_totales = 0
     has_backtest_data = (
         df_enriched is not None
         and strategy is not None
@@ -385,7 +377,8 @@ def _build_and_eval_neural_network(
                                                 hold_on_neutral=-1 in label_encoder.classes_)
             cv_win_rates.append(sim["win_rate"] / 100.0)
             cv_pf_norms.append(min(sim["profit_factor"], 5.0) / 5.0)
-            cv_sharpe_norms.append(max(0.0, min(sim.get("sharpe", 0.0) / 2.0, 1.0)))
+            cv_sharpes.append(sim["sharpe"])
+            op_totales += sim["op_totales"]
 
         logger.debug("NN fold %d/%d — val_acc=%.4f f1=%.4f", fold_idx + 1, cv_folds, fold_acc, fold_f1)
         tf.keras.backend.clear_session()
@@ -404,9 +397,9 @@ def _build_and_eval_neural_network(
     f1_cv_result = float(np.mean(cv_f1_scores)) if cv_f1_scores else cv_mean
     win_rate_cv_result = float(np.mean(cv_win_rates)) if cv_win_rates else 0.5
     pf_norm_cv_result = float(np.mean(cv_pf_norms)) if cv_pf_norms else 0.5
-    sharpe_norm_cv_result = float(np.mean(cv_sharpe_norms)) if cv_sharpe_norms else 0.5
+    sharpe_cv_result = float(np.mean(cv_sharpes)) if cv_sharpes else 0.0
 
-    return cv_mean, train_acc, f1_cv_result, win_rate_cv_result, pf_norm_cv_result, sharpe_norm_cv_result
+    return cv_mean, train_acc, f1_cv_result, win_rate_cv_result, pf_norm_cv_result, sharpe_cv_result, op_totales
 
 
 # =============================================================================
@@ -483,9 +476,7 @@ def _make_objective(
     Cierra sobre X, y, df_enriched, strategy, timestamps y devuelve la función
     objetivo multi-métrica para Optuna.
 
-    Puntuación compuesta:
-      score = 0.40*F1_cv + 0.30*win_rate_cv + 0.20*pf_norm + 0.10*sharpe_norm
-              - penalización_overfitting
+    La nota de cada trial la pone _compute_composite_score; win_rate y profit factor son solo informativos.
 
     Por cada fold sklearn se corre un backtest real con run_backtest_with_predictions
     para obtener métricas de trading fidedignas a la estrategia.
@@ -531,11 +522,12 @@ def _make_objective(
             cv_acc_scores: list[float] = []
             cv_win_rates: list[float] = []
             cv_pf_norms: list[float] = []
-            cv_sharpe_norms: list[float] = []
+            cv_sharpes: list[float] = []
+            op_totales = 0
 
             if is_neural:
                 (
-                    cv_acc, train_acc, f1_cv, win_rate_cv, pf_norm_cv, sharpe_norm_cv
+                    cv_acc, train_acc, f1_cv, win_rate_cv, pf_norm_cv, sharpe_cv, op_totales
                 ) = _build_and_eval_neural_network(
                     X, y, params, cv_folds,
                     df_enriched=df_enriched,
@@ -580,7 +572,8 @@ def _make_objective(
                         hold_on_neutral=-1 in label_encoder.classes_)
                     cv_win_rates.append(sim["win_rate"] / 100.0)
                     cv_pf_norms.append(min(sim["profit_factor"], 5.0) / 5.0)
-                    cv_sharpe_norms.append(max(0.0, min(sim.get("sharpe", 0.0) / 2.0, 1.0)))
+                    cv_sharpes.append(sim["sharpe"])
+                    op_totales += sim["op_totales"]
 
                     # Poda real: el pruner descarta trials claramente peores que la mediana tras cada fold.
                     trial.report(float(np.mean(cv_f1_scores)), step=fold_idx)
@@ -601,20 +594,18 @@ def _make_objective(
                 cv_acc = float(np.mean(cv_acc_scores))
                 win_rate_cv = float(np.mean(cv_win_rates))
                 pf_norm_cv = float(np.mean(cv_pf_norms))
-                sharpe_norm_cv = float(np.mean(cv_sharpe_norms))
+                sharpe_cv = float(np.mean(cv_sharpes))
                 train_acc = float(np.mean(cv_train_acc_scores))
 
             overfit_gap = train_acc - cv_acc
-            composite = _compute_composite_score(
-                f1_cv, win_rate_cv, pf_norm_cv, sharpe_norm_cv, overfit_gap
-            )
+            composite = _compute_composite_score(f1_cv, sharpe_cv, op_totales, overfit_gap)
 
             elapsed = time.monotonic() - trial_start
             logger.info(
                 "Trial %3d | %s | f1_cv=%.4f acc_cv=%.4f win_rate=%.4f pf_norm=%.4f "
-                "sharpe_norm=%.4f gap=%.4f → composite=%.4f (%.1fs)",
+                "sharpe=%.4f op=%d gap=%.4f → composite=%.4f (%.1fs)",
                 trial.number, model_type, f1_cv, cv_acc, win_rate_cv, pf_norm_cv,
-                sharpe_norm_cv, overfit_gap, composite, elapsed,
+                sharpe_cv, op_totales, overfit_gap, composite, elapsed,
             )
 
             trial_log.append({
@@ -624,7 +615,8 @@ def _make_objective(
                 "accuracy_train": round(train_acc, 6),
                 "win_rate_cv": round(win_rate_cv, 6),
                 "profit_factor_norm_cv": round(pf_norm_cv, 6),
-                "sharpe_norm_cv": round(sharpe_norm_cv, 6),
+                "sharpe_cv": round(sharpe_cv, 6),
+                "op_totales": op_totales,
                 "overfit_gap": round(overfit_gap, 6),
                 "composite_score": round(composite, 6),
                 "elapsed_s": round(elapsed, 2),
@@ -647,7 +639,8 @@ def _make_objective(
                 "accuracy_train": None,
                 "win_rate_cv": None,
                 "profit_factor_norm_cv": None,
-                "sharpe_norm_cv": None,
+                "sharpe_cv": None,
+                "op_totales": None,
                 "overfit_gap": None,
                 "composite_score": None,
                 "elapsed_s": None,
@@ -673,13 +666,12 @@ def _train_neural_final(
     feature_cols: list[str],
     strategy_name: str | None,
     warmup_candles: int | None,
-    models_dir: str,
     timeframe: str,
     symbol: str,
     label_encoder: LabelEncoder | None,
     train_end_ts: int | None = None,
-) -> tuple[Any, str, np.ndarray]:
-    """Entrena y guarda el modelo neural final. Devuelve (model, filename, y_pred_test)."""
+) -> tuple[Any, str, np.ndarray, dict[str, Any]]:
+    """Entrena el modelo neural final, sin guardarlo. Devuelve (model, filename, y_pred_test, metadata)."""
     import tensorflow as tf
 
     gpu_enabled, gpu_names = configure_tensorflow_runtime()
@@ -696,25 +688,16 @@ def _train_neural_final(
 
     suffix = f"_{strategy_name}"
     model_filename = f"{model_type}_{timeframe}_{symbol}{suffix}.keras"
-    model_path = os.path.join(models_dir, model_filename)
-    save_model(model_path, model.save)
-
-    metadata_path = model_path.replace(".keras", ".metadata.json")
-    with open(metadata_path, "w", encoding="utf-8") as mf:
-        json.dump(
-            {
-                "feature_cols": feature_cols,
-                "strategy_name": strategy_name,
-                "warmup_candles": warmup_candles,
-                "train_end_ts": train_end_ts,
-                "best_params": best_params,
-                "label_classes": label_encoder.classes_.tolist() if label_encoder is not None else None,
-            },
-            mf,
-            indent=2,
-        )
+    metadata = {
+        "feature_cols": feature_cols,
+        "strategy_name": strategy_name,
+        "warmup_candles": warmup_candles,
+        "train_end_ts": train_end_ts,
+        "best_params": best_params,
+        "label_classes": label_encoder.classes_.tolist() if label_encoder is not None else None,
+    }
     tf.keras.backend.clear_session()
-    return model, model_filename, y_pred
+    return model, model_filename, y_pred, metadata
 
 
 def _train_sklearn_final(
@@ -726,13 +709,12 @@ def _train_sklearn_final(
     feature_cols: list[str],
     strategy_name: str | None,
     warmup_candles: int | None,
-    models_dir: str,
     timeframe: str,
     symbol: str,
     label_encoder: LabelEncoder | None,
     train_end_ts: int | None = None,
 ) -> tuple[Any, str, np.ndarray]:
-    """Entrena y guarda el modelo sklearn final. Devuelve (model, filename, y_pred_test)."""
+    """Entrena el modelo sklearn final, sin guardarlo. Devuelve (model, filename, y_pred_test)."""
     fit_params = dict(best_params)
     if model_type == "svm":
         fit_params = _prepare_svm_fit_params(best_params)
@@ -761,8 +743,6 @@ def _train_sklearn_final(
 
     suffix = f"_{strategy_name}"
     model_filename = f"{model_type}_{timeframe}_{symbol}{suffix}.pkl"
-    model_path = os.path.join(models_dir, model_filename)
-    save_model(model_path, lambda tmp: joblib.dump(model, tmp))
     return model, model_filename, y_pred
 
 
@@ -780,26 +760,22 @@ def _train_final_model(
     timeframe: str,
     label_encoder: LabelEncoder | None = None,
     train_end_ts: int | None = None,
-) -> tuple[Any, str, dict[str, float]]:
-    """Entrena el modelo final con mejores hiperparámetros y guarda en disk."""
-    models_dir = os.path.join(project_root, "models")
-    os.makedirs(models_dir, exist_ok=True)
-
+) -> tuple[Any, str, dict[str, float], dict[str, Any] | None]:
+    """Entrena y evalúa el modelo final; guardarlo lo decide quien llama. El último valor es el metadata de Keras."""
     is_neural = model_type in ("neural_network", "deep_learning", "keras")
     if is_neural:
-        model, model_filename, y_pred = _train_neural_final(
+        model, model_filename, y_pred, keras_metadata = _train_neural_final(
             model_type, best_params, X, y, X_test,
             feature_cols, strategy_name, warmup_candles,
-            models_dir, timeframe, symbol, label_encoder, train_end_ts,
+            timeframe, symbol, label_encoder, train_end_ts,
         )
     else:
+        keras_metadata = None
         model, model_filename, y_pred = _train_sklearn_final(
             model_type, best_params, X, y, X_test,
             feature_cols, strategy_name, warmup_candles,
-            models_dir, timeframe, symbol, label_encoder, train_end_ts,
+            timeframe, symbol, label_encoder, train_end_ts,
         )
-
-    logger.info("Modelo final guardado en: %s/%s", models_dir, model_filename)
 
     if model_type == "svm":  # el SVM solo entrena con las últimas filas: el train es lo que vio
         X, y = X[-OPTUNA_SVM_MAX_SAMPLES:], y[-OPTUNA_SVM_MAX_SAMPLES:]
@@ -813,8 +789,7 @@ def _train_final_model(
         "f1_train": round(float(f1_score(y, y_pred_train, average=avg, zero_division=0)), 6),
         "f1_baseline": round(baseline_f1(y, y_test, avg), 6),
     }
-    warn_if_not_better_than_baseline(metrics["f1"], metrics["f1_baseline"])
-    return model, model_filename, metrics
+    return model, model_filename, metrics, keras_metadata
 
 
 # =============================================================================
@@ -845,7 +820,8 @@ def _save_results_csv(
             "accuracy_train": entry.get("accuracy_train"),
             "win_rate_cv": entry.get("win_rate_cv"),
             "profit_factor_norm_cv": entry.get("profit_factor_norm_cv"),
-            "sharpe_norm_cv": entry.get("sharpe_norm_cv"),
+            "sharpe_cv": entry.get("sharpe_cv"),
+            "op_totales": entry.get("op_totales"),
             "overfit_gap": entry.get("overfit_gap"),
             "composite_score": entry.get("composite_score"),
             "elapsed_s": entry.get("elapsed_s"),
@@ -982,7 +958,7 @@ def _preparar_dataset(
 
 def _construir_payload_respuesta(
     status: str,
-    model_filename: str,
+    model_filename: str | None,
     model_type_used: str,
     best_params: dict[str, Any],
     best_composite: float,
@@ -1070,9 +1046,7 @@ def _construir_payload_respuesta(
             "n_trials_completados": trials_completed,
             "objetivo_pesos": {
                 "F1_cv": 0.25,
-                "win_rate": 0.40,
-                "profit_factor": 0.25,
-                "sharpe": 0.10,
+                "sharpe": 0.75,
             },
         },
     }
@@ -1131,7 +1105,8 @@ def main() -> None:
             n_trials, cv_folds,
         )
         logger.info(
-            "Fórmula objetivo compuesta: F1_cv*0.25 + WinRate*0.40 + PF_norm*0.25 + Sharpe_norm*0.10 - penalización_overfitting",
+            "Nota de cada trial: 0.25*F1 + 0.75*Sharpe (de -1 a 2) - sobreajuste; %.0f con menos de %d operaciones",
+            TOO_FEW_TRADES_SCORE, MIN_TRADES,
         )
 
         trial_log: list[dict[str, Any]] = []
@@ -1204,12 +1179,12 @@ def main() -> None:
         if not min_composite_reached:
             logger.warning(
                 "No se alcanzó el mínimo de composite requerido (%.4f). "
-                "Mejor obtenido: %.4f. Se guarda igualmente el mejor modelo encontrado.",
+                "Mejor obtenido: %.4f. El modelo final solo se guarda si supera la referencia sin modelo.",
                 min_composite, best_composite,
             )
 
         logger.info("Entrenando modelo final con mejores hiperparámetros...")
-        final_model, model_filename, final_metrics = _train_final_model(
+        final_model, model_filename, final_metrics, keras_metadata = _train_final_model(
             model_type=model_type,
             best_params=best_params,
             X=x_train_full,
@@ -1224,6 +1199,20 @@ def main() -> None:
             label_encoder=label_encoder,
             train_end_ts=int(timestamps_train[-1]),
         )
+
+        # Se decide antes de tocar el disco: un modelo peor no debe sustituir al que usa el motor en vivo.
+        not_saved_reason = reason_not_to_save(final_metrics["f1"], final_metrics["f1_baseline"])
+        if not_saved_reason is None:
+            model_path = os.path.join(project_root, "models", model_filename)
+            os.makedirs(os.path.dirname(model_path), exist_ok=True)
+            save_trained_model(model_path, final_model, keras_metadata)
+            write_provenance(model_path, {
+                "symbol": symbol, "timeframe": timeframe, "model_type": model_type, "strategy_name": strategy_name,
+                "data_from_ts": int(timestamps_train[0]), "data_to_ts": int(timestamps_test[-1]),
+                "train_rows": len(x_train_full), "test_rows": len(X_test),
+                "metrics": final_metrics,
+            })
+            logger.info("Modelo final guardado en: %s", model_path)
 
         logger.info("Ejecutando backtest real sobre el conjunto de TEST (20%%)...")
         is_neural_final = model_type in ("neural_network", "deep_learning", "keras")
@@ -1252,7 +1241,7 @@ def main() -> None:
 
         resultado = _construir_payload_respuesta(
             status=status,
-            model_filename=model_filename,
+            model_filename=model_filename if not_saved_reason is None else None,
             model_type_used=model_type,
             best_params=best_params,
             best_composite=best_composite,
@@ -1280,6 +1269,9 @@ def main() -> None:
             model_type=model_type,
             trial_log=trial_log,
         )
+
+        if not_saved_reason is not None:
+            resultado["not_saved_reason"] = not_saved_reason
 
         write_response("OPTIMIZE_RESPONSE", resultado)
         logger.info("=== engine_optimize.py finalizado con éxito ===")

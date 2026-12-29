@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import engine_train
 import joblib
@@ -47,7 +48,45 @@ def entrenar(tmp_path, monkeypatch):
     return run
 
 
-def test_entrena_guarda_modelo_firmado_y_describe_su_procedencia(entrenar, tmp_path):
+def _referencia(monkeypatch, valor: float) -> None:
+    """Fija el F1 a superar: con datos al azar, que un modelo lo supere o no sería cuestión de suerte."""
+    monkeypatch.setattr(engine_train, "baseline_f1", lambda *a: valor)
+
+
+def _ficheros(carpeta) -> dict[str, bytes]:
+    return {f.name: f.read_bytes() for f in carpeta.iterdir()}
+
+
+_MODELOS = [("random_forest", {"n_estimators": 10, "max_depth": 3}),
+            ("neural_network", {"epochs": 1, "layers": [8]})]
+
+
+@pytest.mark.parametrize(("model_type", "hyperparameters"), _MODELOS)
+def test_un_modelo_que_no_supera_la_referencia_no_toca_el_anterior(
+        entrenar, monkeypatch, tmp_path, model_type, hyperparameters):
+    _referencia(monkeypatch, 0.0)
+    primero = entrenar(_payload(model_type=model_type, hyperparameters=hyperparameters))["body"]
+    assert primero["model_saved_at"] and "not_saved_reason" not in primero
+    antes = _ficheros(tmp_path / "models")
+    assert {primero["model_saved_at"], primero["model_saved_at"].rsplit(".", 1)[0] + ".metadata.json"} <= antes.keys()
+
+    _referencia(monkeypatch, 1.0)
+    body = entrenar(_payload(model_type=model_type, hyperparameters=hyperparameters, warmup_candles=40))["body"]
+
+    assert body["status"] == "success" and body["model_saved_at"] is None
+    assert re.fullmatch(r"F1 0,\d{3} no supera la referencia sin modelo \(1,000\)", body["not_saved_reason"])
+    assert _ficheros(tmp_path / "models") == antes
+
+
+def test_sin_modelo_anterior_un_modelo_malo_no_crea_nada(entrenar, monkeypatch, tmp_path):
+    _referencia(monkeypatch, 1.0)
+
+    assert entrenar(_payload())["body"]["model_saved_at"] is None
+    assert not list((tmp_path / "models").iterdir())
+
+
+def test_entrena_guarda_modelo_firmado_y_describe_su_procedencia(entrenar, monkeypatch, tmp_path):
+    _referencia(monkeypatch, 0.0)
     salida = entrenar(_payload())
 
     assert salida["tipo"] == "TRAIN_RESPONSE" and salida["body"]["status"] == "success"
@@ -104,7 +143,8 @@ def test_un_payload_incompleto_falla_con_un_error_explicito(entrenar, cambio, me
     assert salida["exit"] == 1 and mensaje.lower() in salida["error"].lower()
 
 
-def test_el_escalador_del_svm_se_ajusta_solo_con_el_train_y_viaja_en_el_modelo(entrenar, tmp_path):
+def test_el_escalador_del_svm_se_ajusta_solo_con_el_train_y_viaja_en_el_modelo(entrenar, monkeypatch, tmp_path):
+    _referencia(monkeypatch, 0.0)
     body = entrenar(_payload(model_type="svm", hyperparameters={}))["body"]
 
     modelo = joblib.load(tmp_path / "models" / "svm_1h_BTCUSDT_StressTestStrategy.pkl")
