@@ -1,6 +1,7 @@
 package com.bottrading.interfaces.api;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -16,6 +17,7 @@ import org.mockito.Mockito;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import com.bottrading.strategy.application.port.in.StrategyCatalogUseCase;
 import com.bottrading.interfaces.api.ApiViews.Pnl;
 import com.bottrading.interfaces.api.ApiViews.Status;
 
@@ -31,7 +33,7 @@ class ApiControllerTest {
     @BeforeEach
     void setUp() {
         queries = Mockito.mock(ApiQueryService.class);
-        mvc = MockMvcBuilders.standaloneSetup(new ApiController(queries))
+        mvc = MockMvcBuilders.standaloneSetup(new ApiController(queries, mock(ApiJobService.class), mock(StrategyCatalogUseCase.class)))
                 .addFilters(new ApiTokenFilter(TOKEN, "")).build();
     }
 

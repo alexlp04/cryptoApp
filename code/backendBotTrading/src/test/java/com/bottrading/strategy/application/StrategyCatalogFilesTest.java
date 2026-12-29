@@ -20,9 +20,9 @@ class StrategyCatalogFilesTest {
     void listing_excludes_infrastructure_files_and_is_sorted() {
         List<String> ficheros = service.listarFicherosDeEstrategias();
 
-        assertFalse(ficheros.contains("- __init__"));
-        assertFalse(ficheros.contains("- BaseStrategy"));
-        assertTrue(ficheros.contains("- StressTestStrategy"));
+        assertFalse(ficheros.contains("__init__"));
+        assertFalse(ficheros.contains("BaseStrategy"));
+        assertTrue(ficheros.contains("StressTestStrategy"));
         assertTrue(ficheros.equals(ficheros.stream().sorted().toList()));
     }
 

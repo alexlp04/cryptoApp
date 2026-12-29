@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.bottrading.interfaces.api.ApiViews.Job;
 import com.bottrading.interfaces.api.ApiViews.Strategy;
 import com.bottrading.shared.exceptions.ValidationException;
 
@@ -21,8 +22,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Operaciones de paper trading. {@link ApiTokenFilter} exige el token de control para cualquier cosa que no sea GET.
- * Fuera a propósito: el modo real (no existe) y terminar una estrategia, que liquida sus posiciones y se hace en la CLI.
+ * Operaciones de paper trading y trabajos largos (se encolan: ver {@link ApiJobService}). {@link ApiTokenFilter} exige el token de control para cualquier cosa que no sea GET.
+ * Fuera a propósito: el modo real, que no existe.
  */
 @Slf4j
 @RestController
@@ -38,7 +39,36 @@ public class ApiControlController {
             BigDecimal capital, BigDecimal riesgo) {
     }
 
+    public record NewUser(String nombre, String password) {
+        @Override
+        public String toString() { // que la contraseña no acabe en un log
+            return "NewUser[" + nombre + "]";
+        }
+    }
+
+    public record NewFetch(List<String> simbolos, String timeframe, Integer dias) {
+    }
+
+    public record NewBacktest(String estrategia, String modelo, String timeframe, List<String> simbolos,
+            BigDecimal capital, BigDecimal riesgo) {
+    }
+
+    public record NewTraining(String modelo, String estrategia, String timeframe, String simbolo, Integer dias,
+            Map<String, Object> hiperparametros) {
+    }
+
+    public record NewOptimization(String modelo, String estrategia, String timeframe, String simbolo, Integer dias,
+            Integer pruebas) {
+    }
+
     private final ApiControlService control;
+    private final ApiJobService jobs;
+
+    @PostMapping("/users")
+    @ResponseStatus(HttpStatus.CREATED)
+    public Map<String, Long> createUser(@RequestBody NewUser user) {
+        return Map.of("id", control.crearUsuario(user));
+    }
 
     @PostMapping("/wallets")
     @ResponseStatus(HttpStatus.CREATED)
@@ -60,6 +90,41 @@ public class ApiControlController {
     @PostMapping("/strategies/{id}/start")
     public Strategy start(@PathVariable Long id) {
         return control.reanudar(id);
+    }
+
+    /** Definitivo: liquida las posiciones abiertas y devuelve los fondos a la wallet. */
+    @PostMapping("/strategies/{id}/terminate")
+    public Strategy terminate(@PathVariable Long id) {
+        return control.terminar(id);
+    }
+
+    @PostMapping("/jobs/fetch")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public Job fetch(@RequestBody NewFetch fetch) {
+        return jobs.descargar(fetch);
+    }
+
+    @PostMapping("/jobs/backtest")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public Job backtest(@RequestBody NewBacktest backtest) {
+        return jobs.backtest(backtest);
+    }
+
+    @PostMapping("/jobs/train")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public Job train(@RequestBody NewTraining training) {
+        return jobs.entrenar(training);
+    }
+
+    @PostMapping("/jobs/optimize")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public Job optimize(@RequestBody NewOptimization optimization) {
+        return jobs.optimizar(optimization);
+    }
+
+    @PostMapping("/jobs/{id}/cancel")
+    public Job cancel(@PathVariable Long id) {
+        return jobs.cancelar(id);
     }
 
     /** Un dato inválido se explica: quien llama ya está autenticado. */
