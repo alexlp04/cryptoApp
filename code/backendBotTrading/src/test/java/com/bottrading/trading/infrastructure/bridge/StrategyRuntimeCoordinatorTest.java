@@ -16,6 +16,7 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.DisplayName;
@@ -200,5 +201,36 @@ class StrategyRuntimeCoordinatorTest {
         coordinator.apagarSistema();
 
         verify(supervisor).destroyProcessForcibly(proceso);
+    }
+
+    @Test
+    @DisplayName("Por muchos fallos seguidos del motor se sigue reintentando: nunca se vende ni se termina (#181)")
+    void muchos_fallos_seguidos_no_liquidan() throws Exception {
+        ProcesoFalso proceso = new ProcesoFalso();
+        AtomicInteger intentos = new AtomicInteger();
+        when(supervisor.iniciarProcesoPython(any())).thenAnswer(inv -> {
+            int intento = intentos.incrementAndGet();
+            if (intento == 4) {
+                throw new AssertionError("un Error tampoco puede matar el hilo");
+            }
+            if (intento <= 8) {
+                throw new IllegalStateException("el motor no arranca");
+            }
+            return proceso.process;
+        });
+        StrategyRuntimeCoordinator coordinator = coordinador();
+        coordinator.acortarEsperasDeReinicio(1L, 5L);
+
+        try {
+            coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
+            esperar(proceso.leyendo);
+
+            assertEquals(9, intentos.get());
+            assertTrue(coordinator.getIdsEstrategiasActivas().contains(7L));
+            verify(paperTrading, never()).liquidar(any());
+        } finally {
+            proceso.cerrar.countDown();
+            coordinator.apagarSistema();
+        }
     }
 }

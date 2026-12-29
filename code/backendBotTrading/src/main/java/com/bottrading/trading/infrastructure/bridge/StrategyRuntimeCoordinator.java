@@ -54,9 +54,7 @@ public class StrategyRuntimeCoordinator {
     private static final long RESTART_BASE_DELAY_MS = 5_000L;
     /** Tope del retraso de reinicio. */
     private static final long RESTART_MAX_DELAY_MS = 300_000L;
-    /** Máximo de reinicios consecutivos sin estabilizar antes de abortar. */
-    private static final int MAX_CONSECUTIVE_RESTARTS = 5;
-    /** Uptime a partir del cual una ejecución se considera estable y resetea el crash-loop. */
+    /** Uptime a partir del cual una ejecución se considera estable y reinicia la espera. */
     private static final long STABLE_UPTIME_MS = 120_000L;
 
     /** Margen para que, al apagar, los hilos destruyan el proceso que aún estuvieran arrancando. */
@@ -75,6 +73,9 @@ public class StrategyRuntimeCoordinator {
         private volatile boolean paradaPedida;
     }
 
+    private long restartBaseDelayMs = RESTART_BASE_DELAY_MS;
+    private long restartMaxDelayMs = RESTART_MAX_DELAY_MS;
+
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     public StrategyRuntimeCoordinator(
@@ -90,6 +91,12 @@ public class StrategyRuntimeCoordinator {
         this.paperTradingService = paperTradingService;
         this.pythonBridgeFacade = pythonBridgeFacade;
         this.posicionRepo = posicionRepo;
+    }
+
+    /** Solo para los tests: las esperas reales llegan a los 5 minutos. */
+    void acortarEsperasDeReinicio(long baseDelayMs, long maxDelayMs) {
+        this.restartBaseDelayMs = baseDelayMs;
+        this.restartMaxDelayMs = maxDelayMs;
     }
 
     /** Stop y objetivo (como double: msgpack no admite cualquier BigDecimal) de lo abierto en cada símbolo. */
@@ -127,15 +134,14 @@ public class StrategyRuntimeCoordinator {
     /**
      * Supervisor de ejecución 24/7: mantiene la estrategia viva reiniciando el
      * proceso Python con backoff exponencial si cae de forma anómala, hasta que
-     * (a) el usuario la detiene, (b) termina limpiamente, o (c) entra en un
-     * crash-loop y se supera el máximo de reinicios (se aborta y liquida).
+     * (a) el usuario la detiene o (b) termina limpiamente. Por muchos fallos que
+     * encadene, sigue reintentando: un fallo técnico nunca vende ni termina nada.
      */
     private void runEngineRT(Ejecucion ejecucion, InstanciaEstrategia instancia, List<String> symbols) {
         ejecucion.hilo = Thread.currentThread();
         Long id = instancia.getId();
         RestartBackoffPolicy backoff = new RestartBackoffPolicy(
-                RESTART_BASE_DELAY_MS, RESTART_MAX_DELAY_MS, MAX_CONSECUTIVE_RESTARTS, STABLE_UPTIME_MS);
-        boolean abortadoPorCrashLoop = false;
+                restartBaseDelayMs, restartMaxDelayMs, STABLE_UPTIME_MS);
 
         try {
             while (!ejecucion.paradaPedida && !Thread.currentThread().isInterrupted()) {
@@ -151,12 +157,6 @@ public class StrategyRuntimeCoordinator {
                 }
 
                 long delayMs = backoff.onRunEnded(uptimeMs);
-                if (delayMs < 0) {
-                    abortadoPorCrashLoop = true;
-                    log.error("Estrategia {}: {} reinicios consecutivos sin estabilizar. Abortando y liquidando.",
-                            id, backoff.consecutiveRestarts());
-                    break;
-                }
                 log.warn("Reiniciando estrategia {} en {} ms (reinicio consecutivo #{}, uptime previo {} ms)",
                         id, delayMs, backoff.consecutiveRestarts(), uptimeMs);
                 if (!dormirInterrumpible(delayMs)) {
@@ -164,7 +164,7 @@ public class StrategyRuntimeCoordinator {
                 }
             }
         } finally {
-            gestionarCierre(ejecucion, instancia, abortadoPorCrashLoop);
+            gestionarCierre(ejecucion, instancia);
         }
     }
 
@@ -211,7 +211,7 @@ public class StrategyRuntimeCoordinator {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("Hilo de estrategia {} interrumpido", instancia.getId());
-        } catch (Exception e) {
+        } catch (Exception | Error e) { // un Error sin capturar dejaría la estrategia sin hilo
             if (!ejecucion.paradaPedida && !Thread.currentThread().isInterrupted()) {
                 crashed = true;
                 log.error("Error en motor Python ({}): {}", instancia.getNombreEstrategia(), e.getMessage(), e);
@@ -330,7 +330,7 @@ public class StrategyRuntimeCoordinator {
             
             // Verificar si se ha alcanzado el límite de fallos
             if (retryQueueService.incrementAndCheckFailureLimit(instancia.getId())) {
-                throw new SignalProcessingException("Demasiados errores de señal. Estrategia detenida.", e);
+                throw new SignalProcessingException("Demasiados errores de señal: se reinicia el motor.", e);
             }
         }
     }
@@ -347,7 +347,7 @@ public class StrategyRuntimeCoordinator {
     /**
      * Gestiona el cierre ordenado de una ejecución. Solo toca lo de la estrategia si no la ha sustituido otra.
      */
-    private void gestionarCierre(Ejecucion ejecucion, InstanciaEstrategia instancia, boolean errorCritico) {
+    private void gestionarCierre(Ejecucion ejecucion, InstanciaEstrategia instancia) {
         Long instanciaId = instancia.getId();
         boolean seguiaRegistrada = runtimeThreads.remove(instanciaId, ejecucion);
         if (!seguiaRegistrada && runtimeThreads.containsKey(instanciaId)) {
@@ -359,15 +359,6 @@ public class StrategyRuntimeCoordinator {
             retryQueueService.procesarSignalesPendientes(instanciaId, paperTradingService);
         } catch (Exception e) {
             log.warn("Advertencia al procesar cola pendiente: {}", e.getMessage());
-        }
-
-        if (errorCritico) {
-            try {
-                paperTradingService.liquidar(instanciaId);
-            } catch (Exception ex) {
-                log.error("Fallo al liquidar la estrategia {}: queda sin proceso y con sus posiciones abiertas",
-                        instanciaId, ex);
-            }
         }
 
         retryQueueService.cleanup(instanciaId);
