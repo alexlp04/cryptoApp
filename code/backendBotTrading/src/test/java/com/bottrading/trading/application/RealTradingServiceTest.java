@@ -156,6 +156,19 @@ class RealTradingServiceTest {
         igual("0", cuentas.desvioDelInvariante(walletId));
     }
 
+    /** Como {@link #cuadraCerrado}, pero en el exchange quedan monedas que no se pueden vender. */
+    private void cuadraCerradoSalvoRestos() {
+        assertTrue(exchange.saldos().get("BTC").signum() > 0);
+        exchange.retirar("BTC", exchange.saldos().get("BTC").toPlainString());
+        cuadraCerrado();
+    }
+
+    private void pausar() {
+        InstanciaEstrategia e = estrategia();
+        e.setEstado(EstadoEstrategia.DETENIDA);
+        instancias.save(e);
+    }
+
     @Test
     @DisplayName("Compra, deja el stop puesto, vende y el resultado es el del exchange, comisiones incluidas")
     void round_trip() {
@@ -198,7 +211,7 @@ class RealTradingServiceTest {
     @DisplayName("Un stop que salta a medias vende el resto a mercado")
     void partial_stop() {
         senal("BUY", "50000");
-        exchange.saltaElStop("0.5");
+        exchange.saltaElStop("0.3");
 
         service.vigilar();
 
@@ -294,6 +307,105 @@ class RealTradingServiceTest {
     }
 
     @Test
+    @DisplayName("Con el precio bajo el stop y el stop sin ejecutar, el repaso vende aunque la estrategia esté en pausa")
+    void stop_that_does_not_fill() {
+        senal("BUY", "50000");
+        pausar();
+        exchange.precio = new BigDecimal("40000"); // el stop de 45000 sigue abierto: su límite se quedó arriba
+
+        service.vigilar();
+
+        assertFalse(unica().isAbierta());
+        assertEquals(1, exchange.ventas);
+        cuadraCerrado();
+    }
+
+    @Test
+    @DisplayName("Si el exchange nunca acepta el stop, el repaso vende cuando el precio lo cruza")
+    void stop_never_accepted() {
+        exchange.rechazaStop = true;
+        senal("BUY", "50000");
+        pausar();
+        service.vigilar();
+        assertTrue(unica().isAbierta(), "por encima del stop no vende");
+
+        exchange.precio = new BigDecimal("44000");
+        service.vigilar();
+
+        assertFalse(unica().isAbierta());
+        cuadraCerrado();
+    }
+
+    @Test
+    @DisplayName("Sin precio del exchange no se vende ni se deja de poner el stop")
+    void no_price() {
+        exchange.sinPrecio = true;
+        senal("BUY", "50000");
+        service.vigilar();
+
+        assertTrue(unica().isAbierta());
+        assertEquals(1, exchange.vivas());
+    }
+
+    @Test
+    @DisplayName("Un resto que no llega al mínimo en euros no bloquea la posición: se cierra con lo vendido")
+    void unsellable_rest() {
+        senal("BUY", "50000");
+        exchange.saltaElStop("0.7"); // quedan unos 3 €, y el mínimo son 5
+
+        service.vigilar();
+
+        Posicion p = unica();
+        assertFalse(p.isAbierta());
+        igual("45000", p.getPrecioSalida());
+        assertEquals(0, exchange.ventas);
+        cuadraCerradoSalvoRestos();
+    }
+
+    @Test
+    @DisplayName("Una posición entera que ya no llega al mínimo se da por perdida sin precio de salida")
+    void unsellable_position() {
+        senal("BUY", "50000");
+        exchange.precio = new BigDecimal("20000"); // los 9,95 € valen ahora menos de 4
+
+        service.vigilar();
+
+        Posicion p = unica();
+        assertFalse(p.isAbierta());
+        assertNull(p.getPrecioSalida());
+        igual("-9.974875", p.getPnl());
+        cuadraCerradoSalvoRestos();
+    }
+
+    @Test
+    @DisplayName("No da por perdidas unas monedas que retiene un stop que aún no se ve")
+    void held_by_invisible_stop() {
+        exchange.stopInvisible = true;
+        senal("BUY", "50000");
+        exchange.precio = new BigDecimal("20000"); // vale menos que el mínimo
+
+        service.vigilar();
+
+        assertTrue(unica().isAbierta());
+        assertEquals(1, exchange.vivas(), "el stop sigue vivo y puede vender");
+    }
+
+    @Test
+    @DisplayName("Un rechazo por otro motivo no abandona la posición: se reintenta")
+    void rejected_sell_is_retried() {
+        senal("BUY", "50000");
+        exchange.rechaza = true;
+        senal("SELL", "50000");
+        assertTrue(unica().isAbierta());
+
+        exchange.rechaza = false;
+        service.vigilar();
+
+        assertFalse(unica().isAbierta());
+        cuadraCerrado();
+    }
+
+    @Test
     @DisplayName("Terminar vende todo y cierra la estrategia; si no se puede vender, sigue como estaba")
     void liquidate() {
         senal("BUY", "50000");
@@ -377,6 +489,7 @@ class RealTradingServiceTest {
         private boolean rechaza;
         private boolean rechazaStop;
         private boolean stopInvisible;
+        private boolean sinPrecio;
 
         @Override
         public String nombre() {
@@ -387,6 +500,15 @@ class RealTradingServiceTest {
         public Reglas reglas(String base) {
             sinTransaccion();
             return new Reglas(new BigDecimal("0.00001"), minimo, 8, BigDecimal.ONE);
+        }
+
+        @Override
+        public BigDecimal precio(String base) {
+            sinTransaccion();
+            if (sinPrecio) {
+                throw new ExchangeException("sin precio");
+            }
+            return precio;
         }
 
         @Override
@@ -407,7 +529,7 @@ class RealTradingServiceTest {
 
         @Override
         public Orden vender(String base, BigDecimal unidades, UUID id) {
-            antes(rechaza);
+            antes(rechaza || unidades.multiply(precio).compareTo(minimo) < 0);
             ventas++;
             mover(base, unidades.negate());
             return despues(cobrar(id, Estado.EJECUTADA, unidades, precio));

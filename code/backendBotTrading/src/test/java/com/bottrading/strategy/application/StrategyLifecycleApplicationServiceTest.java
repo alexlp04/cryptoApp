@@ -372,6 +372,25 @@ class StrategyLifecycleApplicationServiceTest {
         }
 
         @Test
+        @DisplayName("✓ Una estrategia real se pausa antes de liquidar, para que no compre mientras vende (#179)")
+        void real_is_paused_before_selling() {
+            InstanciaEstrategia real = crearInstanciaTest(30L, EstadoEstrategia.ACTIVA);
+            real.setEsReal(true);
+            when(instanciaRepo.findById(30L)).thenReturn(Optional.of(real));
+            when(instanciaRepo.findByIdWithLock(30L)).thenReturn(Optional.of(real));
+            doThrow(new IllegalStateException("aún se está vendiendo")).when(paperTradingService).liquidar(30L);
+
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                    () -> lifecycleService.terminarEstrategia(30L));
+
+            assertThat(real.getEstado(), is(EstadoEstrategia.DETENIDA));
+            assertThat(real.isReanudarAlArrancar(), is(false));
+            org.mockito.InOrder order = org.mockito.Mockito.inOrder(runtimeCoordinator, paperTradingService);
+            order.verify(runtimeCoordinator).detenerEstrategia(30L);
+            order.verify(paperTradingService).liquidar(30L);
+        }
+
+        @Test
         @DisplayName("✓ Si no se puede liquidar (sin precio) el proceso sigue vigilando los stops (#174)")
         void should_keep_process_when_liquidation_fails() {
             doThrow(new com.bottrading.shared.exceptions.DataFetchException("sin red"))

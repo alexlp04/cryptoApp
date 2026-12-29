@@ -194,6 +194,15 @@ abstract class ExchangeRest implements ExchangePort {
         }
     }
 
+    /** Un precio que falta no puede pasar por cero: parecería que el mercado se ha hundido. */
+    BigDecimal precioValido(String base, JsonNode nodo) {
+        BigDecimal precio = numero(nodo);
+        if (precio.signum() <= 0) {
+            throw new ExchangeException(nombre() + " no da el precio de " + base);
+        }
+        return precio;
+    }
+
     static BigDecimal numero(JsonNode nodo) {
         return nodo.isMissingNode() || nodo.isNull() ? BigDecimal.ZERO : new BigDecimal(nodo.asText());
     }

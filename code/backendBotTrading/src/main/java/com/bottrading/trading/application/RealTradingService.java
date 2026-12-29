@@ -232,6 +232,11 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
                 return;
             }
         }
+        if (p.getOrdenSalida() == null && estaBajoElStop(p, exchange, base)) {
+            log.warn("{} está por debajo de su stop ({}) y no se ha vendido: se vende a mercado", p.getSimbolo(),
+                    p.getStopLoss());
+            pedirSalida(p);
+        }
         if (p.getOrdenStop() != null) {
             Optional<Orden> stop = revisarStop(p, exchange, base);
             if (stop.isPresent() && stop.get().estado() == Estado.ABIERTA) {
@@ -245,6 +250,20 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
             venderResto(p, exchange, base);
         } else {
             ponerStop(p, exchange, base);
+        }
+    }
+
+    /**
+     * El stop del exchange puede no bastar: el de Bit2Me vende con un límite y no se llena si el precio salta de golpe,
+     * y el exchange puede rechazarlo. Con la estrategia en pausa nadie más mira la posición.
+     */
+    private static boolean estaBajoElStop(Posicion p, ExchangePort exchange, String base) {
+        try {
+            return exchange.precio(base).compareTo(p.getStopLoss()) < 0;
+        } catch (ExchangeException ex) {
+            // Sin precio no se decide nada, pero hay que seguir: lo primero es que el stop esté puesto.
+            log.warn("Sin precio de {}: no se puede comprobar si ha cruzado el stop", p.getSimbolo(), ex);
+            return false;
         }
     }
 
@@ -289,14 +308,21 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
 
     private void venderResto(Posicion p, ExchangePort exchange, String base) {
         BigDecimal resto = p.getUnidades().subtract(p.getUnidadesVendidas());
-        if (p.getUnidadesVendidas().signum() > 0 && resto.compareTo(exchange.reglas(base).minUnidades()) < 0) {
-            log.warn("Quedan {} {} que no llegan al mínimo para venderse", resto, base);
-            tx.executeWithoutResult(status -> cerrar(p));
-            return;
-        }
         // Puede haberse enviado en un intento anterior del que no se supo el resultado.
-        Orden venta = buscar(exchange, base, p.getOrdenSalida())
-                .orElseGet(() -> exchange.vender(base, resto, UUID.fromString(p.getOrdenSalida())));
+        Orden venta = buscar(exchange, base, p.getOrdenSalida()).orElse(null);
+        if (venta == null) {
+            try {
+                venta = exchange.vender(base, resto, UUID.fromString(p.getOrdenSalida()));
+            } catch (ExchangeException ex) {
+                if (ex.isIncierta() || llegaAlMinimo(resto, exchange, base) || hayRetenidas(p, resto, exchange, base)) {
+                    throw ex; // se reintentará
+                }
+                log.error("Quedan {} {} en {} que no llegan al mínimo para venderse: la posición se cierra sin ellos",
+                        resto, base, p.getExchange(), ex);
+                tx.executeWithoutResult(status -> cerrar(p));
+                return;
+            }
+        }
         Orden resultado = esperar(exchange, base, venta);
         if (resultado.estado() != Estado.ABIERTA) {
             tx.executeWithoutResult(status -> {
@@ -304,6 +330,25 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
                 anotarVenta(p, resultado);
             });
         }
+    }
+
+    /** Un stop cuya respuesta se perdió puede estar vivo sin verse: entonces es él quien retiene las monedas. */
+    private static boolean hayRetenidas(Posicion p, BigDecimal unidades, ExchangePort exchange, String base) {
+        if (p.getOrdenStop() == null) {
+            return false;
+        }
+        BigDecimal libres = exchange.saldos().getOrDefault(base, BigDecimal.ZERO);
+        return libres.compareTo(unidades) < 0;
+    }
+
+    private static boolean llegaAlMinimo(BigDecimal unidades, ExchangePort exchange, String base) {
+        ExchangePort.Reglas reglas = exchange.reglas(base);
+        BigDecimal vendibles = unidades.setScale(reglas.decimales(), RoundingMode.DOWN);
+        if (vendibles.compareTo(reglas.minUnidades()) < 0) {
+            return false;
+        }
+        BigDecimal valor = vendibles.multiply(exchange.precio(base));
+        return valor.compareTo(reglas.minEuros()) >= 0;
     }
 
     // ---------------------------------------------------------------- cuentas
@@ -357,9 +402,13 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
         }
     }
 
+    /** Lo que no se haya podido vender cuenta como perdido: esas monedas siguen en el exchange, fuera de la app. */
     private void cerrar(Posicion p) {
-        BigDecimal cobrado = p.getFlujoEuros().add(p.getUnidades().multiply(p.getPrecioEntrada())).add(p.getComisiones());
-        p.setPrecioSalida(cobrado.divide(p.getUnidadesVendidas(), SCALE, RoundingMode.HALF_UP));
+        if (p.getUnidadesVendidas().signum() > 0) {
+            BigDecimal pagado = p.getUnidades().multiply(p.getPrecioEntrada());
+            BigDecimal cobrado = p.getFlujoEuros().add(pagado).add(p.getComisiones());
+            p.setPrecioSalida(cobrado.divide(p.getUnidadesVendidas(), SCALE, RoundingMode.HALF_UP));
+        }
         contabilizar(p, p.getFlujoEuros(), "close");
         posicionRepo.save(p);
         log.info("[{}] Cierre real {} @ {} (PnL neto {}, comisiones {})", p.getInstancia().getId(), p.getSimbolo(),

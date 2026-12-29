@@ -25,6 +25,9 @@ public interface ExchangePort {
 
     Reglas reglas(String base);
 
+    /** Último precio al que se ha negociado. */
+    BigDecimal precio(String base);
+
     /** Saldo libre (sin lo retenido en órdenes) por moneda. */
     Map<String, BigDecimal> saldos();
 

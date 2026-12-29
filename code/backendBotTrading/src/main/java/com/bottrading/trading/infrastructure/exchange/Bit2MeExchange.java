@@ -62,6 +62,11 @@ final class Bit2MeExchange extends ExchangeRest {
     }
 
     @Override
+    public BigDecimal precio(String base) {
+        return precioValido(base, publica("/v2/trading/tickers?symbol=" + base + "/EUR").path(0).path("close"));
+    }
+
+    @Override
     public Map<String, BigDecimal> saldos() {
         Map<String, BigDecimal> saldos = new HashMap<>();
         // "balance" es lo disponible; lo retenido en órdenes va aparte, en "blockedBalance".
