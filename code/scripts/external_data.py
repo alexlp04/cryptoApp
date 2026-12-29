@@ -39,6 +39,8 @@ RETRASO_DIAS: dict[str, int] = {
 }
 
 CABECERAS = {"User-Agent": "research-client/1.0"}
+#: FRED deja colgada la petición si no conoce al cliente: se usa el nombre real de la librería (python-requests).
+CABECERAS_FRED: dict[str, str] = {}
 ESPERA_SEGUNDOS = 20
 ESPERA_MAXIMA_ENTRE_INTENTOS = 60
 INTENTOS = 3
@@ -78,11 +80,12 @@ def disponible_desde(nombre: str, fecha: date) -> datetime:
 
 # ── Red ──────────────────────────────────────────────────────────────────────
 
-def _pedir(url: str, params: dict[str, str | int] | None = None) -> bytes:
+def _pedir(url: str, params: dict[str, str | int] | None = None,
+           cabeceras: dict[str, str] = CABECERAS) -> bytes:
     """GET con reintentos ante red caída, 429 y 5xx. Un 4xx no se reintenta."""
     for intento in range(1, INTENTOS):
         try:
-            return _pedir_una_vez(url, params)
+            return _pedir_una_vez(url, params, cabeceras)
         except requests.RequestException as error:
             espera = 2.0 ** intento
             if isinstance(error, requests.HTTPError) and error.response is not None:
@@ -94,11 +97,11 @@ def _pedir(url: str, params: dict[str, str | int] | None = None) -> bytes:
                     espera = min(float(retry_after), ESPERA_MAXIMA_ENTRE_INTENTOS)
             logger.warning("%s; intento %d/%d", error, intento, INTENTOS)
             time.sleep(espera)
-    return _pedir_una_vez(url, params)
+    return _pedir_una_vez(url, params, cabeceras)
 
 
-def _pedir_una_vez(url: str, params: dict[str, str | int] | None) -> bytes:
-    with requests.get(url, params=params, headers=CABECERAS, timeout=ESPERA_SEGUNDOS,
+def _pedir_una_vez(url: str, params: dict[str, str | int] | None, cabeceras: dict[str, str]) -> bytes:
+    with requests.get(url, params=params, headers=cabeceras, timeout=ESPERA_SEGUNDOS,
                       stream=True) as respuesta:
         respuesta.raise_for_status()
         cuerpo = bytearray()
@@ -203,7 +206,7 @@ def _stablecoins() -> list[Valor]:
 
 def _fred(serie: str, desde: date, hasta: date) -> list[Valor]:
     texto = _pedir(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={serie}"
-                   f"&cosd={desde - MARGEN_FRED}&coed={hasta}").decode("utf-8-sig")
+                   f"&cosd={desde - MARGEN_FRED}&coed={hasta}", cabeceras=CABECERAS_FRED).decode("utf-8-sig")
     filas = csv.DictReader(io.StringIO(texto))
     if serie not in (filas.fieldnames or []):
         raise ValueError("la respuesta no es el CSV de la serie")

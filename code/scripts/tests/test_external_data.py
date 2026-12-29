@@ -164,8 +164,9 @@ def test_fred_se_pide_con_margen_porque_el_dolar_se_publica_por_semanas(red):
 def test_las_peticiones_se_identifican_sin_datos_del_proyecto_y_con_espera_maxima(red):
     external_data.descargar_series(DESDE, HASTA)
 
-    for _, _, kwargs in red.pedidas:
-        assert kwargs["headers"] == {"User-Agent": "research-client/1.0"}
+    for url, _, kwargs in red.pedidas:
+        # FRED solo responde al nombre que pone la propia librería
+        assert kwargs["headers"] == ({} if "fred" in url else {"User-Agent": "research-client/1.0"})
         assert kwargs["timeout"] == 20
 
 
