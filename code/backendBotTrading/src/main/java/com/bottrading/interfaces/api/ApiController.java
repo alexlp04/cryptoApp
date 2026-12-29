@@ -12,7 +12,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.bottrading.external.application.ExternalDataService;
 import com.bottrading.interfaces.api.ApiViews.Catalog;
+import com.bottrading.interfaces.api.ApiViews.External;
 import com.bottrading.interfaces.api.ApiViews.Health;
 import com.bottrading.interfaces.api.ApiViews.Job;
 import com.bottrading.interfaces.api.ApiViews.LedgerLine;
@@ -39,6 +41,7 @@ public class ApiController {
     private final ApiQueryService queries;
     private final ApiJobService jobs;
     private final StrategyCatalogUseCase catalogo;
+    private final ExternalDataService datosExternos;
 
     /** Sin autenticación (HEALTHCHECK de Docker): solo UP o DOWN, con 503 si falla algo o falta un proceso. */
     @GetMapping("/health")
@@ -105,6 +108,13 @@ public class ApiController {
     @GetMapping("/catalog")
     public Catalog catalog() {
         return new Catalog(catalogo.listarFicherosDeEstrategias(), PathConfig.listarModelos());
+    }
+
+    /** No toca /health: que falle una fuente no es que la app esté mal. */
+    @GetMapping("/external")
+    public External external() {
+        return new External(datosExternos.activo(), datosExternos.series(), datosExternos.titulares(),
+                datosExternos.errores());
     }
 
     private void requireStrategy(Long id) {

@@ -90,7 +90,8 @@ class ApiControlControllerTest {
 
     private MockMvc mvc(String controlToken) {
         ApiControlService service = new ApiControlService(lifecycle, wallets, usuarios, alta, walletRepo, queries);
-        return MockMvcBuilders.standaloneSetup(new ApiController(queries, jobs, mock(StrategyCatalogUseCase.class)),
+        return MockMvcBuilders.standaloneSetup(new ApiController(queries, jobs, mock(StrategyCatalogUseCase.class),
+                mock(com.bottrading.external.application.ExternalDataService.class)),
                 new ApiControlController(service, jobs))
                 .addFilters(new ApiTokenFilter(LECTURA, controlToken)).build();
     }
