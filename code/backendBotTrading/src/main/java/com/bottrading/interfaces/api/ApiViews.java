@@ -14,9 +14,12 @@ public final class ApiViews {
     public record Health(String status) {
     }
 
-    /** Estado detallado: ACTIVAS en base de datos, las que no tienen proceso vivo y sus monedas sin datos. */
+    /**
+     * Estado detallado: ACTIVAS en base de datos, las que no tienen proceso vivo, sus monedas sin datos y las que
+     * debían reanudarse solas y no han arrancado.
+     */
     public record Status(String status, List<Long> activas, List<Long> sinProceso,
-            Map<Long, List<String>> sinDatos) {
+            Map<Long, List<String>> sinDatos, List<Long> sinArrancar) {
     }
 
     public record Strategy(Long id, String nombre, String modelo, String estado, String timeframe, List<String> simbolos,

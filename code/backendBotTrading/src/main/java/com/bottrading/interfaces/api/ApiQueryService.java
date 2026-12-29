@@ -21,6 +21,7 @@ import com.bottrading.interfaces.api.ApiViews.Position;
 import com.bottrading.interfaces.api.ApiViews.Status;
 import com.bottrading.interfaces.api.ApiViews.Strategy;
 import com.bottrading.interfaces.api.ApiViews.Wallet;
+import com.bottrading.strategy.application.StrategyLifecycleHooks;
 import com.bottrading.strategy.application.port.in.StrategyLifecycleUseCase;
 import com.bottrading.strategy.domain.EstadoEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
@@ -47,8 +48,12 @@ public class ApiQueryService {
     private final LedgerRepository ledgerRepo;
     private final WalletRepository walletRepo;
     private final StrategyLifecycleUseCase lifecycle;
+    private final StrategyLifecycleHooks hooks;
 
-    /** DOWN si alguna estrategia ACTIVA se quedó sin proceso o alguna de sus monedas sin datos; si no, UP. */
+    /**
+     * DOWN si alguna estrategia ACTIVA se quedó sin proceso o alguna de sus monedas sin datos, o si alguna que debía
+     * reanudarse sola no ha arrancado; si no, UP.
+     */
     public Status status() {
         Set<Long> vivas = lifecycle.idsConProceso();
         List<Long> activas = instanciaRepo.findByEstado(EstadoEstrategia.ACTIVA).stream()
@@ -56,8 +61,18 @@ public class ApiQueryService {
         List<Long> sinProceso = activas.stream().filter(id -> !vivas.contains(id)).toList();
         Map<Long, List<String>> sinDatos = new HashMap<>(lifecycle.simbolosSinDatos());
         sinDatos.keySet().retainAll(activas);
-        boolean sana = sinProceso.isEmpty() && sinDatos.isEmpty();
-        return new Status(sana ? "UP" : "DOWN", activas, sinProceso, sinDatos);
+        List<Long> sinArrancar = sinArrancar();
+        boolean sana = sinProceso.isEmpty() && sinDatos.isEmpty() && sinArrancar.isEmpty();
+        return new Status(sana ? "UP" : "DOWN", activas, sinProceso, sinDatos, sinArrancar);
+    }
+
+    /** Una parada a mano quita la marca: DETENIDA y marcada es que no ha podido arrancar. */
+    private List<Long> sinArrancar() {
+        if (!hooks.reanudacionAutomatica()) {
+            return List.of();
+        }
+        return instanciaRepo.findByEstadoAndReanudarAlArrancarTrue(EstadoEstrategia.DETENIDA).stream()
+                .map(InstanciaEstrategia::getId).toList();
     }
 
     public List<Strategy> strategies() {

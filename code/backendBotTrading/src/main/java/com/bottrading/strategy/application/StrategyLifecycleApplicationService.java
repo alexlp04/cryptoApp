@@ -240,7 +240,7 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
             try {
                 iniciarEstrategiaDetenida(i.getId());
             } catch (RuntimeException e) { // una estrategia que no arranca no impide reanudar las demás
-                log.error("No se pudo reanudar la estrategia {} al arrancar", i.getId(), e);
+                log.error("No se pudo reanudar la estrategia {}", i.getId(), e);
             }
         }
     }
