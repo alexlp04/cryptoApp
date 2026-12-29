@@ -17,6 +17,7 @@ import com.bottrading.strategy.domain.InstanciaEstrategia;
 import com.bottrading.shared.exceptions.ValidationException;
 import com.bottrading.trading.application.port.in.AccountingUseCase;
 import com.bottrading.trading.application.port.in.ProcessSignalUseCase;
+import com.bottrading.trading.application.port.in.RealModeUseCase;
 import com.bottrading.trading.infrastructure.bridge.StrategyRuntimeCoordinator;
 
 import lombok.extern.slf4j.Slf4j;
@@ -37,6 +38,7 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
     private final AccountingUseCase accountingService;
     private final ProcessSignalUseCase paperTradingService;
     private final StrategyRuntimeCoordinator runtimeCoordinator;
+    private final RealModeUseCase modoReal;
     /**
      * Las transacciones se abren con el template y no con @Transactional: este servicio se llama
      * a sí mismo (this::detenerEstrategia...) y la autoinvocación se salta el proxy, con lo que
@@ -49,11 +51,13 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
             AccountingUseCase accountingService,
             ProcessSignalUseCase paperTradingService,
             StrategyRuntimeCoordinator runtimeCoordinator,
+            RealModeUseCase modoReal,
             TransactionTemplate tx) {
         this.instanciaRepo = instanciaRepo;
         this.accountingService = accountingService;
         this.paperTradingService = paperTradingService;
         this.runtimeCoordinator = runtimeCoordinator;
+        this.modoReal = modoReal;
         this.tx = tx;
     }
 
@@ -100,8 +104,7 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
             Long usuarioId) {
 
         if (isReal) {
-            // Dominio: sin adaptador de exchange una estrategia "real" se ejecutaría como simulación.
-            throw new ValidationException("El modo real no está disponible: no hay ningún exchange conectado.");
+            modoReal.validarAlta(capital, coins); // apagado por defecto
         }
 
         InstanciaEstrategia instancia = Objects.requireNonNull(tx.execute(status -> crearYActivarEstrategia(
@@ -112,11 +115,12 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
     }
 
     /**
-     * Lanza el runtime y, si no arranca, devuelve la estrategia a DETENIDA: dejarla ACTIVA sin
-     * proceso la hacía inalcanzable.
+     * Lanza el runtime (si es real, tras comprobar que el exchange cuadra) y, si no arranca, devuelve la
+     * estrategia a DETENIDA: dejarla ACTIVA sin proceso la hacía inalcanzable.
      */
     private void lanzarRuntime(InstanciaEstrategia instancia, List<String> symbols) {
         try {
+            modoReal.prepararArranque(instancia.getId());
             runtimeCoordinator.ejecutarTradeEnTiempoReal(instancia, symbols);
         } catch (RuntimeException e) {
             log.error("No se pudo lanzar el runtime de la estrategia {}: se deja DETENIDA", instancia.getId(), e);

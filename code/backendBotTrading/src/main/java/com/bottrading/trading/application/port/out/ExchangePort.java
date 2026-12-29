@@ -15,6 +15,12 @@ import java.util.UUID;
  */
 public interface ExchangePort {
 
+    /** Conecta con el exchange del fichero de claves. */
+    @FunctionalInterface
+    interface Conexion {
+        ExchangePort conectar();
+    }
+
     String nombre();
 
     Reglas reglas(String base);

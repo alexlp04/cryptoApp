@@ -30,6 +30,8 @@ public interface InstanciaEstrategiaRepository extends JpaRepository<InstanciaEs
 
     List<InstanciaEstrategia> findByEstadoAndReanudarAlArrancarTrue(EstadoEstrategia estado);
 
+    List<InstanciaEstrategia> findByEsRealTrueAndEstadoNot(EstadoEstrategia estado);
+
     List<InstanciaEstrategia> findByUsuarioId(Long usuarioId);
 
     List<InstanciaEstrategia> findByUsuarioIdAndEstado(Long usuarioId, EstadoEstrategia estado);

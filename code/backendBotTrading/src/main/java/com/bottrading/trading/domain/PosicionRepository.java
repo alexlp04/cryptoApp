@@ -17,6 +17,8 @@ public interface PosicionRepository extends JpaRepository<Posicion, Long> {
 
     List<Posicion> findByInstanciaAndAbiertaTrue(InstanciaEstrategia instancia);
 
+    List<Posicion> findByInstanciaEsRealTrueAndAbiertaTrue();
+
     /** Posiciones de una estrategia, abiertas o cerradas, de la más reciente a la más antigua. */
     List<Posicion> findByInstanciaIdAndAbiertaOrderByIdDesc(Long instanciaId, boolean abierta,
             org.springframework.data.domain.Pageable page);
