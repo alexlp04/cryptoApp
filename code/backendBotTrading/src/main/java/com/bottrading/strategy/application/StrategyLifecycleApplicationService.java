@@ -1,11 +1,14 @@
 package com.bottrading.strategy.application;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -14,6 +17,7 @@ import com.bottrading.strategy.application.port.in.StrategyLifecycleUseCase;
 import com.bottrading.strategy.application.port.out.InstanciaEstrategiaRepositoryPort;
 import com.bottrading.strategy.domain.EstadoEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
+import com.bottrading.shared.exceptions.StrategyExecutionException;
 import com.bottrading.shared.exceptions.ValidationException;
 import com.bottrading.trading.application.port.in.AccountingUseCase;
 import com.bottrading.trading.application.port.in.ProcessSignalUseCase;
@@ -140,7 +144,7 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
 
     /**
      * Reanuda una estrategia detenida (PAUSA -> ACTIVA). También reanuda una ACTIVA huérfana
-     * (sin runtime vivo), p. ej. tras salir el motor Python con código 0.
+     * (sin runtime vivo).
      */
     @Override
     public void iniciarEstrategiaDetenida(Long instanciaId) {
@@ -149,17 +153,16 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
         // simultáneas ya no pueden lanzar dos procesos para la misma instancia.
         InstanciaEstrategia instancia = tx.execute(status -> {
             Optional<InstanciaEstrategia> opt = instanciaRepo.findByIdWithLock(instanciaId);
-            if (opt.isEmpty()) {
-                log.error("Estrategia no encontrada: {}", instanciaId);
+            InstanciaEstrategia e = opt.orElseThrow(
+                    () -> new ValidationException("Estrategia no encontrada: " + instanciaId));
+            boolean activa = EstadoEstrategia.ACTIVA == e.getEstado();
+            if (activa && runtimeCoordinator.getIdsEstrategiasActivas().contains(instanciaId)) {
+                log.info("La estrategia {} ya está en marcha", instanciaId);
                 return null;
             }
-            InstanciaEstrategia e = opt.get();
-            boolean activaHuerfana = EstadoEstrategia.ACTIVA == e.getEstado()
-                    && !runtimeCoordinator.getIdsEstrategiasActivas().contains(instanciaId);
-            if (EstadoEstrategia.DETENIDA != e.getEstado() && !activaHuerfana) {
-                log.error("Solo puedo iniciar estrategias en estado DETENIDA (o ACTIVA sin proceso). Estado actual: {}",
-                        e.getEstado());
-                return null;
+            if (!activa && EstadoEstrategia.DETENIDA != e.getEstado()) {
+                throw new ValidationException("No se puede iniciar la estrategia " + instanciaId + ": está "
+                        + e.getEstado());
             }
             e.setEstado(EstadoEstrategia.ACTIVA);
             e.setReanudarAlArrancar(true);
@@ -237,7 +240,7 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
             try {
                 iniciarEstrategiaDetenida(i.getId());
             } catch (RuntimeException e) { // una estrategia que no arranca no impide reanudar las demás
-                log.error("No se pudo reanudar la estrategia {} al arrancar", i.getId(), e);
+                log.error("No se pudo reanudar la estrategia {}", i.getId(), e);
             }
         }
     }
@@ -304,6 +307,11 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
     }
 
     @Override
+    public Map<Long, List<String>> simbolosSinDatos() {
+        return runtimeCoordinator.simbolosSinDatos();
+    }
+
+    @Override
     public void iniciarEstrategiaDetenida(Long instanciaId, Long usuarioId) {
         exigirDueno(instanciaId, usuarioId);
         iniciarEstrategiaDetenida(instanciaId);
@@ -317,7 +325,7 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
             log.info("No hay estrategias detenidas.");
             return;
         }
-        detenidas.forEach(inst -> iniciarEstrategiaDetenida(inst.getId()));
+        paraCada(ids(detenidas), "iniciar", this::iniciarEstrategiaDetenida);
     }
 
     @Override
@@ -328,7 +336,8 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
 
     @Override
     public void detenerTodas(Long usuarioId) {
-        idsActivosDe(usuarioId).forEach(this::detenerEstrategia);
+        List<InstanciaEstrategia> activas = instanciaRepo.findByUsuarioIdAndEstado(usuarioId, EstadoEstrategia.ACTIVA);
+        paraCada(ids(activas), "pausar", this::detenerEstrategia);
     }
 
     @Override
@@ -337,9 +346,34 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
         terminarEstrategia(instanciaId);
     }
 
+    /** También las pausadas: pueden tener posiciones abiertas y capital reservado. */
     @Override
     public void terminarTodas(Long usuarioId) {
-        idsActivosDe(usuarioId).forEach(this::terminarEstrategia);
+        List<InstanciaEstrategia> vivas = new ArrayList<>();
+        vivas.addAll(instanciaRepo.findByUsuarioIdAndEstado(usuarioId, EstadoEstrategia.ACTIVA));
+        vivas.addAll(instanciaRepo.findByUsuarioIdAndEstado(usuarioId, EstadoEstrategia.DETENIDA));
+        paraCada(ids(vivas), "terminar", this::terminarEstrategia);
+    }
+
+    private static List<Long> ids(List<InstanciaEstrategia> instancias) {
+        return instancias.stream().map(InstanciaEstrategia::getId).toList();
+    }
+
+    /** Hace la operación con todas aunque alguna falle, y al final dice cuáles fallaron. */
+    private static void paraCada(List<Long> ids, String accion, Consumer<Long> operacion) {
+        List<String> fallos = new ArrayList<>();
+        for (Long id : ids) {
+            try {
+                operacion.accept(id);
+            } catch (RuntimeException e) {
+                log.error("No se pudo {} la estrategia {}", accion, id, e);
+                fallos.add(id + " (" + e.getMessage() + ")");
+            }
+        }
+        if (!fallos.isEmpty()) {
+            throw new StrategyExecutionException("No se pudo " + accion + " " + fallos.size() + " de " + ids.size()
+                    + ": " + String.join(", ", fallos));
+        }
     }
 
     private void exigirDueno(Long instanciaId, Long usuarioId) {
@@ -351,14 +385,6 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
             // El mismo mensaje para "no existe" y "es de otro": no revela qué ids existen.
             throw new ValidationException("Estrategia no encontrada: " + instanciaId);
         }
-    }
-
-    /** Ids de las activas del usuario: las ACTIVA en BBDD (fuente de verdad) y las que tienen runtime. */
-    private Set<Long> idsActivosDe(Long usuarioId) {
-        Set<Long> propias = new LinkedHashSet<>();
-        instanciaRepo.findByUsuarioIdAndEstado(usuarioId, EstadoEstrategia.ACTIVA)
-                .forEach(i -> propias.add(i.getId()));
-        return propias;
     }
 
     private Set<Long> idsActivos() {

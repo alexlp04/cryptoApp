@@ -204,10 +204,12 @@ def _calcular_chunks(
     chunks = []
     cursor = since_ms
 
-    while cursor < until_ms:
-        chunk_end = min(cursor + chunk_duration_ms - interval_ms, until_ms)
+    # startTime y endTime son inclusivos: cada bloque acaba 1 ms antes de que empiece el siguiente. Saltar un intervalo
+    # entero dejaba sin pedir la vela que empieza en ese hueco cuando since_ms no está alineado.
+    while cursor <= until_ms:
+        chunk_end = min(cursor + chunk_duration_ms - 1, until_ms)
         chunks.append((cursor, chunk_end))
-        cursor = chunk_end + interval_ms
+        cursor = chunk_end + 1
 
     logger.info(
         "Pre-calculados %s chunks de hasta %s velas. "

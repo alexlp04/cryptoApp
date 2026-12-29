@@ -381,7 +381,8 @@ def _build_and_eval_neural_network(
             df_val = df_enriched[
                 df_enriched["timestamp"].isin(set(val_timestamps.tolist()))  # type: ignore[index]
             ].sort_values("timestamp").reset_index(drop=True)
-            sim = run_backtest_with_predictions(strategy, df_val, y_pred_original, symbol)
+            sim = run_backtest_with_predictions(strategy, df_val, y_pred_original, symbol,
+                                                hold_on_neutral=-1 in label_encoder.classes_)
             cv_win_rates.append(sim["win_rate"] / 100.0)
             cv_pf_norms.append(min(sim["profit_factor"], 5.0) / 5.0)
             cv_sharpe_norms.append(max(0.0, min(sim.get("sharpe", 0.0) / 2.0, 1.0)))
@@ -575,7 +576,8 @@ def _make_objective(
                     # Backtest de cada fold: un solo fold daba pocas operaciones y un score ruidoso.
                     sim = run_backtest_with_predictions(
                         strategy, df_val_por_fold[fold_idx],
-                        label_encoder.inverse_transform(y_pred_val), symbol)
+                        label_encoder.inverse_transform(y_pred_val), symbol,
+                        hold_on_neutral=-1 in label_encoder.classes_)
                     cv_win_rates.append(sim["win_rate"] / 100.0)
                     cv_pf_norms.append(min(sim["profit_factor"], 5.0) / 5.0)
                     cv_sharpe_norms.append(max(0.0, min(sim.get("sharpe", 0.0) / 2.0, 1.0)))
@@ -1234,7 +1236,8 @@ def main() -> None:
         df_test = df_enriched_full[
             df_enriched_full["timestamp"].isin(timestamps_test)
         ].sort_values("timestamp").reset_index(drop=True)
-        test_stats = run_backtest_with_predictions(strategy, df_test, y_test_pred_original, symbol)
+        test_stats = run_backtest_with_predictions(strategy, df_test, y_test_pred_original, symbol,
+                                                   hold_on_neutral=-1 in label_encoder.classes_)
         del df_enriched_full, df_test
         gc.collect()
 

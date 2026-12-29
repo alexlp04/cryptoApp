@@ -246,7 +246,8 @@ def main() -> None:
 
         logger.info("Ejecutando backtest real sobre test set (%d velas)...", len(df_test))
         test_stats = run_backtest_with_predictions(
-            strategy, df_test, y_pred_original, symbol
+            strategy, df_test, y_pred_original, symbol,
+            hold_on_neutral=-1 in label_encoder.classes_,  # como en vivo: la predicción neutral no cierra
         )
         logger.info(
             "Backtest test: op_totales=%d win_rate=%.2f%% pf=%.4f sharpe=%.4f retorno=%.2f%%",

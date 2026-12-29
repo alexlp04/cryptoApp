@@ -56,7 +56,7 @@ services:
       - model_key
       - api_token
       - api_control_token
-    # DOWN (503) si una estrategia ACTIVA se quedó sin proceso; Docker lo marca "unhealthy" (no reinicia por sí solo).
+    # DOWN (503) si una estrategia se quedó sin proceso, sin datos o sin arrancar; Docker lo marca "unhealthy" (no reinicia por sí solo).
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/api/v1/health', timeout=4)"]
       interval: 30s

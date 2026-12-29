@@ -3,6 +3,7 @@ package com.bottrading.interfaces.api;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 /** Lo que la API devuelve: copias planas de las entidades, sin exponer su modelo JPA. */
 public final class ApiViews {
@@ -13,8 +14,12 @@ public final class ApiViews {
     public record Health(String status) {
     }
 
-    /** Estado detallado: ACTIVAS en base de datos frente a las que tienen proceso vivo. */
-    public record Status(String status, List<Long> activas, List<Long> sinProceso) {
+    /**
+     * Estado detallado: ACTIVAS en base de datos, las que no tienen proceso vivo, sus monedas sin datos y las que
+     * debían reanudarse solas y no han arrancado.
+     */
+    public record Status(String status, List<Long> activas, List<Long> sinProceso,
+            Map<Long, List<String>> sinDatos, List<Long> sinArrancar) {
     }
 
     public record Strategy(Long id, String nombre, String modelo, String estado, String timeframe, List<String> simbolos,

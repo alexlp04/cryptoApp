@@ -7,7 +7,7 @@ from decimal import Decimal
 import pandas as pd
 from ipc_protocol import read_request_payload
 from risk_management import PositionTracker, strategy_levels
-from rt_stream import kline_events
+from rt_stream import kline_events, strategy_candle_start
 from shared_utils import (
     buffer_is_contiguous,
     build_signal_line,
@@ -59,11 +59,13 @@ def _build_rt_signal(
     symbol: str, action: str, timeframe: str,
     raw_close: str, row: dict, is_real: bool,
     levels: tuple[float, float] | None = None, reason: str = "SIGNAL",
+    occurred_at: int | None = None,
 ) -> dict:
     """Construye el diccionario de señal para enviar a Java por stdout.
 
     Un BUY lleva el stop y el objetivo con los que Java dimensiona la posición; un SELL, el motivo
     (SIGNAL de la estrategia, STOP u TARGET si saltó una orden protectora).
+    occurred_at (ms UTC): solo en una salida que pasó sin que nadie mirase; Java la cierra con esa fecha.
     """
     signal = {
         "symbol": symbol,
@@ -77,6 +79,8 @@ def _build_rt_signal(
     if levels is not None:
         signal["stop_loss"] = str(Decimal(str(levels[0])))
         signal["take_profit"] = str(Decimal(str(levels[1])))
+    if occurred_at is not None:
+        signal["occurred_at"] = occurred_at
     return signal
 
 
@@ -90,6 +94,7 @@ async def run_symbol(
     max_candles: int = 100,
     signal_mode: str = "close",
     open_position: dict | None = None,
+    watched: dict[str, int] | None = None,
 ) -> None:
     """Procesa stream kline de un simbolo y emite senales al runtime Java.
 
@@ -107,32 +112,39 @@ async def run_symbol(
     consecutive_errors = 0
     warned_gap_at: int | None = None
     tracker = PositionTracker(open_position)
+    if watched is None:
+        watched = {}
 
-    def emit_exit(price: float, reason: str, candle: dict) -> None:
-        """Cierra la posición abierta por stop u objetivo y se lo cuenta a Java."""
+    def emit_exit(price: float, reason: str, timestamp: int, candle_start: int,
+                  occurred_at: int | None = None) -> None:
+        """Cierra la posición abierta por stop u objetivo y se lo cuenta a Java.
+
+        timestamp: cuándo saltó; candle_start: vela de la estrategia en la que ya no se reentra.
+        """
         nonlocal last_signal
         exit_action = "COVER" if tracker.side == "short" else "SELL"
-        tracker.close(stopped_at=int(candle["timestamp"]))
-        signal = _build_rt_signal(symbol, exit_action, timeframe, str(price), candle, is_real, reason=reason)
-        last_signal = (int(candle["timestamp"]), exit_action)
+        tracker.close(stopped_at=candle_start)
+        signal = _build_rt_signal(symbol, exit_action, timeframe, str(price), {"timestamp": timestamp},
+                                  is_real, reason=reason, occurred_at=occurred_at)
+        last_signal = (candle_start, exit_action)
         print(build_signal_line(signal), flush=True)
         logger.info("SEÑAL ENVIADA: %s (%s) para %s a precio %s", exit_action, reason, symbol, price)
 
-    async for event in kline_events(symbol, timeframe, buffer, buffer_len, fetch_recent_klines):
+    async for event in kline_events(symbol, timeframe, buffer, buffer_len, fetch_recent_klines, watched):
         k = event.k
         try:
-            # Velas que se cerraron mientras el stream estaba caído: en ellas nadie vigiló el stop.
-            for missed in event.missed:
-                hit = tracker.protective_exit_in_candle(
-                    int(missed["timestamp"]), missed["open"], missed["high"], missed["low"])
-                if hit is not None:
-                    logger.warning("[%s] El stop/objetivo se tocó durante la desconexión (vela %s)",
-                                   symbol, missed["timestamp"])
-                    emit_exit(hit[0], hit[1], missed)
-                    break
+            open_time = int(k["t"])
+
+            # Lo que pasó sin mirar: el stop vive en el exchange, así que si se tocó ya está vendido.
+            # En real eso lo dice el exchange, no estas velas.
+            hit = None if is_real else tracker.first_missed_stop(event.missed)
+            if hit is not None:
+                price, minute = hit
+                logger.warning("[%s] El stop se tocó sin que nadie mirase (minuto %s)", symbol, minute)
+                emit_exit(price, "STOP", minute, strategy_candle_start(buffer, open_time, minute),
+                          occurred_at=minute)
 
             # El primer mensaje tras (re)conectar no es una apertura real: se ignora como "nueva vela"
-            open_time = int(k["t"])
             new_candle = last_open_time is not None and open_time != last_open_time
             last_open_time = open_time
 
@@ -152,12 +164,18 @@ async def run_symbol(
             })
 
             # Stop y objetivo se vigilan en cada mensaje, no solo al evaluar la estrategia.
-            protective = tracker.protective_exit(float(raw_close))
+            protective = tracker.protective_exit(float(raw_close), target_allowed=is_real or event.caught_up)
             if protective is not None:
-                emit_exit(protective[0], protective[1], buffer[-1])
+                candle_start = int(buffer[-1]["timestamp"])
+                emit_exit(protective[0], protective[1], candle_start, candle_start)
                 continue
 
-            if len(buffer) < min_candles or not _should_evaluate(signal_mode, bool(k["x"]), new_candle):
+            if not event.caught_up:
+                continue
+
+            # Si cerró una vela sin verla, se vuelve a valorar una vez con el precio actual.
+            evaluate = event.lost_close or _should_evaluate(signal_mode, bool(k["x"]), new_candle)
+            if len(buffer) < min_candles or not evaluate:
                 continue
 
             if not buffer_is_contiguous(buffer, timeframe):
@@ -203,8 +221,7 @@ async def run_symbol(
                     continue
                 last_signal = (candle_ts, action)
                 if levels is not None:
-                    tracker.open(*levels, side="short" if action == "SHORT" else "long",
-                                 range_from=open_time + int(k["x"]))
+                    tracker.open(*levels, side="short" if action == "SHORT" else "long")
                 else:
                     tracker.close()
                 signal = _build_rt_signal(symbol, action, timeframe, raw_close, buffer[-1], is_real, levels)
@@ -232,6 +249,7 @@ def main() -> None:
             is_real=payload.get("is_real", False),
             signal_mode=payload.get("signal_mode", "close"),
             open_positions=payload.get("open_positions") or {},
+            watched_until=payload.get("watched_until") or {},
         ))
     except Exception as e:
         logger.critical("Fallo catastrofico en el motor: %s", str(e), exc_info=True)
@@ -246,8 +264,11 @@ async def run_all(
     is_real: bool,
     signal_mode: str = "close",
     open_positions: dict | None = None,
+    watched_until: dict | None = None,
 ) -> None:
     """Lanza un task por simbolo y mantiene el proceso vivo mientras haya streams."""
+    # Lo comparten los streams, que la actualizan, y el latido, que se la cuenta a Java.
+    watched = {symbol: int(ms) for symbol, ms in (watched_until or {}).items()}
     tasks = [
         run_symbol(
             sym,
@@ -258,11 +279,12 @@ async def run_all(
             is_real,
             signal_mode=signal_mode,
             open_position=(open_positions or {}).get(sym),
+            watched=watched,
         )
         for sym in symbols
     ]
     # Heartbeat de liveness: mantiene vivo el canal RT aunque no haya señales.
-    tasks.append(emit_heartbeats())
+    tasks.append(emit_heartbeats(watched))
     await asyncio.gather(*tasks)
 
 if __name__ == "__main__":

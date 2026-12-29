@@ -59,10 +59,10 @@ class ApiControllerTest {
     @Test
     @DisplayName("/health no pide token: 200 si todo vive, 503 si falta un proceso o falla la base de datos")
     void health_is_public_and_reports_down() throws Exception {
-        when(queries.status()).thenReturn(new Status("UP", List.of(1L), List.of()));
+        when(queries.status()).thenReturn(new Status("UP", List.of(1L), List.of(), java.util.Map.of(), List.of()));
         mvc.perform(get("/api/v1/health")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("UP"));
 
-        when(queries.status()).thenReturn(new Status("DOWN", List.of(1L), List.of(1L)));
+        when(queries.status()).thenReturn(new Status("DOWN", List.of(1L), List.of(1L), java.util.Map.of(), List.of()));
         mvc.perform(get("/api/v1/health")).andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.status").value("DOWN"));
 
@@ -73,7 +73,7 @@ class ApiControllerTest {
     @Test
     @DisplayName("/health no filtra detalles: el detalle (/status) sí exige token")
     void status_detail_needs_the_token() throws Exception {
-        when(queries.status()).thenReturn(new Status("DOWN", List.of(7L), List.of(7L)));
+        when(queries.status()).thenReturn(new Status("DOWN", List.of(7L), List.of(7L), java.util.Map.of(), List.of()));
 
         mvc.perform(get("/api/v1/status")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/v1/health")).andExpect(jsonPath("$.activas").doesNotExist());

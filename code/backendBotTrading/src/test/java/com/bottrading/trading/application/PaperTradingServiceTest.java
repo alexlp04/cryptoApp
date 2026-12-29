@@ -19,6 +19,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -242,6 +243,25 @@ class PaperTradingServiceTest {
 
             verify(accountingService, times(1)).commitCapital(anyLong(), any(), any(), any());
             verify(posicionRepo, times(1)).save(any());
+        }
+
+        @Test
+        @DisplayName("✓ Si falla la confirmación en la base de datos, la señal no cuenta como aplicada (#180)")
+        void should_reprocess_when_commit_fails() {
+            var gestor = org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class);
+            org.mockito.Mockito.doThrow(new IllegalStateException("se cayó MySQL")).doNothing()
+                    .when(gestor).commit(any());
+            PaperTradingService svc = new PaperTradingService(accountingService, instanciaRepo, posicionRepo,
+                    new ProcessedSignalRegistry(), marketData, new TransactionTemplate(gestor));
+            InstanciaEstrategia inst = crearInstanciaActivaTest(new BigDecimal("500"));
+            when(instanciaRepo.findByIdWithLock(10L)).thenReturn(Optional.of(inst));
+            when(posicionRepo.existsByInstanciaAndSimboloAndAbiertaTrue(any(), anyString())).thenReturn(false);
+            SignalDTO sig = crearSignalBUY();
+
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> svc.onSignal(10L, sig));
+            svc.onSignal(10L, sig);
+
+            verify(accountingService, times(2)).commitCapital(anyLong(), any(), any(), any());
         }
 
         @Test
@@ -480,6 +500,28 @@ class PaperTradingServiceTest {
             paperTradingService.onSignal(10L, objetivo);
 
             assertThat(pos.getPrecioSalida(), is(new BigDecimal("31000.00000000")));
+        }
+
+        @Test
+        @DisplayName("✓ Un stop que saltó sin nadie mirando se cierra con su fecha; si no la trae, la actual (#181)")
+        void should_close_with_the_date_the_stop_was_hit() {
+            InstanciaEstrategia inst = crearInstanciaActivaTest(new BigDecimal("500"));
+            Posicion perdida = crearPosicionAbiertaTest(inst);
+            Posicion normal = crearPosicionAbiertaTest(inst);
+            when(instanciaRepo.findByIdWithLock(10L)).thenReturn(Optional.of(inst));
+            when(posicionRepo.findByInstanciaAndSimboloAndAbiertaTrue(any(), eq("BTCUSDT")))
+                    .thenReturn(Optional.of(perdida), Optional.of(normal));
+            Instant salto = Instant.parse("2026-12-20T03:04:00Z");
+            SignalDTO stop = crearSignalSELL();
+            stop.setReason("STOP");
+            stop.setOccurredAt(salto.toEpochMilli());
+            Instant antes = Instant.now();
+
+            paperTradingService.onSignal(10L, stop);
+            paperTradingService.onSignal(10L, crearSignalSELL());
+
+            assertThat(perdida.getFechaCierre(), is(salto));
+            assertThat(normal.getFechaCierre().isBefore(antes), is(false));
         }
 
         @Test

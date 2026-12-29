@@ -70,6 +70,22 @@ class PythonAdaptersPayloadTest {
     }
 
     @Test
+    @DisplayName("Ni entrenar ni optimizar tienen un tiempo máximo total: pueden durar horas (#180)")
+    void no_total_timeout() throws Exception {
+        PythonBridgeFacade entreno = mock(PythonBridgeFacade.class);
+        PythonBridgeFacade optimizacion = mock(PythonBridgeFacade.class);
+        new PythonTrainingAdapter(entreno).ejecutarEntrenamiento("svm", Map.of(), "/x/S.py", velas(), "1h", 1);
+        new PythonOptimizationAdapter(optimizacion).ejecutarOptimizacion("svm", "/x/S.py", velas(), "1h", 0.5, null, 1, 3);
+
+        for (PythonBridgeFacade bridge : List.of(entreno, optimizacion)) {
+            ArgumentCaptor<PythonBridgeRequest<?>> captor = ArgumentCaptor.forClass(PythonBridgeRequest.class);
+            verify(bridge).execute(captor.capture());
+            assertFalse(captor.getValue().hasTimeout());
+            assertTrue(captor.getValue().hasInactivityTimeout(), "un motor colgado sí se corta");
+        }
+    }
+
+    @Test
     @DisplayName("Optimización: sin warmup no se manda la clave; con estrategia manda su nombre")
     void optimization_payload() throws Exception {
         PythonBridgeFacade bridge = mock(PythonBridgeFacade.class);

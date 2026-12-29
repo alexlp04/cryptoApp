@@ -27,7 +27,7 @@ import lombok.extern.slf4j.Slf4j;
 public final class TestCommand implements CliCommand {
 
     private static final String COMANDOS_FILE = "comandos.txt";
-    private static final String BACKTEST_TEST_INPUT = String.join("\n", "10000", "0.2", "n", "n", "");
+    static final String BACKTEST_TEST_INPUT = String.join("\n", "10000", "0.02", "n", "n", "");
 
     @Override
     public String name() {
@@ -113,7 +113,7 @@ public final class TestCommand implements CliCommand {
     }
 
     private void ejecutarBacktestConValoresFijos(String[] cmdParts, CliCommandContext context) {
-        context.println().accept("[test] Backtest automatico con capital=10000, riesgo=0.2.");
+        context.println().accept("[test] Backtest automatico con capital=10000, riesgo=0.02.");
         try (Scanner scanner = new Scanner(BACKTEST_TEST_INPUT)) {
             new BacktestCommand().execute(cmdParts, context.withScanner(scanner));
         }

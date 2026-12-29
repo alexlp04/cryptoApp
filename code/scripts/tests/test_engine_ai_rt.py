@@ -163,6 +163,12 @@ def test_fetch_recent_klines_descarta_la_vela_abierta(monkeypatch):
     assert klines[0]["close"] == 1.5
 
 
+@pytest.fixture(autouse=True)
+def _sin_minutos(monkeypatch):
+    """Al reconectar no se piden a Binance las velas de 1 minuto: ninguna salvo que el test lo cambie."""
+    monkeypatch.setattr(shared_utils, "fetch_klines_since", lambda *a, **k: [])
+
+
 class _FakeWS:
     def __init__(self, messages):
         self._messages = messages
@@ -508,6 +514,7 @@ def test_la_ia_no_sale_al_reconectar_por_el_rango_de_la_vela_de_entrada(monkeypa
     monkeypatch.setattr(engine_ai_rt, "_decide_action", lambda *a, **k: "BUY")
     sembrados = iter([[vela(1, 100.0)], [vela(1, 100.0), vela(2, 94.0), vela(3, 94.0)]])
     monkeypatch.setattr(engine_ai_rt, "fetch_recent_klines", lambda *a, **k: next(sembrados))
+    monkeypatch.setattr(shared_utils, "fetch_klines_since", lambda *a, **k: [vela(3, 94.0)])
     conexiones = iter([[_kline(120_000, 100.0, True)], [_kline(240_000, 100.0, False)]])
     monkeypatch.setattr(rt_stream.websockets, "connect", lambda url: _FakeWS(next(conexiones)))
     cortes: list = []
@@ -523,7 +530,10 @@ def test_la_ia_no_sale_al_reconectar_por_el_rango_de_la_vela_de_entrada(monkeypa
     senales = [json.loads(ln.split("\t", 1)[1]) for ln in capsys.readouterr().out.splitlines()
                if ln.startswith("SIGNAL")]
 
-    assert [(s["action"], s["timestamp"]) for s in senales] == [("BUY", 120_000), ("SELL", 180_000)]
+    # y como el cierre de la 3 se perdió, al volver se predice otra vez y recompra (#181)
+    assert [(s["action"], s["timestamp"]) for s in senales] == [("BUY", 120_000), ("SELL", 180_000), ("BUY", 240_000)]
+    # solo la salida que pasó sin mirar dice cuándo saltó: Java cierra con esa fecha (#181)
+    assert [s.get("occurred_at") for s in senales] == [None, 180_000, None]
 
 
 # ── Decodificación compartida con el backtest ───────────────────────────────

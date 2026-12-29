@@ -60,6 +60,22 @@ def test_entrena_guarda_modelo_firmado_y_describe_su_procedencia(entrenar, tmp_p
     assert {"trained_at", "git_sha", "data_from_ts", "data_to_ts", "metrics"} <= meta["provenance"].keys()
 
 
+def test_la_simulacion_de_test_no_cierra_con_la_prediccion_neutral(entrenar, monkeypatch):
+    """Con 3 clases, en vivo el 0 no hace nada: la simulación que se enseña debe seguir la misma regla (#180)."""
+    original = engine_train.run_backtest_with_predictions
+    reglas = []
+
+    def espia(*args, **kwargs):
+        reglas.append(kwargs.get("hold_on_neutral"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(engine_train, "run_backtest_with_predictions", espia)
+
+    entrenar(_payload())
+
+    assert reglas == [True]
+
+
 def test_la_ultima_fila_de_train_se_descarta_para_no_tocar_el_test(entrenar):
     body = entrenar(_payload())["body"]
     info = body["data_info"]

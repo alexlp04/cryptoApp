@@ -307,6 +307,7 @@ class ApiControlControllerTest {
             train    | {"modelo":"../x","estrategia":"BreakoutStrategy","timeframe":"1h","simbolo":"BTCUSDT"}
             train    | {"modelo":"svm","estrategia":"BreakoutStrategy","timeframe":"1h"}
             optimize | {"modelo":"svm","estrategia":"BreakoutStrategy","timeframe":"1h","simbolo":"BTCUSDT","pruebas":0}
+            optimize | {"modelo":"logistic_regression","estrategia":"BreakoutStrategy","timeframe":"1h","simbolo":"BTCUSDT"}
             """)
     @DisplayName("Un trabajo con datos inválidos se rechaza sin encolarlo")
     void rejects_invalid_jobs(String tipo, String body) throws Exception {

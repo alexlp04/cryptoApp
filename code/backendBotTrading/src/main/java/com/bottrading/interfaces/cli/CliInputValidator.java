@@ -79,7 +79,7 @@ public final class CliInputValidator {
     }
 
     /** Rechaza en la frontera un timeframe que Java no sabe medir (Python acepta más: 30m, 2h, 1w...). */
-    static boolean timeframeSoportado(String timeframe, CliCommandContext context) {
+    public static boolean timeframeSoportado(String timeframe, CliCommandContext context) {
         if (Timeframe.buscar(timeframe).isEmpty()) {
             context.println().accept("Timeframe no soportado: '" + timeframe + "'. Usa uno de: "
                     + Arrays.stream(Timeframe.values()).map(Timeframe::codigo).collect(Collectors.joining(", ")));

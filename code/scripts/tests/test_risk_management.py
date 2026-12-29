@@ -5,7 +5,13 @@ import numpy as np
 import pandas as pd
 import pytest
 from backtest_engine import run_backtest
-from risk_management import MAX_POSITION_FRACTION, position_size, risk_amount, valid_stop
+from risk_management import (
+    MAX_POSITION_FRACTION,
+    PositionTracker,
+    position_size,
+    risk_amount,
+    valid_stop,
+)
 from risk_management import protective_exit_long as _protective_exit
 
 
@@ -156,3 +162,23 @@ def test_el_tracker_de_un_corto_vigila_stop_arriba_y_objetivo_abajo():
     assert tracker.protective_exit(100.0) is None
     assert tracker.protective_exit(106.0) == (106.0, "STOP")
     assert tracker.protective_exit(88.0) == (90.0, "TARGET")
+
+
+@pytest.mark.parametrize(("side", "vela", "precio"), [
+    ("long", (100.0, 101.0, 94.0), 95.0),
+    ("long", (90.0, 101.0, 89.0), 90.0),  # abre más allá: la apertura
+    ("long", (100.0, 111.0, 99.0), None),  # el objetivo no cuenta hacia atrás
+    ("long", (100.0, 111.0, 94.0), 95.0),
+    ("short", (100.0, 106.0, 99.0), 105.0),
+    ("short", (108.0, 109.0, 99.0), 108.0),
+    ("short", (100.0, 101.0, 89.0), None),
+])
+def test_en_una_vela_pasada_solo_cuenta_el_stop(side, vela, precio):
+    niveles = {"stop": 95.0, "take_profit": 110.0} if side == "long" else {"stop": 105.0, "take_profit": 90.0,
+                                                                          "side": "SHORT"}
+
+    assert PositionTracker(niveles).stop_hit_in_candle(*vela) == precio
+
+
+def test_sin_posicion_no_hay_stop_que_mirar():
+    assert PositionTracker().stop_hit_in_candle(100.0, 101.0, 1.0) is None
