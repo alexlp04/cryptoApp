@@ -79,11 +79,6 @@ public class VelaPersistenceAdapter implements VelaRepositoryPort {
     }
 
     @Override
-    public List<Vela> findBySymbolAndIntervalOrderByOpenTimeAsc(String symbol, String interval) {
-        return velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(symbol, interval);
-    }
-
-    @Override
     public List<Vela> findBySymbolAndIntervalAndOpenTimeGreaterThanEqualOrderByOpenTimeAsc(
             String symbol,
             String interval,
