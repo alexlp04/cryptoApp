@@ -51,6 +51,8 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
 
     private static final String EURO = "EUR";
     private static final int SCALE = 8;
+    /** El exchange y las cuentas redondean distinto: un céntimo de menos no es dinero que falte. */
+    private static final BigDecimal MARGEN_EUROS = new BigDecimal("0.01");
     /** Una compra que el exchange no conoce pasado este tiempo no llegó: es mayor que cualquier espera de red. */
     private static final Duration COMPRA_PERDIDA = Duration.ofMinutes(1);
     private static final int CONSULTAS = 4;
@@ -476,7 +478,7 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
                 }
             }
             BigDecimal euros = saldos.getOrDefault(EURO, BigDecimal.ZERO);
-            if (euros.compareTo(esperado) < 0) {
+            if (euros.add(MARGEN_EUROS).compareTo(esperado) < 0) {
                 throw new ValidationException("En " + exchange.nombre() + " hay " + euros
                         + " EUR libres y las estrategias cuentan con " + esperado);
             }

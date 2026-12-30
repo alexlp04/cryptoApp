@@ -472,6 +472,16 @@ class RealTradingServiceTest {
         assertThrows(RuntimeException.class, () -> service.prepararArranque(id));
     }
 
+    @Test
+    @DisplayName("Arranca aunque falte un céntimo por redondeos, pero no dos")
+    void startup_cent_margin() {
+        exchange.retirar("EUR", "0.01"); // 49,99 de 50
+        assertDoesNotThrow(() -> service.prepararArranque(id));
+
+        exchange.retirar("EUR", "0.01");
+        assertThrows(ValidationException.class, () -> service.prepararArranque(id));
+    }
+
     /** Exchange en memoria: ejecuta a {@code precio}, cobra un 0,25 % en euros y retiene lo que hay en el stop. */
     private static final class Falso implements ExchangePort {
 
