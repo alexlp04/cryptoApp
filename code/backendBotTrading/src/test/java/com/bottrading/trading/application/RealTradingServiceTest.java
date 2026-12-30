@@ -482,6 +482,22 @@ class RealTradingServiceTest {
         assertThrows(ValidationException.class, () -> service.prepararArranque(id));
     }
 
+    @Test
+    @DisplayName("Una comisión en una moneda ajena al par no se cuenta como euros ni resta unidades")
+    void foreign_fee() {
+        exchange.monedaComision = "B2M";
+        senal("BUY", "50000");
+        igual("0.000199", unica().getUnidades());
+        igual("0", unica().getComisiones());
+
+        exchange.precio = new BigDecimal("60000");
+        senal("SELL", "60000");
+
+        igual("0", unica().getComisiones());
+        igual("1.99", unica().getPnl()); // 11,94 - 9,95
+        cuadraCerrado();
+    }
+
     /** Exchange en memoria: ejecuta a {@code precio}, cobra un 0,25 % en euros y retiene lo que hay en el stop. */
     private static final class Falso implements ExchangePort {
 
@@ -489,6 +505,7 @@ class RealTradingServiceTest {
         private final Map<UUID, Orden> ordenes = new LinkedHashMap<>();
         private final Map<UUID, BigDecimal> retenido = new HashMap<>();
         private String nombre = "falso";
+        private String monedaComision = "EUR";
         private BigDecimal precio = new BigDecimal("50000");
         private BigDecimal minimo = new BigDecimal("5");
         private BigDecimal gastado = BigDecimal.ZERO;
@@ -532,9 +549,9 @@ class RealTradingServiceTest {
             compras++;
             gastado = gastado.add(euros);
             BigDecimal unidades = euros.divide(precio, 8, RoundingMode.DOWN);
-            mover("EUR", euros.add(comision(euros)).negate());
+            mover("EUR", euros.add(comisionEnEuros(euros)).negate());
             mover(base, unidades);
-            return despues(new Orden(id, Estado.EJECUTADA, unidades, euros, comision(euros), "EUR"));
+            return despues(new Orden(id, Estado.EJECUTADA, unidades, euros, comision(euros), monedaComision));
         }
 
         @Override
@@ -595,8 +612,13 @@ class RealTradingServiceTest {
 
         private Orden cobrar(UUID id, Estado estado, BigDecimal unidades, BigDecimal a) {
             BigDecimal euros = unidades.multiply(a);
-            mover("EUR", euros.subtract(comision(euros)));
-            return new Orden(id, estado, unidades, euros, comision(euros), "EUR");
+            mover("EUR", euros.subtract(comisionEnEuros(euros)));
+            return new Orden(id, estado, unidades, euros, comision(euros), monedaComision);
+        }
+
+        /** Lo que la comisión mueve del saldo en euros: nada si se cobra en otra moneda. */
+        private BigDecimal comisionEnEuros(BigDecimal euros) {
+            return "EUR".equals(monedaComision) ? comision(euros) : BigDecimal.ZERO;
         }
 
         private static BigDecimal comision(BigDecimal euros) {

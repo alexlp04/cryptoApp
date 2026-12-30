@@ -368,7 +368,7 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
         boolean enMoneda = base(p.getSimbolo()).equalsIgnoreCase(compra.monedaComision());
         BigDecimal unidades = (enMoneda ? compra.unidades().subtract(compra.comision()) : compra.unidades())
                 .setScale(SCALE, RoundingMode.DOWN);
-        BigDecimal comision = enMoneda ? BigDecimal.ZERO : compra.comision();
+        BigDecimal comision = enMoneda ? BigDecimal.ZERO : comisionEnEuros(base(p.getSimbolo()), compra);
         p.setUnidades(unidades);
         p.setUnidadesVendidas(BigDecimal.ZERO);
         p.setPrecioEntrada(compra.euros().divide(unidades, SCALE, RoundingMode.HALF_UP));
@@ -390,10 +390,7 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
 
     /** Dentro de una transacción: suma lo vendido por la orden y, si se vendió todo, cierra. */
     private void anotarVenta(Posicion p, Orden venta) {
-        BigDecimal comision = venta.unidades().signum() > 0
-                && base(p.getSimbolo()).equalsIgnoreCase(venta.monedaComision())
-                        ? venta.comision().multiply(venta.euros()).divide(venta.unidades(), SCALE, RoundingMode.HALF_UP)
-                        : venta.comision();
+        BigDecimal comision = comisionEnEuros(base(p.getSimbolo()), venta);
         p.setUnidadesVendidas(p.getUnidadesVendidas().add(venta.unidades()));
         p.setComisiones(p.getComisiones().add(comision));
         p.setFlujoEuros(p.getFlujoEuros().add(venta.euros()).subtract(comision));
@@ -402,6 +399,20 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
         } else {
             posicionRepo.save(p);
         }
+    }
+
+    private static BigDecimal comisionEnEuros(String base, Orden orden) {
+        if (EURO.equalsIgnoreCase(orden.monedaComision())) {
+            return orden.comision();
+        }
+        if (base.equalsIgnoreCase(orden.monedaComision()) && orden.unidades().signum() > 0) {
+            return orden.comision().multiply(orden.euros()).divide(orden.unidades(), SCALE, RoundingMode.HALF_UP);
+        }
+        if (orden.comision().signum() != 0) {
+            log.error("Comisión de {} {} en la orden {}: no sale de las cuentas en euros", orden.comision(),
+                    orden.monedaComision(), orden.id());
+        }
+        return BigDecimal.ZERO;
     }
 
     /** Lo que no se haya podido vender cuenta como perdido: esas monedas siguen en el exchange, fuera de la app. */
