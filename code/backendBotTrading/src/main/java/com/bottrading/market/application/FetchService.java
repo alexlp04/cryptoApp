@@ -77,7 +77,10 @@ public class FetchService implements FetchMarketDataUseCase {
         private static final String SQL_UPSERT_VELA = """
             INSERT INTO vela (open_time, open, high, low, close, volume, close_time, quote_volume, trades, \
             taker_base_volume, taker_quote_volume, symbol, time_interval) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) \
-            ON DUPLICATE KEY UPDATE close = VALUES(close), volume = VALUES(volume)""";
+            ON DUPLICATE KEY UPDATE open = VALUES(open), high = VALUES(high), low = VALUES(low), \
+            close = VALUES(close), volume = VALUES(volume), close_time = VALUES(close_time), \
+            quote_volume = VALUES(quote_volume), trades = VALUES(trades), \
+            taker_base_volume = VALUES(taker_base_volume), taker_quote_volume = VALUES(taker_quote_volume)""";
 
             private record PageProcessResult(long lastOpenTime, int inserted) {
             }
