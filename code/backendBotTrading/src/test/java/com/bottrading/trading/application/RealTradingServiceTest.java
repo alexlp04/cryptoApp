@@ -339,8 +339,10 @@ class RealTradingServiceTest {
     @Test
     @DisplayName("Sin precio del exchange no se vende ni se deja de poner el stop")
     void no_price() {
-        exchange.sinPrecio = true;
+        exchange.rechazaStop = true;
         senal("BUY", "50000");
+        exchange.sinPrecio = true;
+        exchange.rechazaStop = false;
         service.vigilar();
 
         assertTrue(unica().isAbierta());
@@ -472,6 +474,75 @@ class RealTradingServiceTest {
         assertThrows(RuntimeException.class, () -> service.prepararArranque(id));
     }
 
+    @Test
+    @DisplayName("Arranca aunque falte un céntimo por redondeos, pero no dos")
+    void startup_cent_margin() {
+        exchange.retirar("EUR", "0.01"); // 49,99 de 50
+        assertDoesNotThrow(() -> service.prepararArranque(id));
+
+        exchange.retirar("EUR", "0.01");
+        assertThrows(ValidationException.class, () -> service.prepararArranque(id));
+    }
+
+    @Test
+    @DisplayName("Una comisión en una moneda ajena al par no se cuenta como euros ni resta unidades")
+    void foreign_fee() {
+        exchange.monedaComision = "B2M";
+        senal("BUY", "50000");
+        igual("0.000199", unica().getUnidades());
+        igual("0", unica().getComisiones());
+
+        exchange.precio = new BigDecimal("60000");
+        senal("SELL", "60000");
+
+        igual("0", unica().getComisiones());
+        igual("1.99", unica().getPnl()); // 11,94 - 9,95
+        cuadraCerrado();
+    }
+
+    @Test
+    @DisplayName("Con la comisión en la moneda comprada, el stop y la venta piden lo recibido y el PnL es el de los euros")
+    void base_currency_fee() {
+        exchange.monedaComision = "BTC";
+        senal("BUY", "50000");
+        igual("0.00019851", unica().getUnidades()); // 0,000199 comprados menos 0,00000049 de comisión
+        igual("0.00019851", exchange.retenidas());
+
+        exchange.precio = new BigDecimal("60000");
+        senal("SELL", "60000");
+
+        igual("0.00019851", exchange.vendidas);
+        igual(exchange.saldos().get("EUR").subtract(new BigDecimal("50")).toPlainString(), unica().getPnl());
+        cuadraCerrado();
+    }
+
+    @Test
+    @DisplayName("No compra si el precio ya ha llegado al stop o al objetivo de la señal, ni si no hay precio")
+    void no_buy_outside_the_range() {
+        for (String precio : List.of("45000", "44999", "70000", "71000")) {
+            exchange.precio = new BigDecimal(precio);
+            senal("BUY", "50000");
+        }
+        exchange.precio = new BigDecimal("50000");
+        exchange.sinPrecio = true;
+        senal("BUY", "50000");
+
+        assertEquals(0, repo.count());
+        assertEquals(0, exchange.compras);
+    }
+
+    @Test
+    @DisplayName("Si el precio ha subido desde la señal, compra menos para arriesgar lo mismo")
+    void sizes_with_the_current_price() {
+        exchange.precio = new BigDecimal("52000");
+        exchange.minimo = BigDecimal.ONE;
+        senal("BUY", "50000");
+
+        igual("7.40", exchange.gastado); // con el precio de la señal serían 9,95
+        BigDecimal perdidaEnElStop = unica().getUnidades().multiply(exchange.precio.subtract(new BigDecimal("45000")));
+        assertTrue(perdidaEnElStop.compareTo(BigDecimal.ONE) <= 0, () -> "perdería " + perdidaEnElStop);
+    }
+
     /** Exchange en memoria: ejecuta a {@code precio}, cobra un 0,25 % en euros y retiene lo que hay en el stop. */
     private static final class Falso implements ExchangePort {
 
@@ -479,11 +550,13 @@ class RealTradingServiceTest {
         private final Map<UUID, Orden> ordenes = new LinkedHashMap<>();
         private final Map<UUID, BigDecimal> retenido = new HashMap<>();
         private String nombre = "falso";
+        private String monedaComision = "EUR";
         private BigDecimal precio = new BigDecimal("50000");
         private BigDecimal minimo = new BigDecimal("5");
         private BigDecimal gastado = BigDecimal.ZERO;
         private int compras;
         private int ventas;
+        private BigDecimal vendidas = BigDecimal.ZERO;
         private boolean pierdeRespuesta;
         private boolean noLlega;
         private boolean rechaza;
@@ -522,15 +595,19 @@ class RealTradingServiceTest {
             compras++;
             gastado = gastado.add(euros);
             BigDecimal unidades = euros.divide(precio, 8, RoundingMode.DOWN);
-            mover("EUR", euros.add(comision(euros)).negate());
-            mover(base, unidades);
-            return despues(new Orden(id, Estado.EJECUTADA, unidades, euros, comision(euros), "EUR"));
+            mover("EUR", euros.add(comisionEnEuros(euros)).negate());
+            // En la moneda comprada, la comisión sale de las unidades recibidas.
+            boolean enBase = base.equals(monedaComision);
+            BigDecimal comision = enBase ? comision(unidades).setScale(8, RoundingMode.DOWN) : comision(euros);
+            mover(base, enBase ? unidades.subtract(comision) : unidades);
+            return despues(new Orden(id, Estado.EJECUTADA, unidades, euros, comision, monedaComision));
         }
 
         @Override
         public Orden vender(String base, BigDecimal unidades, UUID id) {
             antes(rechaza || unidades.multiply(precio).compareTo(minimo) < 0);
             ventas++;
+            vendidas = vendidas.add(unidades);
             mover(base, unidades.negate());
             return despues(cobrar(id, Estado.EJECUTADA, unidades, precio));
         }
@@ -579,14 +656,25 @@ class RealTradingServiceTest {
             mover(moneda, new BigDecimal(cantidad).negate());
         }
 
+        BigDecimal retenidas() {
+            return retenido.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+        }
+
         long vivas() {
             return ordenes.values().stream().filter(o -> o.estado() == Estado.ABIERTA).count();
         }
 
         private Orden cobrar(UUID id, Estado estado, BigDecimal unidades, BigDecimal a) {
             BigDecimal euros = unidades.multiply(a);
-            mover("EUR", euros.subtract(comision(euros)));
-            return new Orden(id, estado, unidades, euros, comision(euros), "EUR");
+            // Quien cobra la compra en la moneda comprada cobra la venta en euros: es lo que se recibe.
+            String moneda = "BTC".equals(monedaComision) ? "EUR" : monedaComision;
+            mover("EUR", "EUR".equals(moneda) ? euros.subtract(comision(euros)) : euros);
+            return new Orden(id, estado, unidades, euros, comision(euros), moneda);
+        }
+
+        /** Lo que la comisión mueve del saldo en euros: nada si se cobra en otra moneda. */
+        private BigDecimal comisionEnEuros(BigDecimal euros) {
+            return "EUR".equals(monedaComision) ? comision(euros) : BigDecimal.ZERO;
         }
 
         private static BigDecimal comision(BigDecimal euros) {

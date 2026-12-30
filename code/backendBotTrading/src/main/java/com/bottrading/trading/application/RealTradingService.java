@@ -51,6 +51,8 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
 
     private static final String EURO = "EUR";
     private static final int SCALE = 8;
+    /** El exchange y las cuentas redondean distinto: un céntimo de menos no es dinero que falte. */
+    private static final BigDecimal MARGEN_EUROS = new BigDecimal("0.01");
     /** Una compra que el exchange no conoce pasado este tiempo no llegó: es mayor que cualquier espera de red. */
     private static final Duration COMPRA_PERDIDA = Duration.ofMinutes(1);
     private static final int CONSULTAS = 4;
@@ -114,7 +116,15 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
             String base = base(signal.getSymbol());
             ExchangePort exchange = conexion.conectar();
             ExchangePort.Reglas reglas = exchange.reglas(base);
-            Posicion p = tx.execute(status -> apuntarCompra(e.getId(), signal, exchange.nombre(), reglas));
+            // La señal trae el precio del cierre de la vela: se compra al de ahora, y con él se decide el tamaño.
+            BigDecimal precio = exchange.precio(base);
+            if (fueraDelRango(precio, signal)) {
+                log.warn("[{}] BUY {} rechazado: el precio ({}) ya ha llegado al stop ({}) o al objetivo ({})", e.getId(),
+                        signal.getSymbol(), precio, signal.getStopLoss(), signal.getTakeProfit());
+                return;
+            }
+            SignalDTO actual = conPrecio(signal, precio);
+            Posicion p = tx.execute(status -> apuntarCompra(e.getId(), actual, exchange.nombre(), reglas));
             if (p == null) {
                 return;
             }
@@ -134,6 +144,23 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
         } catch (RuntimeException ex) {
             log.error("[{}] BUY {} sin terminar; si llegó a apuntarse, se revisará sola", e.getId(), signal.getSymbol(), ex);
         }
+    }
+
+    /** Sin stop o sin objetivo no hay nada que comparar: la falta de stop la rechaza el dimensionado. */
+    private static boolean fueraDelRango(BigDecimal precio, SignalDTO signal) {
+        return signal.getStopLoss() != null && precio.compareTo(signal.getStopLoss()) <= 0
+                || signal.getTakeProfit() != null && precio.compareTo(signal.getTakeProfit()) >= 0;
+    }
+
+    /** Copia con lo que usa una compra: la señal original no se toca. */
+    private static SignalDTO conPrecio(SignalDTO signal, BigDecimal precio) {
+        SignalDTO copia = new SignalDTO();
+        copia.setAction(signal.getAction());
+        copia.setSymbol(signal.getSymbol());
+        copia.setPrice(precio);
+        copia.setStopLoss(signal.getStopLoss());
+        copia.setTakeProfit(signal.getTakeProfit());
+        return copia;
     }
 
     private Posicion apuntarCompra(Long instanciaId, SignalDTO signal, String exchange, ExchangePort.Reglas reglas) {
@@ -366,7 +393,7 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
         boolean enMoneda = base(p.getSimbolo()).equalsIgnoreCase(compra.monedaComision());
         BigDecimal unidades = (enMoneda ? compra.unidades().subtract(compra.comision()) : compra.unidades())
                 .setScale(SCALE, RoundingMode.DOWN);
-        BigDecimal comision = enMoneda ? BigDecimal.ZERO : compra.comision();
+        BigDecimal comision = enMoneda ? BigDecimal.ZERO : comisionEnEuros(base(p.getSimbolo()), compra);
         p.setUnidades(unidades);
         p.setUnidadesVendidas(BigDecimal.ZERO);
         p.setPrecioEntrada(compra.euros().divide(unidades, SCALE, RoundingMode.HALF_UP));
@@ -388,10 +415,7 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
 
     /** Dentro de una transacción: suma lo vendido por la orden y, si se vendió todo, cierra. */
     private void anotarVenta(Posicion p, Orden venta) {
-        BigDecimal comision = venta.unidades().signum() > 0
-                && base(p.getSimbolo()).equalsIgnoreCase(venta.monedaComision())
-                        ? venta.comision().multiply(venta.euros()).divide(venta.unidades(), SCALE, RoundingMode.HALF_UP)
-                        : venta.comision();
+        BigDecimal comision = comisionEnEuros(base(p.getSimbolo()), venta);
         p.setUnidadesVendidas(p.getUnidadesVendidas().add(venta.unidades()));
         p.setComisiones(p.getComisiones().add(comision));
         p.setFlujoEuros(p.getFlujoEuros().add(venta.euros()).subtract(comision));
@@ -400,6 +424,20 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
         } else {
             posicionRepo.save(p);
         }
+    }
+
+    private static BigDecimal comisionEnEuros(String base, Orden orden) {
+        if (EURO.equalsIgnoreCase(orden.monedaComision())) {
+            return orden.comision();
+        }
+        if (base.equalsIgnoreCase(orden.monedaComision()) && orden.unidades().signum() > 0) {
+            return orden.comision().multiply(orden.euros()).divide(orden.unidades(), SCALE, RoundingMode.HALF_UP);
+        }
+        if (orden.comision().signum() != 0) {
+            log.error("Comisión de {} {} en la orden {}: no sale de las cuentas en euros", orden.comision(),
+                    orden.monedaComision(), orden.id());
+        }
+        return BigDecimal.ZERO;
     }
 
     /** Lo que no se haya podido vender cuenta como perdido: esas monedas siguen en el exchange, fuera de la app. */
@@ -476,7 +514,7 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
                 }
             }
             BigDecimal euros = saldos.getOrDefault(EURO, BigDecimal.ZERO);
-            if (euros.compareTo(esperado) < 0) {
+            if (euros.add(MARGEN_EUROS).compareTo(esperado) < 0) {
                 throw new ValidationException("En " + exchange.nombre() + " hay " + euros
                         + " EUR libres y las estrategias cuentan con " + esperado);
             }
