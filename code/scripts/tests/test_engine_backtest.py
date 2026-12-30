@@ -231,3 +231,28 @@ def test_una_moneda_sin_velas_que_evaluar_tras_el_entrenamiento_sale_en_skipped_
     respuesta = _ejecutar(monkeypatch, tmp_path, {"BTCUSDT": _velas()}, model_name="xgb")
 
     assert respuesta["skipped_symbols"] == ["BTCUSDT"] and respuesta["stats"] == []
+
+
+def test_el_csv_de_trades_solo_guarda_el_ultimo_backtest(monkeypatch, tmp_path):
+    class BuyAll(_NoTrades):
+        def should_buy(self, row):
+            return True
+
+        def get_stop_loss(self, entry_price, row):
+            return entry_price * 0.9
+
+        def get_take_profit(self, entry_price, row):
+            return entry_price * 2
+
+    csv = tmp_path / "BTCUSDT-1h-trades_backtest.csv"
+
+    def backtest(estrategia):
+        _ejecutar(monkeypatch, tmp_path, {"BTCUSDT": _velas()}, escribir_trades=True, estrategia=estrategia)
+
+    backtest(BuyAll())
+    primero = csv.read_text()
+    backtest(BuyAll())
+    assert csv.read_text() == primero  # antes: las operaciones salían dos veces
+
+    backtest(_NoTrades())
+    assert not csv.exists()  # antes: seguían las del backtest anterior

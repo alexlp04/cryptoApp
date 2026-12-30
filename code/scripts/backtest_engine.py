@@ -13,6 +13,7 @@ Funciones públicas:
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import logging
 import os
@@ -80,9 +81,19 @@ def crear_carpeta_estrategia(nombre_estrategia: str) -> str:
     return estrategia_dir
 
 
+def _ruta_trades(carpeta_estrategia: str, symbol: str, timeframe: str) -> str:
+    return os.path.join(carpeta_estrategia, f"{symbol}-{timeframe}-trades_backtest.csv")
+
+
+def borrar_trades_csv(carpeta_estrategia: str, symbol: str, timeframe: str) -> None:
+    """Quita el CSV de un backtest anterior: guardar_trade_a_csv añade al final."""
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(_ruta_trades(carpeta_estrategia, symbol, timeframe))
+
+
 def guardar_trade_a_csv(carpeta_estrategia: str, symbol: str, timeframe: str, trade: dict) -> None:
     """Escribe un trade individual a CSV en streaming (sin acumular en memoria)."""
-    archivo = os.path.join(carpeta_estrategia, f"{symbol}-{timeframe}-trades_backtest.csv")
+    archivo = _ruta_trades(carpeta_estrategia, symbol, timeframe)
     archivo_existe = os.path.exists(archivo)
 
     try:

@@ -22,6 +22,7 @@ from backtest_engine import (
     DEFAULT_FEE_RATE,
     DEFAULT_SLIPPAGE,
     EXECUTION_MODES,
+    borrar_trades_csv,
     crear_carpeta_estrategia,
     run_backtest,
     run_backtest_with_predictions,
@@ -163,6 +164,8 @@ def main() -> None:
         logger.info("Processing %d symbols", len(velas))
         for symbol, candles in velas.items():
             require_symbol(symbol)  # acaba en el nombre del CSV de trades y en el del modelo
+            if escribir_trades:  # aunque este backtest no escriba ninguna: las viejas no son suyas
+                borrar_trades_csv(carpeta_estrategia, symbol, timeframe)
             if candles is None or len(candles) == 0:
                 skipped_symbols.append(symbol)
                 continue
