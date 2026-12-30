@@ -80,9 +80,11 @@ estrategia en papel, que se reanudó.
 ```bash
 docker compose stop app
 git checkout <commit apuntado>
-# restaura la copia (ver abajo)
-docker compose up -d --build
+# aquí, restaura la copia: las órdenes de «Restaurar», SIN arrancar la app
+docker compose up -d --build                # construye la versión anterior y la arranca
 ```
+No uses `docker compose start app` antes del `up --build`: arrancaría la versión nueva sobre la base restaurada, que volvería a
+cambiar el esquema y a reanudar las estrategias.
 Para volver a actualizar más adelante: `git checkout prod`.
 
 ## Copias de seguridad
@@ -109,8 +111,9 @@ docker compose stop app
 sql() { docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot "$@"' mysql "$@"; }
 sql -e 'DROP DATABASE bottradingdb; CREATE DATABASE bottradingdb'
 zcat /mnt/data/Copias/cryptoapp/bottradingdb-AAAA-MM-DD.sql.gz | sql bottradingdb
-docker compose start app
 ```
+Si solo restauras, sin cambiar de versión, arranca después la app con `docker compose start app`. Si estás volviendo a la versión
+anterior, sigue con [sus pasos](#volver-a-la-versión-anterior).
 La copia no incluye `.env`, `secrets/` ni los modelos: guárdalos aparte. Lleva los usuarios con su contraseña cifrada, así que
 no la dejes en una carpeta compartida con más gente.
 
@@ -118,7 +121,8 @@ no la dejes en una carpeta compartida con más gente.
 Está apagado (`CRYPTOAPP_REAL_MAX_EUROS=0`) y sin probar con dinero; ni la CLI ni la API dejan todavía lanzar una estrategia
 real. Las claves del exchange van en `secrets/exchange.properties`, con permisos 0600 y sin permiso de retirada:
 ```
-exchange=bitvavo        # o bit2me
+# bitvavo o bit2me
+exchange=bitvavo
 key=...
 secret=...
 ```

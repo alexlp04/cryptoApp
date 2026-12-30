@@ -75,7 +75,7 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (771 tests)
+mvn test          # JUnit + H2 (773 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
@@ -273,7 +273,9 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
   el corto y la 1 lo cubre.
 - **Modo real: escrito, apagado y sin probar con dinero.** `cryptoapp.real.max-euros` (`CRYPTOAPP_REAL_MAX_EUROS`) vale 0 y así ninguna
   estrategia real se crea ni arranca; encendido es el tope entre todas. Ni `trade -r` ni la API permiten lanzarla todavía. Falta una
-  orden real mínima, hecha por el usuario, y avisos.
+  orden real mínima, hecha por el usuario, y avisos. Tampoco se entera el motor Python de lo que cierra el exchange (stop) ni de
+  las compras que Java rechaza: `PositionTracker` sigue creyendo que está dentro y no vuelve a entrar hasta la siguiente señal de
+  venta.
 - `SignalRouter` manda las señales de una estrategia `esReal` a `RealTradingService` y el resto a `PaperTradingService`; las reglas de
   tamaño son las mismas (`PaperTradingService.dimensionar`). Solo largos y pares `*EUR`. En real, precio, unidades y comisión son los del
   exchange. Lo que no debe deshacerse (`RealTradingServiceTest` lo comprueba con un exchange falso):
