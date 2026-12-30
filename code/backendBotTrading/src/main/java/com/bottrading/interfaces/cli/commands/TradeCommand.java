@@ -67,7 +67,7 @@ public final class TradeCommand implements CliCommand {
                 context.sessionManager().getCurrentUser().getId(), exchange);
         context.println().accept("Bot lanzado en segundo plano con exito.");
         context.println().accept("Se simula con la comisión de " + exchange.nombre() + ": "
-                + exchange.comision().movePointRight(2).stripTrailingZeros().toPlainString() + " % por operación.");
+                + exchange.comision().movePointRight(2).stripTrailingZeros().toPlainString() + " % por compra o venta.");
     }
 
     private boolean validarArgumentos(CommandParser args, CliCommandContext context) {

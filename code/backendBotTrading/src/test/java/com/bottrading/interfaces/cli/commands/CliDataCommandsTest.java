@@ -1,5 +1,6 @@
 package com.bottrading.interfaces.cli.commands;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -17,6 +18,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -25,7 +27,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import com.bottrading.backtesting.application.port.in.ExecuteBacktestUseCase;
+import com.bottrading.backtesting.application.port.in.PeticionBacktest;
 import com.bottrading.interfaces.cli.CliCommandContext;
+import com.bottrading.shared.domain.ExchangeSimulado;
+import com.bottrading.shared.exceptions.ValidationException;
 import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
 import com.bottrading.strategy.application.port.in.StrategyLifecycleUseCase;
 import com.bottrading.training.application.port.in.OptimizeModelUseCase;
@@ -133,8 +138,8 @@ class CliDataCommandsTest {
         new BacktestCommand().execute(cmd("backtest -strategy EmaCross -tf 4h -coins BTCUSDT"),
                 context("10000\n0.02\ns\nn\n"));
 
-        verify(backtest).ejecutarBacktest(eq("EmaCross"), isNull(), eq("4h"), eq(List.of("BTCUSDT")),
-                eq(new BigDecimal("10000")), eq(new BigDecimal("0.02")), eq(true), eq(false));
+        verify(backtest).ejecutarBacktest(new PeticionBacktest("EmaCross", null, "4h", List.of("BTCUSDT"),
+                new BigDecimal("10000"), new BigDecimal("0.02"), ExchangeSimulado.BIT2ME, null, null, true, false));
         assertTrue(said("Backtest finalizado"));
     }
 
@@ -143,11 +148,10 @@ class CliDataCommandsTest {
     void backtest_errors() throws Exception {
         new BacktestCommand().execute(cmd("backtest -model rf -tf 4h -coins BTCUSDT"), context(""));
         assertTrue(said("Uso: backtest"));  // sin -strategy ni siquiera llega a pedir el modelo
-        verify(backtest, never()).ejecutarBacktest(any(), any(), any(), any(), any(), any(), anyBoolean(),
-                anyBoolean());
+        verify(backtest, never()).ejecutarBacktest(any());
 
         doThrow(new IllegalStateException("sin datos")).when(backtest)
-                .ejecutarBacktest(any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
+                .ejecutarBacktest(any());
         CliCommandContext contexto = context("10000\n0.02\nn\nn\n");
         // El error lo enseña AppBot; tragárselo aquí hacía que 'test' contase como bueno un backtest fallido.
         assertThrows(IllegalStateException.class, () -> new BacktestCommand()
@@ -157,7 +161,7 @@ class CliDataCommandsTest {
     @Test
     @DisplayName("backtest: dice qué monedas no se han podido probar (#185)")
     void backtest_names_the_skipped_coins() throws Exception {
-        when(backtest.ejecutarBacktest(any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean()))
+        when(backtest.ejecutarBacktest(any()))
                 .thenReturn("{\"stats\":[{}],\"skipped_symbols\":[\"ETHUSDT\"]}");
 
         new BacktestCommand().execute(cmd("backtest -strategy EmaCross -tf 4h -coins BTCUSDT ETHUSDT"),
@@ -166,13 +170,78 @@ class CliDataCommandsTest {
         assertTrue(said("Sin probar por falta de datos o de modelo: ETHUSDT"));
     }
 
+    private static final String CARTERA = """
+            {"stats":[{"symbol":"BTCUSDT","op_totales":30,"retorno_total":2500.456},
+                      {"symbol":"ETHUSDT","op_totales":12,"retorno_total":-310.2}],
+             "cartera":{"simbolos":["BTCUSDT","ETHUSDT"],"fecha_inicio":"2023-01-01T00:00:00+00:00",
+               "fecha_fin":"2024-12-31T12:00:00+00:00","comision":0.0025,"capital_inicial":10000,
+               "capital_final":12190.256,"ganancia_pct":21.90256,"anual_pct":10.4,"sharpe":0.854,
+               "peor_caida_pct":18,"operaciones":42,"comisiones":512.3,"rechazadas_riesgo":3,
+               "rechazadas_capital":1,
+               "mantener":{"ganancia_pct":80.1,"anual_pct":34.2,"sharpe":0.7,"peor_caida_pct":45.5},
+               "anios":[{"anio":2023,"ganancia_pct":12.5,"peor_caida_pct":9,"operaciones":20,
+                         "mantener_pct":60,"mantener_caida_pct":22},
+                        {"anio":2024,"ganancia_pct":-4.25,"peor_caida_pct":18,"operaciones":22,
+                         "mantener_pct":12.5,"mantener_caida_pct":45.5}]}}
+            """;
+
+    @Test
+    @DisplayName("backtest: pasa el exchange y las fechas, y enseña la cartera, los años y cada moneda (#189)")
+    void backtest_prints_the_portfolio() throws Exception {
+        when(backtest.ejecutarBacktest(any())).thenReturn(CARTERA);
+
+        new BacktestCommand().execute(cmd("backtest -strategy EmaCross -tf 4h -coins BTCUSDT ETHUSDT "
+                + "-exchange bitvavo -desde 2023-01-01 -hasta 2024-12-31"), context("10000\n0.02\nn\nn\n"));
+
+        verify(backtest).ejecutarBacktest(new PeticionBacktest("EmaCross", null, "4h", List.of("BTCUSDT", "ETHUSDT"),
+                new BigDecimal("10000"), new BigDecimal("0.02"), ExchangeSimulado.BITVAVO, LocalDate.of(2023, 1, 1),
+                LocalDate.of(2024, 12, 31), false, false));
+        String texto = String.join("\n", out);
+        assertTrue(texto.contains("2023-01-01 a 2024-12-31"), texto);
+        assertTrue(texto.contains("0.25 % por compra o venta"), texto);
+        assertTrue(texto.matches("(?s).*Ganancia total +21\\.90 % +80\\.10 %.*"), texto);
+        assertTrue(texto.matches("(?s).*Comisiones pagadas: 512\\.30.*"), texto);
+        assertTrue(texto.contains("Compras rechazadas: 3 por riesgo, 1 por falta de dinero"), texto);
+        assertTrue(texto.matches("(?s).*2023 +12\\.50 % +9\\.00 % +20 +60\\.00 % +22\\.00 %.*"), texto);
+        assertTrue(texto.matches("(?s).*2024 +-4\\.25 % +18\\.00 % +22 +12\\.50 % +45\\.50 %.*"), texto);
+        assertTrue(texto.matches("(?s).*BTCUSDT +30 +2500\\.46.*"), texto);
+        assertTrue(texto.matches("(?s).*ETHUSDT +12 +-310\\.20.*"), texto);
+    }
+
+    @Test
+    @DisplayName("backtest: con menos de un año no hay ganancia anual y no se imprime «null» (#189)")
+    void backtest_without_yearly_gain() throws Exception {
+        when(backtest.ejecutarBacktest(any())).thenReturn(CARTERA.replace("\"anual_pct\":10.4", "\"anual_pct\":null")
+                .replace("\"anual_pct\":34.2", "\"anual_pct\":null"));
+
+        new BacktestCommand().execute(cmd("backtest -strategy EmaCross -tf 4h -coins BTCUSDT ETHUSDT"),
+                context("10000\n0.02\nn\nn\n"));
+
+        String texto = String.join("\n", out);
+        assertTrue(texto.matches("(?s).*Ganancia anual +- +-.*"), texto);
+        assertTrue(texto.contains("menos de un año"), texto);
+        assertFalse(texto.contains("null"), texto);
+    }
+
+    @Test
+    @DisplayName("backtest: un exchange o unas fechas mal puestas se rechazan antes de preguntar nada")
+    void backtest_rejects_bad_options_before_asking() throws Exception {
+        new BacktestCommand().execute(cmd("backtest -strategy EmaCross -tf 4h -coins BTCUSDT -desde 2024-13-01"),
+                context(""));
+        assertTrue(said("AAAA-MM-DD"));
+        CliCommandContext contexto = context("");
+        assertThrows(ValidationException.class, () -> new BacktestCommand()
+                .execute(cmd("backtest -strategy EmaCross -tf 4h -coins BTCUSDT -exchange kraken"), contexto));
+        verify(backtest, never()).ejecutarBacktest(any());
+    }
+
     @Test
     @DisplayName("test: las respuestas fijas del backtest automático son válidas y llega a ejecutarse (#180)")
     void automatic_backtest_answers_are_valid() throws Exception {
         new BacktestCommand().execute(cmd("backtest -strategy EmaCross -tf 4h -coins BTCUSDT"),
                 context(TestCommand.BACKTEST_TEST_INPUT));
 
-        verify(backtest).ejecutarBacktest(any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
+        verify(backtest).ejecutarBacktest(any());
     }
 
     @Test
