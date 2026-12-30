@@ -46,6 +46,7 @@ RUN mkdir -p /app/code/backendBotTrading /app/models /app/results /app/logs \
     && chown -R app:app /app
 USER app
 
-# Heap acotado: en una Pi comparten RAM la JVM, MySQL y los motores Python.
-ENV JAVA_OPTS="-XX:MaxRAMPercentage=35 -XX:+UseSerialGC"
+# Heap acotado: en una Pi comparten RAM la JVM, MySQL y los motores Python. Sin memoria, la JVM sale y Docker la
+# reinicia: seguir viva a medias dejaría estrategias sin atender.
+ENV JAVA_OPTS="-XX:MaxRAMPercentage=35 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError"
 ENTRYPOINT ["tini", "--", "/app/entrypoint.sh"]

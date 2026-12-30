@@ -19,10 +19,11 @@ public final class ApiViews {
 
     /**
      * Estado detallado: ACTIVAS en base de datos, las que no tienen proceso vivo, sus monedas sin datos y las que
-     * debían reanudarse solas y no han arrancado.
+     * debían reanudarse solas y no han arrancado. Aparte, la última copia de la base (null si no hay) y si se ha
+     * atrasado, que no cambia {@code status}.
      */
     public record Status(String status, List<Long> activas, List<Long> sinProceso,
-            Map<Long, List<String>> sinDatos, List<Long> sinArrancar) {
+            Map<Long, List<String>> sinDatos, List<Long> sinArrancar, Instant ultimaCopia, boolean copiaAtrasada) {
     }
 
     public record Strategy(Long id, String nombre, String modelo, String estado, String timeframe, List<String> simbolos,

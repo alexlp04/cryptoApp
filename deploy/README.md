@@ -10,16 +10,19 @@ entrenan en tu PC y se copian a la Pi; en la Pi solo corre el paper trading.
 
 ## Primera puesta en marcha
 ```bash
-git clone https://github.com/alexlp04/cryptoApp.git && cd cryptoApp/deploy
-cp env-example .env && nano .env                    # contraseñas largas y distintas
+git clone -b prod https://github.com/alexlp04/cryptoApp.git && cd cryptoApp/deploy
+cp env-example .env && nano .env                    # contraseñas largas y distintas, y la carpeta de las copias
 mkdir -p secrets data/models data/results data/logs
 cp /ruta/a/model.key secrets/model.key && chmod 600 secrets/model.key
 openssl rand -hex 32 > secrets/api.token && chmod 600 secrets/api.token     # token de consulta de la API
 openssl rand -hex 32 > secrets/api-control.token && chmod 600 secrets/api-control.token  # token para operar
+touch secrets/exchange.properties && chmod 600 secrets/exchange.properties       # claves del exchange; vacío = sin exchange
 docker compose up -d --build
 ```
 La primera construcción tarda (Maven y paquetes Python); las siguientes aprovechan la caché. El usuario del
-contenedor es el uid 1000, el del primer usuario de Raspberry Pi OS: `data/` y `secrets/model.key` deben ser suyos.
+contenedor es el uid 1000, el del primer usuario de Raspberry Pi OS: `data/` y los ficheros de `secrets/` deben ser suyos
+(dentro del contenedor conservan el dueño y los permisos que tienen fuera). Todos tienen que existir, aunque estén vacíos:
+si falta uno, `docker compose up` falla con `bind source path does not exist` y su ruta.
 
 Para construir en el PC y no en la Pi: `docker buildx build --platform linux/arm64 -f deploy/Dockerfile -t cryptoapp .`
 (necesita QEMU: `docker run --privileged --rm tonistiigi/binfmt --install arm64`) y pasar la imagen con
@@ -29,32 +32,97 @@ Para construir en el PC y no en la Pi: `docker buildx build --platform linux/arm
 | Qué | Cómo |
 |---|---|
 | Usar la CLI (crear usuario, wallet, estrategias) | `docker attach cryptoapp-app-1`; salir sin parar la app: `Ctrl-P` `Ctrl-Q` |
-| Ver logs | `docker compose logs -f app` y `data/logs/` |
+| Ver logs | `docker compose logs -f app` (las últimas 30 MB) y los ficheros de `data/logs/` |
 | Llevar un modelo entrenado | copia el `.pkl` y su `.manifest.json` a `data/models/` (`rsync`/`scp`) |
-| Desplegar una estrategia o cambios de código | commit, `git pull` en la Pi y `docker compose up -d --build` (las estrategias van dentro de la imagen) |
+| Desplegar una estrategia o cambios de código | las estrategias van dentro de la imagen: ver [Actualizar](#actualizar) |
 | Parar | `docker compose stop`: pausa las estrategias activas con los fondos en reserva; al volver a arrancar se reanudan solas |
 | Parar una estrategia de forma definitiva | `stop` en la CLI: no se reanuda sola; vuelve con `start` |
-| Copia de la base | `./copia-bd.sh /mnt/data` (ver [Copias de seguridad](#copias-de-seguridad)) |
+| Copia de la base | `./copia-bd.sh` (ver [Copias de seguridad](#copias-de-seguridad)) |
 
 El contenedor se reinicia solo (`restart: unless-stopped`), también tras un corte de luz, y **las estrategias que estaban
 en marcha se reanudan solas** al arrancar (`CRYPTOAPP_AUTORESUME`): tanto tras una parada ordenada como tras una caída
 brusca (probado con `docker stop` y con `SIGKILL`). Las que pausaste a mano con `stop` se quedan pausadas. Una estrategia
 que ya estaba parada antes de actualizar a esta versión no tiene la marca y no se reanuda sola.
 
-## Copias de seguridad
-`copia-bd.sh <punto de montaje>` guarda la base en `Copias/cryptoapp/` de otro disco y conserva las 30 últimas. Si el disco no
-está montado o la copia sale incompleta, falla y no borra ninguna anterior. Para hacerla cada noche, sin `sudo`, con `crontab -e`:
+## Actualizar
+En la Pi se despliega la rama `prod`. Antes de tocar nada, haz una copia y apunta el commit que está en marcha:
+```bash
+cd ~/cryptoApp/deploy
+./copia-bd.sh
+git log -1 --oneline                        # apúntalo: es al que se vuelve si algo va mal
+git fetch && git checkout prod && git pull
+docker compose up -d --build
+docker compose logs -f app                  # hasta ver que arranca y que las estrategias se reanudan
 ```
-30 3 * * * $HOME/cryptoApp/deploy/copia-bd.sh /mnt/data >> $HOME/cryptoApp/deploy/data/logs/copia-bd.log 2>&1
+Si usas el MCP, vuelve a compilarlo (ver [MCP](#mcp-operar-desde-claude)).
+
+**Una sola vez, si vienes de una versión sin `secrets/exchange.properties`:**
+- La copia previa se hace con el guion antiguo: `./copia-bd.sh /mnt/data`.
+- Después del `git pull` y antes del `up`, crea el fichero de claves vacío:
+  `touch secrets/exchange.properties && chmod 600 secrets/exchange.properties`. Sin él, `up` falla y sigue en marcha la versión
+  anterior.
+- Añade a `.env` la línea `CRYPTOAPP_BACKUP_DIR=/mnt/data/Copias/cryptoapp` (la carpeta donde ya están las copias) y quita
+  `/mnt/data` de la línea del cron.
+- Los logs archivados con el nombre antiguo (sin número, p. ej. `app-general.2026-12-01.logs`) ya no se borran solos.
+
+**Si la app no arranca tras actualizar**, mira `docker compose logs app`. Los cambios de la base los aplica Flyway al arrancar. Si
+una sentencia falla en MySQL (por ejemplo en `V18`), Flyway la apunta como fallida y no vuelve a arrancar hasta que arregles la
+causa y borres esa fila (o ejecutes `flyway repair`). Las sentencias de `V18` se pueden repetir sin daño:
+```bash
+docker compose exec db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot bottradingdb -e "DELETE FROM flyway_schema_history WHERE success = 0"'
+docker compose restart app
 ```
-Restaurar (sustituye los datos actuales):
+
+### Volver a la versión anterior
+El esquema nuevo puede no servirle a la versión anterior, así que se restaura la copia hecha antes de actualizar. **Se pierde
+lo ocurrido desde esa copia.**
 ```bash
 docker compose stop app
-zcat /mnt/data/Copias/cryptoapp/bottradingdb-AAAA-MM-DD.sql.gz | docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot bottradingdb'
+git checkout <commit apuntado>
+# restaura la copia (ver abajo)
+docker compose up -d --build
+```
+Para volver a actualizar más adelante: `git checkout prod`.
+
+## Copias de seguridad
+`copia-bd.sh` guarda la base en la carpeta `CRYPTOAPP_BACKUP_DIR` de `.env` y conserva las 30 últimas. La carpeta tiene que estar
+en un disco distinto al de `deploy/`: si no lo está (o el disco está sin montar), o la copia sale incompleta, falla sin borrar
+ninguna anterior. Para hacerla cada noche, sin `sudo`, con `crontab -e`:
+```
+30 3 * * * $HOME/cryptoApp/deploy/copia-bd.sh >> $HOME/cryptoApp/deploy/data/logs/copia-bd.log 2>&1
+```
+Cada copia correcta actualiza `data/logs/ultima-copia`. `/api/v1/status` (y la herramienta `estado` del MCP) da su fecha en
+`ultimaCopia`, y `copiaAtrasada` si tiene más de 48 horas o no hay ninguna.
+
+**Probar una copia** sin tocar los datos, en una base desechable:
+```bash
+sql() { docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot "$@"' mysql "$@"; }
+sql -e 'CREATE DATABASE prueba'
+zcat /mnt/data/Copias/cryptoapp/bottradingdb-AAAA-MM-DD.sql.gz | sql prueba
+sql prueba -e 'SELECT MAX(installed_rank) AS migraciones FROM flyway_schema_history; SELECT COUNT(*) AS posiciones FROM posicion'
+sql -e 'DROP DATABASE prueba'
+```
+**Restaurar** (borra los datos actuales y los sustituye por los de la copia):
+```bash
+docker compose stop app
+sql() { docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot "$@"' mysql "$@"; }
+sql -e 'DROP DATABASE bottradingdb; CREATE DATABASE bottradingdb'
+zcat /mnt/data/Copias/cryptoapp/bottradingdb-AAAA-MM-DD.sql.gz | sql bottradingdb
 docker compose start app
 ```
-No incluye `.env`, `secrets/` ni los modelos: guárdalos aparte. La copia lleva los usuarios con su contraseña cifrada, así que
+La copia no incluye `.env`, `secrets/` ni los modelos: guárdalos aparte. Lleva los usuarios con su contraseña cifrada, así que
 no la dejes en una carpeta compartida con más gente.
+
+## Modo real
+Está apagado (`CRYPTOAPP_REAL_MAX_EUROS=0`) y sin probar con dinero; ni la CLI ni la API dejan todavía lanzar una estrategia
+real. Las claves del exchange van en `secrets/exchange.properties`, con permisos 0600 y sin permiso de retirada:
+```
+exchange=bitvavo        # o bit2me
+key=...
+secret=...
+```
+Tras cambiarlo, `docker compose restart app`. El comando `exchange` de la CLI comprueba las claves sin operar. Si algún día
+se enciende, `CRYPTOAPP_REAL_MAX_EUROS` en `.env` es el máximo entre todas las estrategias reales.
 
 ## API
 JSON, con `Authorization: Bearer <token>` (salvo `/health`). El token de consulta (`secrets/api.token`) solo sirve para los
@@ -129,7 +197,7 @@ claude mcp add --scope user cryptoapp -- ssh pi \
 - La app usa su propio usuario de MySQL, con permisos solo sobre `bottradingdb`; root solo existe dentro del contenedor.
 - La clave de firma de modelos entra como secreto de Docker (`/run/secrets/model_key`), no como variable de entorno visible.
 - `deploy/.env`, `secrets/` y `data/` están en `.gitignore`. No los subas nunca.
-- Modo real: sigue rechazado (no hay adaptador de exchange). Esto es paper trading.
+- Las claves del exchange entran como secreto de Docker. El [modo real](#modo-real) está apagado: esto es paper trading.
 
 ## Limitaciones conocidas
 - **TensorFlow / modelos Keras:** no hay rueda de `tensorflow==2.21.0` para arm64 (la última es la 2.20.0), así que la imagen

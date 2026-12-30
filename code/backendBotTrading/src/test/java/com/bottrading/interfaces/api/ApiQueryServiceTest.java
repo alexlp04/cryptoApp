@@ -1,13 +1,20 @@
 package com.bottrading.interfaces.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -16,6 +23,7 @@ import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.bottrading.interfaces.api.ApiViews.Pnl;
 import com.bottrading.interfaces.api.ApiViews.Status;
@@ -36,14 +44,28 @@ class ApiQueryServiceTest {
     private PosicionRepository posicionRepo;
     private StrategyLifecycleUseCase lifecycle;
     private ApiQueryService service;
+    @TempDir
+    private Path logs;
 
     @BeforeEach
     void setUp() {
         instanciaRepo = mock(InstanciaEstrategiaRepository.class);
         posicionRepo = mock(PosicionRepository.class);
         lifecycle = mock(StrategyLifecycleUseCase.class);
-        service = new ApiQueryService(instanciaRepo, posicionRepo, mock(LedgerRepository.class),
-                mock(WalletRepository.class), lifecycle, new StrategyLifecycleHooks(lifecycle, true));
+        service = servicio(true, "");
+    }
+
+    private ApiQueryService servicio(boolean reanudacion, String carpetaCopias) {
+        return new ApiQueryService(instanciaRepo, posicionRepo, mock(LedgerRepository.class),
+                mock(WalletRepository.class), lifecycle, new StrategyLifecycleHooks(lifecycle, reanudacion),
+                carpetaCopias, logs.resolve("ultima-copia"));
+    }
+
+    private Instant copiaHace(Duration antiguedad) throws IOException {
+        Instant momento = Instant.now().minus(antiguedad).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        Path marca = Files.writeString(logs.resolve("ultima-copia"), "");
+        Files.setLastModifiedTime(marca, FileTime.from(momento));
+        return momento;
     }
 
     private InstanciaEstrategia activa(long id) {
@@ -117,14 +139,51 @@ class ApiQueryServiceTest {
     void status_is_up_with_a_marked_strategy_when_autoresume_is_off() {
         when(instanciaRepo.findByEstadoAndReanudarAlArrancarTrue(EstadoEstrategia.DETENIDA))
                 .thenReturn(List.of(activa(3)));
-        ApiQueryService sinReanudacion = new ApiQueryService(instanciaRepo, posicionRepo,
-                mock(LedgerRepository.class), mock(WalletRepository.class), lifecycle,
-                new StrategyLifecycleHooks(lifecycle, false));
-
-        Status status = sinReanudacion.status();
+        Status status = servicio(false, "").status();
 
         assertEquals("UP", status.status());
         assertEquals(List.of(), status.sinArrancar());
+    }
+
+    @Test
+    @DisplayName("Sin carpeta de copias configurada no hay copia atrasada")
+    void backup_is_not_late_when_no_folder_is_configured() {
+        Status status = service.status();
+
+        assertNull(status.ultimaCopia());
+        assertFalse(status.copiaAtrasada());
+    }
+
+    @Test
+    @DisplayName("Una copia reciente no está atrasada")
+    void backup_is_not_late_when_recent() throws IOException {
+        Instant momento = copiaHace(Duration.ofHours(47));
+
+        Status status = servicio(true, "/mnt/data/copias").status();
+
+        assertEquals(momento, status.ultimaCopia());
+        assertFalse(status.copiaAtrasada());
+    }
+
+    @Test
+    @DisplayName("Una copia de hace 49 horas está atrasada, sin que cambie el estado")
+    void backup_is_late_after_48_hours() throws IOException {
+        copiaHace(Duration.ofHours(49));
+
+        Status status = servicio(true, "/mnt/data/copias").status();
+
+        assertTrue(status.copiaAtrasada());
+        assertEquals("UP", status.status());
+    }
+
+    @Test
+    @DisplayName("Con carpeta configurada y sin ninguna copia, está atrasada")
+    void backup_is_late_when_there_is_none() {
+        Status status = servicio(true, "/mnt/data/copias").status();
+
+        assertNull(status.ultimaCopia());
+        assertTrue(status.copiaAtrasada());
+        assertEquals("UP", status.status());
     }
 
     @Test
