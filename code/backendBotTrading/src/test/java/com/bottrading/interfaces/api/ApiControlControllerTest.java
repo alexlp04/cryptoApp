@@ -10,7 +10,9 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -34,7 +36,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.http.MediaType;
 import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
@@ -47,6 +51,10 @@ import com.bottrading.interfaces.api.ApiControlController.NewTraining;
 import com.bottrading.interfaces.api.ApiViews.Job;
 import com.bottrading.interfaces.api.ApiViews.JobState;
 import com.bottrading.interfaces.api.ApiViews.Strategy;
+import com.bottrading.shared.exceptions.DataFetchException;
+import com.bottrading.shared.exceptions.EnvironmentConfigException;
+import com.bottrading.shared.exceptions.ExchangeException;
+import com.bottrading.shared.exceptions.StrategyExecutionException;
 import com.bottrading.shared.exceptions.ValidationException;
 import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
 import com.bottrading.strategy.application.port.in.StrategyCatalogUseCase;
@@ -93,6 +101,7 @@ class ApiControlControllerTest {
         return MockMvcBuilders.standaloneSetup(new ApiController(queries, jobs, mock(StrategyCatalogUseCase.class),
                 mock(com.bottrading.external.application.ExternalDataService.class)),
                 new ApiControlController(service, jobs))
+                .setControllerAdvice(new ApiErrorHandler())
                 .addFilters(new ApiTokenFilter(LECTURA, controlToken)).build();
     }
 
@@ -104,6 +113,51 @@ class ApiControlControllerTest {
     private static Strategy vista(String estado) {
         return new Strategy(7L, "BreakoutStrategy", null, estado, "12h", List.of("BTCUSDT"), null, null, null, null, null,
                 false, 9L, 3L, 0);
+    }
+
+    static List<Arguments> fallos() {
+        String interno = "Error interno: mira los logs";
+        return List.of(
+                arguments(new ValidationException("saldo insuficiente"), 400, "saldo insuficiente"),
+                arguments(new IllegalArgumentException("Estrategia no encontrada: X"), 400,
+                        "Estrategia no encontrada: X"),
+                arguments(new DataFetchException("sin precio"), 503, "sin precio"),
+                arguments(new ExchangeException("el exchange no contesta"), 503, "el exchange no contesta"),
+                arguments(new StrategyExecutionException("No se pudo terminar la estrategia"), 500,
+                        "No se pudo terminar la estrategia"),
+                arguments(new EnvironmentConfigException("Falta key o secret en /home/pi/exchange.properties"), 500,
+                        interno),
+                arguments(new EnvironmentConfigException("Falta la clave del exchange"), 500,
+                        "Falta la clave del exchange"),
+                arguments(new IllegalArgumentException("No existe la estrategia 'X' en: /app/code/strategies"), 400,
+                        "Petición no válida"),
+                arguments(new StrategyExecutionException("fallo: could not execute statement [insert into wallet]"),
+                        500, interno),
+                arguments(new IllegalStateException("select * from usuario"), 500, interno));
+    }
+
+    @ParameterizedTest
+    @MethodSource("fallos")
+    @DisplayName("Todo fallo sale como {\"error\": ...}, sin rutas ni SQL")
+    void every_failure_is_explained(RuntimeException fallo, int codigo, String texto) throws Exception {
+        when(queries.strategy(7L)).thenReturn(Optional.of(vista("ACTIVA")));
+        doThrow(fallo).when(lifecycle).terminarEstrategia(7L);
+
+        enviar("/strategies/7/terminate", CONTROL, "").andExpect(status().is(codigo))
+                .andExpect(content().json("{\"error\":\"" + texto + "\"}", JsonCompareMode.STRICT));
+    }
+
+    @Test
+    @DisplayName("JSON roto, ruta que no existe o un id que no es un número: 400 o 404 con nuestro texto, nunca 500")
+    void client_mistakes_are_not_server_errors() throws Exception {
+        enviar("/strategies", CONTROL, "{roto").andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("Petición mal formada: revisa el JSON y los parámetros"));
+        enviar("/strategies/abc/stop", CONTROL, "").andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").exists());
+        enviar("/nada", CONTROL, "").andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("La ruta no existe"));
+        mvc(CONTROL).perform(get("/api/v1/jobs/99").header("Authorization", "Bearer " + CONTROL))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.error").value("trabajo 99 no encontrado"));
     }
 
     @Test
