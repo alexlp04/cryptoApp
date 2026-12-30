@@ -334,8 +334,10 @@ def test_la_respuesta_lleva_la_cartera_con_todas_las_monedas(monkeypatch, tmp_pa
     respuesta = _ejecutar(monkeypatch, tmp_path, velas, estrategia=_Media())
 
     cartera = respuesta["cartera"]
-    assert cartera["simbolos"] == ["BTCUSDT", "ETHUSDT"] and cartera["comision"] == 0.006
-    assert cartera["operaciones"] == 2 and respuesta["total_trades"] == 4
+    assert cartera["simbolos"] == ["BTCUSDT", "ETHUSDT"]
+    assert cartera["comision"] == 0.006
+    assert cartera["operaciones"] == 2
+    assert respuesta["total_trades"] == 4
     assert cartera["capital_final"] == pytest.approx(10_000 + sum(s["retorno_total"] for s in respuesta["stats"]))
 
 
@@ -371,7 +373,9 @@ def test_las_fechas_mal_puestas_se_dicen(monkeypatch, tmp_path, fechas, mensaje)
     errores: list = []
     monkeypatch.setattr(engine_backtest, "write_error", lambda t, msg: errores.append(msg))
 
+    velas = {"BTCUSDT": _velas()}
+
     with pytest.raises(SystemExit):
-        _ejecutar(monkeypatch, tmp_path, {"BTCUSDT": _velas()}, **fechas)
+        _ejecutar(monkeypatch, tmp_path, velas, **fechas)
 
     assert mensaje in errores[0]

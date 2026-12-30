@@ -285,19 +285,26 @@ class _Cartera:
 
     def ordenes_en_mercado(self, m: _EstadoMoneda) -> None:
         """Lo que ocurre dentro de la vela: la orden límite pendiente, el stop, el objetivo y la venta límite."""
-        open_, high, low = m.rango()
-        if m.pending_buy is not None:  # la orden dejada en la vela anterior se llena, o caduca, en esta
+        if m.pending_buy is not None:
             limit_price, levels = m.pending_buy
             m.pending_buy = None
-            if low < limit_price:
-                fill = min(open_, limit_price)  # un hueco a la baja mejora el precio
-                if self.abrir(m, fill, levels, fill):
-                    m.filled_i = m.i
-            else:
-                m.missed_entries += 1
+            self._resolver_compra_limite(m, limit_price, levels)
+        if m.in_position:
+            self._resolver_salidas(m)
 
-        if not m.in_position:
+    def _resolver_compra_limite(self, m: _EstadoMoneda, limit_price: float, levels: tuple[float, float]) -> None:
+        """La orden dejada en la vela anterior se llena, o caduca, en esta."""
+        open_, _, low = m.rango()
+        if low >= limit_price:
+            m.missed_entries += 1
             return
+        fill = min(open_, limit_price)  # un hueco a la baja mejora el precio
+        if self.abrir(m, fill, levels, fill):
+            m.filled_i = m.i
+
+    def _resolver_salidas(self, m: _EstadoMoneda) -> None:
+        """El stop, el objetivo o la venta límite pendiente de una posición abierta."""
+        open_, high, low = m.rango()
         # Stop y objetivo son órdenes que viven en el mercado: se evalúan con el rango de la vela,
         # no solo con su cierre.
         hit = None
@@ -315,19 +322,25 @@ class _Cartera:
 
     def decidir(self, m: _EstadoMoneda) -> None:
         """Lo que la estrategia decide al cierre de la vela: primero salir y después entrar."""
-        moneda = m.moneda
         # la vela del relleno no evalúa salidas por señal: acaba de entrar
         if m.in_position and m.filled_i != m.i:
-            leaving = moneda.short_exit_signal if m.short else moneda.exit_signal
-            if leaving is not None and leaving(m.i, m.row, m.entry_price):
-                if self.limit:  # shortcut: should_close también va como límite pasivo; separarlo si una estrategia lo usa de stop
-                    m.pending_sell = m.price
-                else:
-                    self.cerrar(m, m.price, self.slippage)
-
+            self._salir_por_senal(m)
         # Tras un stop no se reentra en la misma vela; tras una salida por señal solo si hay cortos (giro).
         if m.in_position or m.stopped_i == m.i or (m.closed_i == m.i and not m.shorts):
             return
+        self._entrar_por_senal(m)
+
+    def _salir_por_senal(self, m: _EstadoMoneda) -> None:
+        leaving = m.moneda.short_exit_signal if m.short else m.moneda.exit_signal
+        if leaving is None or not leaving(m.i, m.row, m.entry_price):
+            return
+        if self.limit:  # shortcut: should_close también va como límite pasivo; separarlo si una estrategia lo usa de stop
+            m.pending_sell = m.price
+        else:
+            self.cerrar(m, m.price, self.slippage)
+
+    def _entrar_por_senal(self, m: _EstadoMoneda) -> None:
+        moneda = m.moneda
         if moneda.entry_signal(m.i, m.row):
             is_short = False
         elif moneda.short_entry_signal is not None and moneda.short_entry_signal(m.i, m.row):

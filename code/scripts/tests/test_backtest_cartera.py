@@ -63,7 +63,8 @@ def test_de_cinco_compras_a_la_vez_caben_tres_en_el_riesgo_abierto():
     res, _ = _cartera({s: df for s in "ABCDE"}, slippage=0.0005)
 
     assert res["cartera"]["operaciones"] == 3
-    assert res["cartera"]["rechazadas_riesgo"] == 2 and res["cartera"]["rechazadas_capital"] == 0
+    assert res["cartera"]["rechazadas_riesgo"] == 2
+    assert res["cartera"]["rechazadas_capital"] == 0
     assert [s["op_totales"] for s in res["stats"]] == [1, 1, 1, 0, 0]
 
 
@@ -73,7 +74,8 @@ def test_sin_capital_libre_la_compra_se_rechaza():
 
     res, _ = _cartera({s: df for s in "ABCDE"}, estrategia=_Guion(stop=0.01))
 
-    assert res["cartera"]["rechazadas_capital"] == 1 and res["cartera"]["operaciones"] == 4
+    assert res["cartera"]["rechazadas_capital"] == 1
+    assert res["cartera"]["operaciones"] == 4
 
 
 def test_lo_que_gana_una_moneda_cambia_el_tamano_de_la_siguiente_compra_de_otra():
@@ -108,7 +110,8 @@ def test_la_moneda_que_acaba_antes_cierra_a_su_ultimo_precio_y_las_demas_siguen(
     res, ops = _cartera({"A": corta, "B": larga})
 
     venta_a = next(o for o in ops if o[0] == "A" and o[1] == "SELL")
-    assert venta_a[2] == 120 and venta_a[3] == corta["timestamp"].iloc[-1]
+    assert venta_a[2] == 120
+    assert venta_a[3] == corta["timestamp"].iloc[-1]
     # B compra con el equity ya con la ganancia de A: 20 % de 10 400 en 100 y sube un 30 %
     assert res["cartera"]["capital_final"] == pytest.approx(10_400 + 0.2 * 10_400 * 0.3)
 
@@ -121,11 +124,13 @@ def test_una_moneda_que_empieza_mas_tarde_no_rompe_la_curva_ni_comprar_y_mantene
 
     cartera = res["cartera"]
     assert cartera["simbolos"] == ["A", "B"]
-    assert cartera["capital_final"] == 10_000 and cartera["peor_caida_pct"] == 0
+    assert cartera["capital_final"] == 10_000
+    assert cartera["peor_caida_pct"] == 0
     # la mitad de B espera quieta y luego dobla; la de A no se mueve
     assert cartera["mantener"]["ganancia_pct"] == pytest.approx(50.0)
     assert cartera["mantener"]["peor_caida_pct"] == 0
-    assert cartera["anual_pct"] is None and cartera["mantener"]["anual_pct"] is None
+    assert cartera["anual_pct"] is None
+    assert cartera["mantener"]["anual_pct"] is None
 
 
 def test_comprar_y_mantener_paga_slippage_y_comision_a_la_entrada_y_a_la_salida():
@@ -199,4 +204,5 @@ def test_un_anio_entero_en_velas_de_12h_tiene_ganancia_anual(velas, entero):
         assert cartera["mantener"]["anual_pct"] == pytest.approx(cartera["mantener"]["ganancia_pct"])
         assert cartera["anual_pct"] == pytest.approx(cartera["ganancia_pct"])
     else:
-        assert cartera["anual_pct"] is None and cartera["mantener"]["anual_pct"] is None
+        assert cartera["anual_pct"] is None
+        assert cartera["mantener"]["anual_pct"] is None
