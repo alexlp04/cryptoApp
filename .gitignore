@@ -96,3 +96,6 @@ results/
 deploy/.env
 deploy/secrets/
 deploy/data/
+
+# Specs y planes de trabajo (ver CLAUDE.md, Forma de trabajar)
+docs/superpowers/

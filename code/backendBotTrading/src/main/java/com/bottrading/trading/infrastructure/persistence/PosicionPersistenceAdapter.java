@@ -39,6 +39,11 @@ public class PosicionPersistenceAdapter implements PosicionRepositoryPort {
     }
 
     @Override
+    public List<Posicion> findByInstanciaEsRealTrueAndAbiertaTrue() {
+        return posicionRepository.findByInstanciaEsRealTrueAndAbiertaTrue();
+    }
+
+    @Override
     public <S extends Posicion> S save(S posicion) {
         return posicionRepository.save(posicion);
     }

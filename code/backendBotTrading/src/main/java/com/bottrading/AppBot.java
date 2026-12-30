@@ -15,6 +15,7 @@ import com.bottrading.interfaces.cli.CliCommandContext;
 import com.bottrading.interfaces.cli.commands.BacktestCommand;
 import com.bottrading.interfaces.cli.commands.CliCommand;
 import com.bottrading.interfaces.cli.commands.CreatePaperWalletCommand;
+import com.bottrading.interfaces.cli.commands.ExchangeCommand;
 import com.bottrading.interfaces.cli.commands.FetchCommand;
 import com.bottrading.interfaces.cli.commands.FetchGapDetector;
 import com.bottrading.interfaces.cli.commands.HelpCommand;
@@ -38,6 +39,7 @@ import com.bottrading.shared.utils.ConsoleLoader;
 import com.bottrading.strategy.application.port.in.QueryStrategiesUseCase;
 import com.bottrading.strategy.application.port.in.StrategyCatalogUseCase;
 import com.bottrading.strategy.application.port.in.StrategyLifecycleUseCase;
+import com.bottrading.trading.infrastructure.exchange.ExchangeFactory;
 import com.bottrading.training.application.port.in.OptimizeModelUseCase;
 import com.bottrading.training.application.port.in.TrainModelUseCase;
 import com.bottrading.user.application.port.in.AuthenticateUseCase;
@@ -72,6 +74,7 @@ public class AppBot implements CommandLineRunner {
     private final TrainModelUseCase aiTrainingService;
     private final OptimizeModelUseCase aiOptimizationService;
     private final FetchGapDetector fetchGapDetector;
+    private final ExchangeFactory exchangeFactory;
     private final ConfigurableApplicationContext applicationContext;
 
     private final Scanner scanner = new Scanner(System.in, StandardCharsets.UTF_8);
@@ -117,6 +120,7 @@ public class AppBot implements CommandLineRunner {
         registerCommand(new TermCommand());
         registerCommand(new CreatePaperWalletCommand());
         registerCommand(new ListWalletsCommand());
+        registerCommand(new ExchangeCommand(exchangeFactory::conectar));
         registerCommand(new ListStrategyFilesCommand());
         registerCommand(ListStrategiesByStateCommand.todas());
         registerCommand(ListStrategiesByStateCommand.activas());

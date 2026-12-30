@@ -55,6 +55,9 @@ class StrategyLifecycleApplicationServiceTest {
     @Mock
     private StrategyRuntimeCoordinator runtimeCoordinator;
 
+    @Mock
+    private com.bottrading.trading.application.port.in.RealModeUseCase modoReal;
+
     /** Template real sobre un gestor de transacciones inerte: ejecuta los callbacks sin BBDD. */
     @org.mockito.Spy
     private org.springframework.transaction.support.TransactionTemplate tx =
@@ -368,6 +371,25 @@ class StrategyLifecycleApplicationServiceTest {
 
             verify(paperTradingService).liquidar(30L);
             verify(runtimeCoordinator).detenerEstrategia(30L);
+        }
+
+        @Test
+        @DisplayName("✓ Una estrategia real se pausa antes de liquidar, para que no compre mientras vende (#179)")
+        void real_is_paused_before_selling() {
+            InstanciaEstrategia real = crearInstanciaTest(30L, EstadoEstrategia.ACTIVA);
+            real.setEsReal(true);
+            when(instanciaRepo.findById(30L)).thenReturn(Optional.of(real));
+            when(instanciaRepo.findByIdWithLock(30L)).thenReturn(Optional.of(real));
+            doThrow(new IllegalStateException("aún se está vendiendo")).when(paperTradingService).liquidar(30L);
+
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                    () -> lifecycleService.terminarEstrategia(30L));
+
+            assertThat(real.getEstado(), is(EstadoEstrategia.DETENIDA));
+            assertThat(real.isReanudarAlArrancar(), is(false));
+            org.mockito.InOrder order = org.mockito.Mockito.inOrder(runtimeCoordinator, paperTradingService);
+            order.verify(runtimeCoordinator).detenerEstrategia(30L);
+            order.verify(paperTradingService).liquidar(30L);
         }
 
         @Test
@@ -699,13 +721,30 @@ class StrategyLifecycleApplicationServiceTest {
     }
 
     @Test
-    @DisplayName("✓ Una estrategia real se rechaza: sin exchange conectado solo sería una simulación")
+    @DisplayName("✓ Una estrategia real no se crea si el modo real no lo permite (está apagado por defecto)")
     void real_strategies_are_refused() {
+        doThrow(new com.bottrading.shared.exceptions.ValidationException("apagado")).when(modoReal)
+                .validarAlta(any(), any());
         org.junit.jupiter.api.Assertions.assertThrows(com.bottrading.shared.exceptions.ValidationException.class,
                 () -> lifecycleService.iniciarTradeRT("S", null, "1h", List.of("BTCUSDT"), true, 1L,
                         new BigDecimal("0.01"), new BigDecimal("100"), 5L));
 
         verify(instanciaRepo, never()).save(any());
+        verify(runtimeCoordinator, never()).ejecutarTradeEnTiempoReal(any(), any());
+    }
+
+    @Test
+    @DisplayName("✓ Si el exchange no cuadra, el motor no se lanza y la estrategia queda DETENIDA")
+    void does_not_start_when_the_exchange_does_not_match() {
+        InstanciaEstrategia inst = crearInstanciaTest(7L, EstadoEstrategia.DETENIDA);
+        when(instanciaRepo.findByIdWithLock(7L)).thenReturn(Optional.of(inst));
+        doThrow(new com.bottrading.shared.exceptions.ValidationException("no cuadra")).when(modoReal)
+                .prepararArranque(7L);
+
+        org.junit.jupiter.api.Assertions.assertThrows(com.bottrading.shared.exceptions.ValidationException.class,
+                () -> lifecycleService.iniciarEstrategiaDetenida(7L));
+
+        assertThat(inst.getEstado(), is(EstadoEstrategia.DETENIDA));
         verify(runtimeCoordinator, never()).ejecutarTradeEnTiempoReal(any(), any());
     }
 

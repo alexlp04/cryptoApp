@@ -9,6 +9,25 @@ contra el código real de `main`.
 > `poblar_indicadores`, `engine_paper_trade.py`) se eliminaron y sus equivalentes correctos
 > viven en `.claude/agents/`.
 
+## Forma de trabajar (obligatoria para cualquier cambio)
+
+El usuario decide; la sesión principal analiza, organiza y revisa; los agentes escriben el código. En este orden, sin saltarse
+pasos (en un cambio pequeño, el spec y el plan son de pocas líneas):
+
+1. **Analizar** la petición o el fallo en el código real. Un fallo se reproduce o se confirma leyendo antes de darlo por cierto.
+2. **Preguntar.** Toda decisión de comportamiento, alcance o riesgo la toma el usuario: opciones concretas, qué implica cada una
+   y cuál se recomienda. No se pregunta lo que ya está decidido en este documento o se puede comprobar en el código.
+3. **Spec** con superpowers (`brainstorming`), con las decisiones tomadas. No se sigue hasta que el usuario lo aprueba.
+4. **Plan** con superpowers (`writing-plans`): tareas independientes, cada una con sus ficheros, el test que debe fallar antes y
+   cuándo está terminada.
+5. **Agentes** que ejecutan las tareas (`subagent-driven-development`), con Sonnet y no con Opus. Dos agentes no tocan a la vez los
+   mismos ficheros. Código legible antes que corto.
+6. **Revisión** de cada cambio por la sesión principal con ponytail (`ponytail-review`): errores y formas de optimizar y simplificar.
+   Lo que no pasa vuelve al agente. El informe de un agente no es una prueba: se lee el diff y se pasan los tests.
+7. **Integrar** en la épica con todo en verde y contar qué cambió y qué no se ha comprobado. PR, fusión y despliegue, solo si los pide.
+
+Las consultas que no cambian nada no pasan por aquí. Specs y planes van en `docs/superpowers/` y no se versionan.
+
 ## Qué es el proyecto
 
 Plataforma de trading algorítmico sobre cripto (TFG, Universidad de Murcia). Java orquesta
@@ -56,7 +75,7 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (691 tests)
+mvn test          # JUnit + H2 (717 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
@@ -234,9 +253,27 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
   liquidación ni funding; vende a mercado con slippage en contra. Un giro (cerrar un largo y abrir un corto en la
   misma vela) son dos señales seguidas. No se admiten con `execution="limit"`. En el modo IA, la predicción -1 abre
   el corto y la 1 lo cubre.
-- No existe modo real: `trade -r` y `iniciarTradeRT(isReal=true)` se rechazan porque no hay adaptador de exchange.
-  Una orden «real» sin él sería una simulación con otro nombre. Cuando haya adaptador, va detrás de un puerto de
-  ejecución y `PaperTradingService` pasa a ser una de sus implementaciones.
+- **Modo real: escrito, apagado y sin probar con dinero.** `cryptoapp.real.max-euros` (`CRYPTOAPP_REAL_MAX_EUROS`) vale 0 y así ninguna
+  estrategia real se crea ni arranca; encendido es el tope entre todas. Ni `trade -r` ni la API permiten lanzarla todavía. Falta una
+  orden real mínima, hecha por el usuario, y avisos.
+- `SignalRouter` manda las señales de una estrategia `esReal` a `RealTradingService` y el resto a `PaperTradingService`; las reglas de
+  tamaño son las mismas (`PaperTradingService.dimensionar`). Solo largos y pares `*EUR`. En real, precio, unidades y comisión son los del
+  exchange. Lo que no debe deshacerse (`RealTradingServiceTest` lo comprueba con un exchange falso):
+  - El id de cada orden se confirma en la base de datos **antes** de enviarla y nunca se habla con el exchange dentro de una transacción.
+  - `avanzar` continúa una posición desde cualquier punto; `vigilar` lo repite cada 30 s, también con la estrategia en pausa.
+  - El stop vive en el exchange. Para vender se cancela antes, y se mira si ya había saltado.
+  - Una compra que falla se anula, no se reintenta a otro precio; una venta se reintenta hasta que sale. Solo se abandona
+    un resto que no llega al mínimo del exchange: cuenta como perdido y las monedas se quedan allí.
+  - Si el precio está por debajo del stop y no se ha vendido, `avanzar` vende a mercado (también en pausa).
+  - Terminar una estrategia real la pausa antes de vender, para que no compre mientras tanto.
+  - Al arrancar o reanudar se comparan euros, monedas y órdenes con el exchange; si no cuadran, la estrategia queda DETENIDA.
+  - Con `cryptoapp.real.max-perdida` (10 €) perdidos, la estrategia no vuelve a comprar.
+- **El exchange lo decide el fichero de claves** (`CRYPTOAPP_EXCHANGE_FILE`, por defecto `~/.config/cryptoapp/exchange.properties`,
+  0600: `exchange`, `key`, `secret`). Los dos adaptadores deben comportarse igual (`ExchangeTest` pasa los mismos casos a
+  ambos). Una orden cuya respuesta se pierde se busca por su id, nunca se repite a ciegas. Diferencia que queda: el stop de
+  Bit2Me vende con un límite un 5 % por debajo, porque no tiene stop a mercado.
+- **Velas para operar en euros:** Binance en EUR (`BTCEUR`), no en USDT. Con la ruptura (2023-2026) las operaciones con
+  velas de Binance EUR coinciden en un 91 % con las de Bitvavo EUR; con USDT, en un 76 %. Importa la moneda, no el exchange.
 
 ## Seguridad (decisiones que no deben deshacerse)
 

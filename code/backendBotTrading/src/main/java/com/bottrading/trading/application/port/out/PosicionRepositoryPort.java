@@ -19,5 +19,7 @@ public interface PosicionRepositoryPort {
 
     List<Posicion> findByInstanciaAndAbiertaTrue(InstanciaEstrategia instancia);
 
+    List<Posicion> findByInstanciaEsRealTrueAndAbiertaTrue();
+
     <S extends Posicion> S save(S posicion);
 }

@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.bottrading.interfaces.api.ApiViews.Job;
 import com.bottrading.interfaces.api.ApiViews.Strategy;
 import com.bottrading.shared.exceptions.DataFetchException;
+import com.bottrading.shared.exceptions.ExchangeException;
 import com.bottrading.shared.exceptions.ValidationException;
 
 import lombok.RequiredArgsConstructor;
@@ -137,9 +138,9 @@ public class ApiControlController {
     }
 
     /** Binance no responde: no se ha cambiado nada y se puede reintentar. */
-    @ExceptionHandler(DataFetchException.class)
+    @ExceptionHandler({DataFetchException.class, ExchangeException.class})
     @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
-    public Map<String, String> unavailable(DataFetchException e) {
+    public Map<String, String> unavailable(RuntimeException e) {
         log.warn("Operación no realizada: {}", e.getMessage());
         return Map.of("error", String.valueOf(e.getMessage()));
     }
