@@ -251,7 +251,8 @@ def test_sync_sin_posicion_la_deja_cerrada():
     tracker = PositionTracker(_NIVELES["long"])
     tracker.sync(None, None)
 
-    assert not tracker.is_open and tracker.side is None
+    assert not tracker.is_open
+    assert tracker.side is None
     assert not _bloquea(tracker, 1)
 
 
@@ -282,7 +283,8 @@ def test_sync_no_pisa_la_vela_del_stop_que_emitio_el_propio_motor():
     tracker.close(stopped_at=1)
     tracker.sync(None, 2)  # la hora de Java cae ya en la vela siguiente
 
-    assert _bloquea(tracker, 1) and not _bloquea(tracker, 2)
+    assert _bloquea(tracker, 1)
+    assert not _bloquea(tracker, 2)
 
 
 def test_sync_sin_hora_de_stop_no_borra_la_apuntada():

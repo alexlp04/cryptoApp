@@ -565,4 +565,5 @@ def test_main_escucha_stdin_despues_de_la_configuracion(monkeypatch):
     engine_rt.main()
 
     assert recibido["last_stops"] == {"BTCUSDT": 5}
-    assert escucha[0][0] is canal and escucha[0][1] is recibido["updates"]
+    assert escucha[0][0] is canal
+    assert escucha[0][1] is recibido["updates"]

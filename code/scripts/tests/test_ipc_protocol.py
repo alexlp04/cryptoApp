@@ -235,7 +235,8 @@ class TestCanalAbierto:
         hilo = listen_position_updates(io.BytesIO(b"".join(map(_build_framed, avisos))), updates)
         hilo.join(5)
 
-        assert not hilo.is_alive() and hilo.daemon
+        assert not hilo.is_alive()
+        assert hilo.daemon
         assert updates == {"BTCUSDT": avisos[2], "ETHUSDT": avisos[1]}
         assert caplog.records == []
 
