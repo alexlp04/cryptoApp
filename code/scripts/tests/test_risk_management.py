@@ -182,3 +182,47 @@ def test_en_una_vela_pasada_solo_cuenta_el_stop(side, vela, precio):
 
 def test_sin_posicion_no_hay_stop_que_mirar():
     assert PositionTracker().stop_hit_in_candle(100.0, 101.0, 1.0) is None
+
+
+# ── Picos entre dos mensajes (#185) ──────────────────────────────────────────
+
+_NIVELES = {"long": {"stop": 95.0, "take_profit": 110.0},
+            "short": {"stop": 105.0, "take_profit": 90.0, "side": "SHORT"}}
+
+
+def _salidas(side, mensajes):
+    """Salida que da cada mensaje (vela, precio, máximo, mínimo) con la posición abierta."""
+    from risk_management import PositionTracker
+
+    tracker = PositionTracker(_NIVELES[side])
+    salidas = []
+    for vela, precio, high, low in mensajes:
+        salidas.append(tracker.protective_exit(precio, spike=tracker.new_extremes(vela, high, low)))
+    return salidas
+
+
+@pytest.mark.parametrize(("side", "mensajes", "esperado"), [
+    # el primer mensaje del proceso solo se recuerda: su rango puede ser anterior a la compra
+    ("long", [(1, 100, 101, 90)], [None]),
+    ("short", [(1, 100, 110, 99)], [None]),
+    # misma vela: un pico nuevo que toca el stop sale al precio del stop
+    ("long", [(1, 100, 101, 99), (1, 100, 101, 94)], [None, (95.0, "STOP")]),
+    ("short", [(1, 100, 101, 99), (1, 100, 106, 99)], [None, (105.0, "STOP")]),
+    # misma vela: un extremo que ya se había visto no cuenta
+    ("long", [(1, 100, 101, 94), (1, 100, 101, 94)], [None, None]),
+    ("short", [(1, 100, 106, 99), (1, 100, 106, 99)], [None, None]),
+    # vela distinta: todo su rango es nuevo, aunque sea menor que el de la anterior
+    ("long", [(1, 100, 101, 90), (2, 100, 101, 94)], [None, (95.0, "STOP")]),
+    ("short", [(1, 100, 110, 99), (2, 100, 106, 99)], [None, (105.0, "STOP")]),
+    # el precio actual más allá del stop manda sobre el pico
+    ("long", [(1, 100, 101, 99), (1, 93, 101, 92)], [None, (93, "STOP")]),
+    ("short", [(1, 100, 101, 99), (1, 107, 108, 99)], [None, (107, "STOP")]),
+    # el pico del stop va antes que el objetivo del precio actual
+    ("long", [(1, 100, 101, 99), (1, 111, 111, 94)], [None, (95.0, "STOP")]),
+    ("short", [(1, 100, 101, 99), (1, 89, 106, 89)], [None, (105.0, "STOP")]),
+    # un pico que solo toca el objetivo no cierra
+    ("long", [(1, 100, 101, 99), (1, 100, 112, 99)], [None, None]),
+    ("short", [(1, 100, 101, 99), (1, 100, 101, 88)], [None, None]),
+])
+def test_el_tracker_ve_los_picos_nuevos_que_tocan_el_stop(side, mensajes, esperado):
+    assert _salidas(side, mensajes) == esperado

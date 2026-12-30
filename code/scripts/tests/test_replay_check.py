@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 from replay_check import format_report, replay_vs_backtest
+from strategies.BreakoutStrategy import BreakoutStrategy
 
 HOUR = 3_600_000
 
@@ -14,6 +16,9 @@ class _Ciclo:
     capital = 10_000.0
     risk_per_trade = 0.01
     stop_pct = 0.5
+
+    def get_warmup_period(self) -> int:
+        return self.WARMUP_PERIOD
 
     def populate_indicators(self, df: pd.DataFrame) -> pd.DataFrame:
         return df
@@ -65,6 +70,35 @@ def test_el_informe_resume_lo_que_difiere():
     r = replay_vs_backtest(_Ciclo, _velas(), window=30, candles=60)
 
     assert "coinciden" in format_report(r)
+
+
+# ── El intervalo sale de las velas (#185) ────────────────────────────────────
+
+def test_con_velas_de_12h_la_ruptura_da_en_el_motor_las_senales_del_backtest():
+    close = 100 * np.exp(np.cumsum(np.random.default_rng(11).normal(0, 0.02, 400)))
+    close[-30:] = close[-31] * 0.99 ** np.arange(1, 31)  # acaba sin posición: el backtest la cerraría a la fuerza
+    df = pd.DataFrame({"timestamp": np.arange(400, dtype=np.int64) * 12 * HOUR, "open": close, "high": close * 1.005,
+                       "low": close * 0.995, "close": close, "volume": 1.0})
+
+    r = replay_vs_backtest(BreakoutStrategy, df, window=100, candles=300)
+
+    assert r["backtest"] > 0 and r["matched"] == r["backtest"] == r["rt"]
+
+
+def test_una_vela_que_falta_en_el_csv_no_deja_al_motor_sin_operar():
+    df = _velas().drop(index=83)  # entre dos señales
+
+    r = replay_vs_backtest(_Ciclo, df, window=30, candles=60)
+
+    assert r["matched"] == r["backtest"] == r["rt"]
+
+
+def test_un_intervalo_que_binance_no_tiene_es_un_error():
+    df = _velas()
+    df["timestamp"] = np.arange(len(df)) * 7 * 60_000
+
+    with pytest.raises(ValueError, match="intervalo"):
+        replay_vs_backtest(_Ciclo, df, window=30, candles=60)
 
 
 # ── Motor RT con IA ──────────────────────────────────────────────────────────

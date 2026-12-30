@@ -11,7 +11,6 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import inspect
-import itertools
 import json
 import logging
 import logging.handlers
@@ -148,15 +147,6 @@ def upsert_candle(buffer: Any, candle: dict) -> bool:
     else:
         buffer.append(candle)
     return True
-
-
-def buffer_is_contiguous(buffer: Any, timeframe: str) -> bool:
-    """True si las velas del buffer van de una en una (sin huecos por mensajes o reconexiones perdidos)."""
-    step = INTERVAL_MS.get(timeframe)
-    if step is None or len(buffer) < 2:
-        return True
-    stamps = [c["timestamp"] for c in buffer]
-    return all(b - a == step for a, b in itertools.pairwise(stamps))
 
 
 def _klines_page(params: dict[str, str | int]) -> list:
