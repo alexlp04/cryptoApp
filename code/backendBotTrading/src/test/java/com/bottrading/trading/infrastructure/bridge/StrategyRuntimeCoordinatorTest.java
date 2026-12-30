@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -22,6 +23,7 @@ import java.io.PipedOutputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -33,6 +35,9 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 
 import com.bottrading.shared.exceptions.PythonProcessException;
@@ -40,6 +45,7 @@ import com.bottrading.strategy.domain.InstanciaEstrategia;
 import com.bottrading.trading.application.PosicionCambiada;
 import com.bottrading.trading.application.port.in.ProcessSignalUseCase;
 import com.bottrading.trading.application.port.out.PosicionRepositoryPort;
+import com.bottrading.trading.domain.MotivoCierre;
 import com.bottrading.trading.domain.Posicion;
 
 class StrategyRuntimeCoordinatorTest {
@@ -590,6 +596,40 @@ class StrategyRuntimeCoordinatorTest {
 
             verify(colaReintentos).enqueueFailedSignal(any(), any());
             verify(supervisor, never()).enviarPosicion(any(), any(), any(), any());
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MotivoCierre.class, names = {"STOP", "TARGET", "SIGNAL"})
+    @DisplayName("Si se está vendiendo por stop u objetivo, la salida que se avisa es la de ahora (#187)")
+    void una_salida_protectora_sin_vender_ya_ha_saltado(MotivoCierre motivo) throws Exception {
+        Instant anterior = Instant.now().minus(3, ChronoUnit.DAYS).truncatedTo(ChronoUnit.MILLIS);
+        Posicion antigua = posicion();
+        antigua.setFechaCierre(anterior);
+        Posicion vendiendose = posicion();
+        vendiendose.setOrdenSalida("orden");
+        vendiendose.setMotivoCierre(motivo);
+        when(posiciones.ultimaSalidaProtectora(any(), eq("BTCUSDT"))).thenReturn(Optional.of(antigua));
+        when(posiciones.findByInstanciaAndAbiertaTrue(any())).thenReturn(List.of(vendiendose));
+        when(posiciones.findByInstanciaAndSimboloAndAbiertaTrue(any(), eq("BTCUSDT")))
+                .thenReturn(Optional.of(vendiendose));
+        StrategyRuntimeCoordinator coordinator = coordinadorConPosiciones();
+
+        try {
+            ProcesoFalso proceso = enMarcha(coordinator);
+            coordinator.avisarAlMotor(AVISO);
+            ArgumentCaptor<Long> pararonEn = ArgumentCaptor.forClass(Long.class);
+            verify(supervisor).enviarPosicion(eq(proceso.process), eq("BTCUSDT"), isNull(), pararonEn.capture());
+            proceso.cerrar.countDown();
+
+            if (motivo == MotivoCierre.SIGNAL) {
+                assertEquals(anterior.toEpochMilli(), pararonEn.getValue());
+            } else {
+                assertTrue(pararonEn.getValue() > Instant.now().minusSeconds(60).toEpochMilli(),
+                        "no es la hora de ahora");
+            }
+        } finally {
+            coordinator.apagarSistema();
         }
     }
 }

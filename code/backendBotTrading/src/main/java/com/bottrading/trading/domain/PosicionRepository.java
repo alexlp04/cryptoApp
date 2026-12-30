@@ -1,5 +1,6 @@
 package com.bottrading.trading.domain;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
@@ -18,7 +19,7 @@ public interface PosicionRepository extends JpaRepository<Posicion, Long> {
     /** La última salida por stop u objetivo de una moneda, si la hubo. */
     default Optional<Posicion> ultimaSalidaProtectora(InstanciaEstrategia instancia, String simbolo) {
         return findFirstByInstanciaAndSimboloAndAbiertaFalseAndMotivoCierreInOrderByFechaCierreDesc(instancia, simbolo,
-                List.of(MotivoCierre.STOP, MotivoCierre.TARGET));
+                Arrays.stream(MotivoCierre.values()).filter(MotivoCierre::esProtector).toList());
     }
 
     Optional<Posicion> findFirstByInstanciaAndSimboloAndAbiertaFalseAndMotivoCierreInOrderByFechaCierreDesc(

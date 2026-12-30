@@ -4,6 +4,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -112,6 +113,14 @@ public class StrategyRuntimeCoordinator {
 
     /** Cuándo saltó el último stop u objetivo (ms UTC), o nulo si nunca. */
     private Long ultimaSalida(InstanciaEstrategia instancia, String simbolo) {
+        // Pedida por stop u objetivo y aún sin vender: ya ha saltado, y es en la vela de ahora.
+        boolean saltando = posicionRepo.findByInstanciaAndSimboloAndAbiertaTrue(instancia, simbolo)
+                .filter(p -> p.getOrdenSalida() != null && p.getMotivoCierre() != null
+                        && p.getMotivoCierre().esProtector())
+                .isPresent();
+        if (saltando) {
+            return Instant.now().toEpochMilli();
+        }
         return posicionRepo.ultimaSalidaProtectora(instancia, simbolo)
                 .map(p -> p.getFechaCierre().toEpochMilli())
                 .orElse(null);

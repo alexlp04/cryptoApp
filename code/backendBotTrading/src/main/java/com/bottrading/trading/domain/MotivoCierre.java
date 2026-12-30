@@ -13,4 +13,9 @@ public enum MotivoCierre {
         }
         return SIGNAL;
     }
+
+    /** Salida por stop u objetivo: en su vela no se vuelve a entrar. */
+    public boolean esProtector() {
+        return this == STOP || this == TARGET;
+    }
 }
