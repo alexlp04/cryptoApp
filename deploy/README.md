@@ -84,7 +84,6 @@ docker compose stop app
 git checkout <commit apuntado>
 # aquí, restaura la copia: las órdenes de «Restaurar», SIN arrancar la app
 docker compose build                        # construye la versión anterior
-docker compose stop app                     # sigue parada: Docker puede apagar la base antes que la app
 docker compose up -d
 ```
 No uses `docker compose start app` antes del `build`: arrancaría la versión nueva sobre la base restaurada, que volvería a
