@@ -5,7 +5,6 @@ import numpy as np
 import pandas as pd
 import pytest
 from replay_check import format_report, replay_vs_backtest
-
 from strategies.BreakoutStrategy import BreakoutStrategy
 
 HOUR = 3_600_000

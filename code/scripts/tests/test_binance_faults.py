@@ -17,7 +17,6 @@ import requests
 import rt_stream
 import shared_utils
 from fake_binance import BASE, Close, Drop, FakeRest, FakeWs, Hang, Reply, Send, Wait, klines, tick
-
 from strategies.BaseStrategy import BaseStrategy
 
 MINUTE = 60_000
@@ -718,7 +717,7 @@ def test_si_el_rest_falla_tras_saltarse_una_vela_no_se_evalua_hasta_que_responda
 # ─────────────────── El buffer cubre el calentamiento de la estrategia (#185) ───────────────────
 
 class _Lenta(BaseStrategy):
-    populate_indicators = should_buy = should_sell = get_stop_loss = get_take_profit = lambda self, *a: None
+    populate_indicators = should_buy = should_sell = get_stop_loss = get_take_profit = lambda self, *a: None  # type: ignore
 
 
 class _WarmupLargo(_Lenta):
