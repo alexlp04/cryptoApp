@@ -164,7 +164,10 @@ async def run_symbol(
             })
 
             # Stop y objetivo se vigilan en cada mensaje, no solo al evaluar la estrategia.
-            protective = tracker.protective_exit(float(raw_close), target_allowed=is_real or event.caught_up)
+            spike = tracker.new_extremes(open_time, float(k["h"]), float(k["l"]))
+            protective = tracker.protective_exit(
+                float(raw_close), target_allowed=is_real or event.caught_up,
+                spike=(None, None) if is_real else spike)  # en real los picos los ve el exchange
             if protective is not None:
                 candle_start = int(buffer[-1]["timestamp"])
                 emit_exit(protective[0], protective[1], candle_start, candle_start)

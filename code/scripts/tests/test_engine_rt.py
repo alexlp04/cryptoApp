@@ -250,7 +250,7 @@ def test_si_el_rest_falla_se_sigue_con_el_stream_pero_no_se_evalua(monkeypatch):
 
 # ── Stop y objetivo protegen la posición (gestión de riesgo) ────────────────
 
-def _signals(monkeypatch, capsys, strategy, messages, open_position=None, mode="close"):
+def _signals(monkeypatch, capsys, strategy, messages, open_position=None, mode="close", is_real=False):
     monkeypatch.setattr(engine_rt, "load_strategy_by_path", lambda *a, **k: strategy)
     monkeypatch.setattr(rt_stream.websockets, "connect", lambda url: _FakeWS(messages))
 
@@ -259,7 +259,7 @@ def _signals(monkeypatch, capsys, strategy, messages, open_position=None, mode="
 
     monkeypatch.setattr(engine_rt.asyncio, "sleep", fake_sleep)
     with pytest.raises(_Stop):
-        asyncio.run(engine_rt.run_symbol("BTCUSDT", "1m", "x.py", 1000.0, 0.02, False,
+        asyncio.run(engine_rt.run_symbol("BTCUSDT", "1m", "x.py", 1000.0, 0.02, is_real,
                                          open_position=open_position, signal_mode=mode))
     return [json.loads(ln.split("\t", 1)[1]) for ln in capsys.readouterr().out.splitlines()
             if ln.startswith("SIGNAL")]
@@ -471,3 +471,55 @@ def test_si_se_compro_a_la_apertura_el_rango_de_esa_vela_si_cuenta_al_reconectar
         [[_tick(1000, False), _tick(2000, False)], [_tick(3000, False)]], mode="open")
 
     assert senales == [("BUY", 2), ("SELL", 2), ("BUY", 3)]
+
+
+# ── Un pico que toca el stop entre dos mensajes (#185) ──────────────────────
+
+def _pico(vela: int, high: float = 100.0, low: float = 100.0) -> str:
+    """Mensaje con el precio en 100 y el rango que lleve la vela."""
+    return json.dumps({"k": {"t": vela * MINUTE_MS, "o": "100", "h": str(high), "l": str(low), "c": "100",
+                             "v": "1", "x": False}})
+
+
+def _cierre(vela: int, low: float = 100.0) -> str:
+    return json.dumps({"k": {"t": vela * MINUTE_MS, "o": "100", "h": "100", "l": str(low), "c": "100",
+                             "v": "1", "x": True}})
+
+
+def test_un_pico_que_toca_el_stop_entre_dos_mensajes_vende_al_precio_del_stop(monkeypatch, capsys):
+    mensajes = [_cierre(1), _pico(2, low=99.0), _pico(2, low=94.0)]
+
+    senales = _signals(monkeypatch, capsys, _SoloCompra(), mensajes)
+
+    assert [(s["action"], s["reason"], s["price"]) for s in senales] == [
+        ("BUY", "SIGNAL", "100"), ("SELL", "STOP", "95.0")]
+
+
+def test_un_pico_anterior_a_la_compra_no_la_cierra(monkeypatch, capsys):
+    mensajes = [_cierre(1, low=94.0), _pico(1, low=94.0)]
+
+    assert [s["action"] for s in _signals(monkeypatch, capsys, _SoloCompra(), mensajes)] == ["BUY"]
+
+
+def test_un_pico_que_solo_toca_el_objetivo_no_vende(monkeypatch, capsys):
+    mensajes = [_cierre(1), _pico(2), _pico(2, high=112.0)]
+
+    assert [s["action"] for s in _signals(monkeypatch, capsys, _SoloCompra(), mensajes)] == ["BUY"]
+
+
+def test_en_un_corto_el_pico_hasta_el_stop_lo_cubre(monkeypatch, capsys):
+    mensajes = [_cierre(1), _pico(2), _pico(2, high=106.0)]
+
+    senales = _signals(monkeypatch, capsys, _SoloCorto(), mensajes)
+
+    assert [(s["action"], s["reason"], s["price"]) for s in senales] == [
+        ("SHORT", "SIGNAL", "100"), ("COVER", "STOP", "105.0")]
+
+
+def test_en_real_los_picos_no_se_miran(monkeypatch, capsys):
+    mensajes = [_pico(2), _pico(2, low=94.0)]
+
+    senales = _signals(monkeypatch, capsys, _Strategy(), mensajes, {"stop": 95.0, "take_profit": 110.0},
+                       is_real=True)
+
+    assert senales == []

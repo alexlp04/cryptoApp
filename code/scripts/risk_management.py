@@ -131,6 +131,7 @@ class PositionTracker:
         self._levels: tuple[float, float] | None = None
         self._side: str | None = None
         self._stopped_at: int | None = None  # vela de la última salida por stop u objetivo
+        self._seen: tuple[int, float, float] | None = None  # (vela, máximo, mínimo) del último mensaje
         if positions:
             self.open(float(positions["stop"]), float(positions["take_profit"]),
                       "short" if positions.get("side") == "SHORT" else "long")
@@ -184,12 +185,31 @@ class PositionTracker:
                 return price, int(candle["timestamp"])
         return None
 
-    def protective_exit(self, price: float, target_allowed: bool = True) -> tuple[float, str] | None:
+    def new_extremes(self, candle_ts: int, high: float, low: float) -> tuple[float | None, float | None]:
+        """(máximo, mínimo) que este mensaje añade a lo ya visto; None en el que no ha cambiado.
+
+        Se le pasa cada mensaje, haya o no posición: así lo anterior a una compra ya está visto y no la cierra.
+        Del primer mensaje del proceso no se sabe cuándo pasó su rango, así que solo se recuerda.
+        """
+        seen, self._seen = self._seen, (candle_ts, high, low)
+        if seen is None:
+            return None, None
+        seen_ts, seen_high, seen_low = seen
+        if candle_ts != seen_ts:
+            return high, low
+        return (high if high > seen_high else None), (low if low < seen_low else None)
+
+    def protective_exit(
+        self, price: float, target_allowed: bool = True,
+        spike: tuple[float | None, float | None] = (None, None),
+    ) -> tuple[float, str] | None:
         """(precio de salida, motivo) si el precio actual toca el stop o el objetivo, si no None.
 
         El stop es una orden a mercado: sale al precio actual (que puede estar más allá del stop si hubo
         hueco). El objetivo es una orden límite: sale a su precio.
 
+        spike: lo que devuelve new_extremes. El stop vive en el exchange, así que un pico entre dos mensajes
+        que lo toca ya lo ha vendido, a su precio. El objetivo lo vigila la app: un pico así se pierde.
         target_allowed: False mientras no se ha revisado el pasado; antes del objetivo pudo saltar el stop.
         """
         if self._levels is None:
@@ -198,6 +218,9 @@ class PositionTracker:
         sign = -1.0 if self._side == "short" else 1.0  # en un corto todo se mira al revés
         if sign * price <= sign * stop:
             return price, "STOP"
+        extreme = spike[0] if self._side == "short" else spike[1]  # el que va contra la posición
+        if extreme is not None and sign * extreme <= sign * stop:
+            return stop, "STOP"
         if target_allowed and sign * price >= sign * take_profit:
             return take_profit, "TARGET"
         return None

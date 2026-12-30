@@ -305,7 +305,10 @@ async def run_symbol(
                 upsert_candle(df_buffer, new_row)
 
             # Stop y objetivo se vigilan en cada mensaje, también con la vela sin cerrar.
-            protective = tracker.protective_exit(float(k["c"]), target_allowed=is_real or event.caught_up)
+            spike = tracker.new_extremes(new_row["timestamp"], new_row["high"], new_row["low"])
+            protective = tracker.protective_exit(
+                float(k["c"]), target_allowed=is_real or event.caught_up,
+                spike=(None, None) if is_real else spike)  # en real los picos los ve el exchange
             if protective is not None:
                 emit_exit(protective[0], protective[1], int(k["t"]), int(k["t"]))
                 continue
