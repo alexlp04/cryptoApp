@@ -29,6 +29,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -44,6 +46,7 @@ import com.bottrading.strategy.domain.InstanciaEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategiaRepository;
 import com.bottrading.trading.application.port.in.AccountingUseCase;
 import com.bottrading.trading.application.port.out.PosicionRepositoryPort;
+import com.bottrading.trading.domain.MotivoCierre;
 import com.bottrading.trading.domain.Lado;
 import com.bottrading.trading.domain.Posicion;
 import com.bottrading.trading.infrastructure.bridge.ProcessedSignalRegistry;
@@ -433,6 +436,38 @@ class PaperTradingServiceTest {
     @Nested
     @DisplayName("handleSell() — Cierre de posición con PnL")
     class HandleSellTests {
+
+        @ParameterizedTest
+        @CsvSource({"STOP,STOP", "TARGET,TARGET", "SIGNAL,SIGNAL", ",SIGNAL"})
+        @DisplayName("✓ La posición guarda el motivo de la señal; sin él, SIGNAL (#187)")
+        void should_store_the_close_reason(String motivo, MotivoCierre esperado) {
+            InstanciaEstrategia inst = crearInstanciaActivaTest(new BigDecimal("500"));
+            Posicion pos = crearPosicionAbiertaTest(inst);
+            when(instanciaRepo.findByIdWithLock(10L)).thenReturn(Optional.of(inst));
+            when(posicionRepo.findByInstanciaAndSimboloAndAbiertaTrue(any(), eq("BTCUSDT")))
+                    .thenReturn(Optional.of(pos));
+            SignalDTO venta = crearSignalSELL();
+            venta.setReason(motivo);
+
+            paperTradingService.onSignal(10L, venta);
+
+            assertEquals(esperado, pos.getMotivoCierre());
+        }
+
+        @Test
+        @DisplayName("✓ Lo cerrado al terminar queda como TERMINATED (#187)")
+        void should_mark_liquidated_positions_as_terminated() {
+            InstanciaEstrategia inst = crearInstanciaActivaTest(new BigDecimal("500"));
+            Posicion pos = crearPosicionAbiertaTest(inst);
+            when(instanciaRepo.findById(10L)).thenReturn(Optional.of(inst));
+            when(instanciaRepo.findByIdWithLock(10L)).thenReturn(Optional.of(inst));
+            when(posicionRepo.findByInstanciaAndAbiertaTrue(inst)).thenReturn(List.of(pos));
+            when(marketData.precioActual("BTCUSDT")).thenReturn(new BigDecimal("31000"));
+
+            paperTradingService.liquidar(10L);
+
+            assertEquals(MotivoCierre.TERMINATED, pos.getMotivoCierre());
+        }
 
         @Test
         @DisplayName("✓ Debe cerrar posición, calcular PnL y actualizar stats")

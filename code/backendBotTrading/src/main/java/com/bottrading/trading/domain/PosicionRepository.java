@@ -15,6 +15,15 @@ public interface PosicionRepository extends JpaRepository<Posicion, Long> {
 
     boolean existsByInstanciaAndSimboloAndAbiertaTrue(InstanciaEstrategia instancia, String simbolo);
 
+    /** La última salida por stop u objetivo de una moneda, si la hubo. */
+    default Optional<Posicion> ultimaSalidaProtectora(InstanciaEstrategia instancia, String simbolo) {
+        return findFirstByInstanciaAndSimboloAndAbiertaFalseAndMotivoCierreInOrderByFechaCierreDesc(instancia, simbolo,
+                List.of(MotivoCierre.STOP, MotivoCierre.TARGET));
+    }
+
+    Optional<Posicion> findFirstByInstanciaAndSimboloAndAbiertaFalseAndMotivoCierreInOrderByFechaCierreDesc(
+            InstanciaEstrategia instancia, String simbolo, List<MotivoCierre> motivos);
+
     List<Posicion> findByInstanciaAndAbiertaTrue(InstanciaEstrategia instancia);
 
     List<Posicion> findByInstanciaEsRealTrueAndAbiertaTrue();

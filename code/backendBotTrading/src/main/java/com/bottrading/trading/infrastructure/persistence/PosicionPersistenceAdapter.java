@@ -34,6 +34,11 @@ public class PosicionPersistenceAdapter implements PosicionRepositoryPort {
     }
 
     @Override
+    public Optional<Posicion> ultimaSalidaProtectora(InstanciaEstrategia instancia, String simbolo) {
+        return posicionRepository.ultimaSalidaProtectora(instancia, simbolo);
+    }
+
+    @Override
     public List<Posicion> findByInstanciaAndAbiertaTrue(InstanciaEstrategia instancia) {
         return posicionRepository.findByInstanciaAndAbiertaTrue(instancia);
     }

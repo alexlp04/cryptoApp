@@ -4,6 +4,8 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
@@ -124,6 +126,15 @@ final class Bit2MeExchange extends ExchangeRest {
             default -> Estado.ABIERTA; // open, o inactive: un stop esperando su precio
         };
         return new Orden(id, e, numero(o.path("filledAmount")), numero(o.path("cost")),
-                numero(o.path("feeAmount")), o.path("feeCurrency").asText());
+                numero(o.path("feeAmount")), o.path("feeCurrency").asText(), hora(o.path("updatedAt")));
+    }
+
+    /** ISO 8601. Es un dato secundario: si falta o no se entiende, no se rompe la venta. */
+    private static Instant hora(JsonNode nodo) {
+        try {
+            return Instant.parse(nodo.asText());
+        } catch (DateTimeParseException e) {
+            return null;
+        }
     }
 }

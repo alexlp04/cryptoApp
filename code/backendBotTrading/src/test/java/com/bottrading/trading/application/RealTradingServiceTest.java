@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,6 +22,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
@@ -40,6 +43,7 @@ import com.bottrading.strategy.domain.EstadoEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategiaRepository;
 import com.bottrading.trading.application.port.out.ExchangePort;
+import com.bottrading.trading.domain.MotivoCierre;
 import com.bottrading.trading.domain.Posicion;
 import com.bottrading.trading.domain.PosicionRepository;
 import com.bottrading.trading.infrastructure.bridge.ProcessedSignalRegistry;
@@ -117,13 +121,17 @@ class RealTradingServiceTest {
     }
 
     private void senal(String accion, String precio) {
+        senal(accion, precio, "SIGNAL");
+    }
+
+    private void senal(String accion, String precio, String motivo) {
         SignalDTO s = new SignalDTO();
         s.setAction(accion);
         s.setSymbol(PAR);
         s.setTimeframe("12h");
         s.setPrice(new BigDecimal(precio));
         s.setTimestamp(++reloj);
-        s.setReason("SIGNAL");
+        s.setReason(motivo);
         if ("BUY".equals(accion)) {
             s.setStopLoss(new BigDecimal("45000"));
             s.setTakeProfit(new BigDecimal("70000"));
@@ -543,6 +551,100 @@ class RealTradingServiceTest {
         assertTrue(perdidaEnElStop.compareTo(BigDecimal.ONE) <= 0, () -> "perdería " + perdidaEnElStop);
     }
 
+    @Test
+    @DisplayName("Un stop que saltó hace días se cierra con su motivo y con la hora del exchange")
+    void stop_keeps_the_exchange_time() {
+        senal("BUY", "50000");
+        exchange.hora = Instant.now().minus(3, ChronoUnit.DAYS).truncatedTo(ChronoUnit.MILLIS);
+        exchange.saltaElStop("1");
+
+        service.vigilar();
+
+        assertEquals(MotivoCierre.STOP, unica().getMotivoCierre());
+        assertEquals(exchange.hora, unica().getFechaCierre());
+    }
+
+    @Test
+    @DisplayName("Si el exchange no da la hora del cierre, se apunta la actual")
+    void close_without_exchange_time() {
+        senal("BUY", "50000");
+        exchange.saltaElStop("1");
+
+        service.vigilar();
+
+        assertTrue(unica().getFechaCierre().isAfter(Instant.now().minusSeconds(60)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SIGNAL", "TARGET", "STOP"})
+    @DisplayName("La venta que pide el motor se cierra con su motivo")
+    void sell_keeps_its_reason(String motivo) {
+        senal("BUY", "50000");
+        senal("SELL", "50000", motivo);
+
+        assertEquals(MotivoCierre.valueOf(motivo), unica().getMotivoCierre());
+    }
+
+    @Test
+    @DisplayName("Si el stop ya había vendido, el motivo es el stop aunque se pida salir por señal")
+    void stop_wins_over_a_late_sell() {
+        senal("BUY", "50000");
+        exchange.saltaElStop("1");
+
+        senal("SELL", "45000");
+
+        assertEquals(MotivoCierre.STOP, unica().getMotivoCierre());
+    }
+
+    @Test
+    @DisplayName("La venta por precio bajo el stop, con el stop rechazado, es un stop")
+    void sale_below_the_stop_is_a_stop() {
+        exchange.rechazaStop = true;
+        senal("BUY", "50000");
+        exchange.precio = new BigDecimal("44000");
+
+        service.vigilar();
+
+        assertEquals(MotivoCierre.STOP, unica().getMotivoCierre());
+    }
+
+    @Test
+    @DisplayName("Lo vendido al terminar la estrategia queda como terminada")
+    void liquidation_reason() {
+        senal("BUY", "50000");
+
+        service.liquidar(id);
+
+        assertEquals(MotivoCierre.TERMINATED, unica().getMotivoCierre());
+    }
+
+    @Test
+    @DisplayName("Una compra anulada queda como anulada")
+    void cancelled_buy_reason() {
+        exchange.rechaza = true;
+
+        senal("BUY", "50000");
+
+        assertEquals(MotivoCierre.CANCELLED, unica().getMotivoCierre());
+    }
+
+    @Test
+    @DisplayName("El motivo se apunta al pedir la salida: sobrevive a un reinicio y a una segunda petición")
+    void reason_survives_restart() {
+        senal("BUY", "50000");
+        exchange.rechaza = true;
+        senal("SELL", "50000");
+        assertEquals(MotivoCierre.SIGNAL, unica().getMotivoCierre(), "antes de que la venta salga");
+        service = servicio("50", "10");
+        assertThrows(ExchangeException.class, () -> service.liquidar(id));
+
+        exchange.rechaza = false;
+        service.vigilar();
+
+        assertFalse(unica().isAbierta());
+        assertEquals(MotivoCierre.SIGNAL, unica().getMotivoCierre());
+    }
+
     /** Exchange en memoria: ejecuta a {@code precio}, cobra un 0,25 % en euros y retiene lo que hay en el stop. */
     private static final class Falso implements ExchangePort {
 
@@ -563,6 +665,8 @@ class RealTradingServiceTest {
         private boolean rechazaStop;
         private boolean stopInvisible;
         private boolean sinPrecio;
+        /** La hora que dan las órdenes que venden. */
+        private Instant hora;
 
         @Override
         public String nombre() {
@@ -600,7 +704,7 @@ class RealTradingServiceTest {
             boolean enBase = base.equals(monedaComision);
             BigDecimal comision = enBase ? comision(unidades).setScale(8, RoundingMode.DOWN) : comision(euros);
             mover(base, enBase ? unidades.subtract(comision) : unidades);
-            return despues(new Orden(id, Estado.EJECUTADA, unidades, euros, comision, monedaComision));
+            return despues(new Orden(id, Estado.EJECUTADA, unidades, euros, comision, monedaComision, null));
         }
 
         @Override
@@ -618,7 +722,7 @@ class RealTradingServiceTest {
             mover(base, unidades.negate());
             retenido.put(id, unidades);
             pierdeRespuesta |= stopInvisible;
-            return despues(new Orden(id, Estado.ABIERTA, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, "EUR"));
+            return despues(new Orden(id, Estado.ABIERTA, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, "EUR", null));
         }
 
         @Override
@@ -635,7 +739,7 @@ class RealTradingServiceTest {
 
         private void cancelar(UUID id) {
             mover("BTC", retenido.remove(id));
-            ordenes.put(id, new Orden(id, Estado.CANCELADA, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, "EUR"));
+            ordenes.put(id, new Orden(id, Estado.CANCELADA, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, "EUR", null));
         }
 
         void cancelarTodo() {
@@ -669,7 +773,7 @@ class RealTradingServiceTest {
             // Quien cobra la compra en la moneda comprada cobra la venta en euros: es lo que se recibe.
             String moneda = "BTC".equals(monedaComision) ? "EUR" : monedaComision;
             mover("EUR", "EUR".equals(moneda) ? euros.subtract(comision(euros)) : euros);
-            return new Orden(id, estado, unidades, euros, comision(euros), moneda);
+            return new Orden(id, estado, unidades, euros, comision(euros), moneda, hora);
         }
 
         /** Lo que la comisión mueve del saldo en euros: nada si se cobra en otra moneda. */
