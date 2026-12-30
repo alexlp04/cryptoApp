@@ -487,8 +487,8 @@ def run_backtest(
 
     Llama internamente a strategy.populate_indicators(df).
     Si escribir_trades=True escribe trades a CSV en streaming.
-    fee_rate / slippage: coste por lado (fracción). Pasar 0 para un backtest sin costes. La comisión es la
-    misma a mercado que con orden límite (Binance spot cobra igual a maker y a taker).
+    fee_rate / slippage: coste por lado (fracción). Pasar 0 para un backtest sin costes. Se cobra la misma
+    comisión a mercado que con orden límite, aunque algunos exchanges, como Bit2Me, cobren algo menos por una límite.
     execution: "market" o "limit" (ver _simulate).
 
     Es la cartera de una sola moneda.
@@ -540,6 +540,7 @@ def moneda_con_predicciones(
         moneda.short_entry_signal = lambda i, row: preds[i] == -1
         moneda.short_exit_signal = lambda i, row, entry: bool(short_exit(i))
     return moneda
+
 
 def run_backtest_with_predictions(
     strategy,

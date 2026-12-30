@@ -48,7 +48,9 @@ def _caida_pct(base: float, curva: np.ndarray) -> float:
 
 def _resumen(curva: np.ndarray, instantes: np.ndarray, inicial: float) -> dict[str, Any]:
     final = float(curva[-1])
-    duracion = float(instantes[-1] - instantes[0])
+    # Cada marca es el inicio de su vela: la última también dura (el paso habitual, como en equity_metrics).
+    paso = float(np.median(np.diff(instantes))) if len(instantes) > 1 else 0.0
+    duracion = float(instantes[-1] - instantes[0]) + paso
     anual = None
     if duracion >= _MS_PER_YEAR and inicial > 0:
         anual = float((max(final / inicial, 0.0) ** (_MS_PER_YEAR / duracion) - 1) * 100)

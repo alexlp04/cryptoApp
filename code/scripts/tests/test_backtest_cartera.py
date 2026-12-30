@@ -152,7 +152,7 @@ def test_el_producto_de_los_anios_es_la_ganancia_total():
         assert np.prod([1 + a[clave] / 100 for a in anios]) == pytest.approx(1 + total / 100)
     assert sum(a["operaciones"] for a in anios) == cartera["operaciones"]
     assert all(a["peor_caida_pct"] >= 0 and a["mantener_caida_pct"] >= 0 for a in anios)
-    assert cartera["anual_pct"] == pytest.approx(((cartera["capital_final"] / 10_000) ** (365 / 1099) - 1) * 100)
+    assert cartera["anual_pct"] == pytest.approx(((cartera["capital_final"] / 10_000) ** (365 / 1100) - 1) * 100)
 
 
 def test_las_comisiones_son_la_suma_de_las_de_cada_operacion():
@@ -186,3 +186,17 @@ def test_con_una_moneda_da_lo_mismo_que_el_simulador_de_una_moneda_de_prod():
     }
     assert operaciones == 2 * esperado["op_totales"]
     assert {k: stats[k] for k in esperado} == esperado
+
+
+@pytest.mark.parametrize(("velas", "entero"), [(730, True), (400, False)])
+def test_un_anio_entero_en_velas_de_12h_tiene_ganancia_anual(velas, entero):
+    # la última vela empieza 12 horas antes de acabar el año: su duración también cuenta
+    df = _df([100] * (velas - 1) + [110], paso=_DIA // 2)
+
+    cartera = _cartera({"A": df})[0]["cartera"]
+
+    if entero:
+        assert cartera["mantener"]["anual_pct"] == pytest.approx(cartera["mantener"]["ganancia_pct"])
+        assert cartera["anual_pct"] == pytest.approx(cartera["ganancia_pct"])
+    else:
+        assert cartera["anual_pct"] is None and cartera["mantener"]["anual_pct"] is None
