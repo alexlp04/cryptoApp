@@ -6,6 +6,7 @@ mocks de requests ni de websockets. Cada test es un fallo que en producción aca
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 from collections import deque
 
@@ -18,6 +19,11 @@ import shared_utils
 from fake_binance import BASE, Close, Drop, FakeRest, FakeWs, Hang, Reply, Send, Wait, klines, tick
 
 MINUTE = 60_000
+
+
+def _sin_huecos(buffer) -> bool:
+    stamps = [c["timestamp"] for c in buffer]
+    return all(b - a == MINUTE for a, b in itertools.pairwise(stamps))
 
 
 @pytest.fixture(autouse=True)
@@ -227,7 +233,7 @@ def test_al_reconectar_se_resiembra_y_se_entregan_las_velas_que_se_perdieron(mon
     assert events[0].missed == []
     assert [c["timestamp"] for c in events[2].missed] == [BASE + i * MINUTE for i in (3, 4, 5, 6)]  # de 1 minuto
     assert events[2].lost_close and events[2].caught_up
-    assert shared_utils.buffer_is_contiguous(buf, "1m")
+    assert _sin_huecos(buf)
     assert [c["timestamp"] for c in buf][-1] == BASE + 6 * MINUTE
 
 
@@ -244,7 +250,7 @@ def test_si_el_rest_falla_al_resembrar_se_reintenta_pasada_una_espera_aunque_sea
     assert (events[1].caught_up, events[1].missed) == (False, [])  # aún sin poder resembrar
     assert events[2].caught_up
     assert [c["timestamp"] for c in events[2].missed] == [BASE + 3 * MINUTE]
-    assert shared_utils.buffer_is_contiguous(buf, "1m")
+    assert _sin_huecos(buf)
 
 
 # ─────────────────────────── El motor, de punta a punta ───────────────────────────
@@ -345,7 +351,7 @@ def test_un_corte_nada_mas_arrancar_no_revisa_velas_anteriores_al_arranque(monke
     assert _run_engine(monkeypatch, capsys, sesiones, rest, _Strategy(), open_position=_LARGO) == []
 
 
-def test_con_un_hueco_en_las_velas_el_motor_no_evalua_la_estrategia(monkeypatch, capsys):
+def test_si_no_se_puede_resembrar_tras_un_corte_el_motor_no_evalua_la_estrategia(monkeypatch, capsys):
     # el REST no vuelve tras la caída: la vela 4 se perdió y el buffer salta de la 3 a la 5
     sesiones = [[Send(tick(3)), Drop()], [Send(tick(5))]]
     rest = [Reply(body=klines(0, 3))]
@@ -353,7 +359,7 @@ def test_con_un_hueco_en_las_velas_el_motor_no_evalua_la_estrategia(monkeypatch,
 
     _run_engine(monkeypatch, capsys, sesiones, rest, estrategia, rest_fallback=Reply(503, ""))
 
-    assert estrategia.calls == 1  # solo la vela 3, antes del hueco
+    assert estrategia.calls == 1  # solo la vela 3, antes del corte
 
 
 # ─────────────────── Al volver de un corte, en los dos motores (#181) ───────────────────
@@ -635,8 +641,9 @@ def test_un_hueco_en_el_historico_no_impide_revisar_el_stop(monkeypatch, capsys,
     senales, _ = _correr(monkeypatch, capsys, motor, [_CORTE[1]], rest, estrategia, hasta=_hora(6),
                          open_position=_LARGO, watched={"BTCUSDT": _hora(3)})
 
-    assert _resumen(senales) == [("SELL", "STOP", 95.0, BASE + 4 * MINUTE)]  # y no recompra: hay hueco
-    assert estrategia.calls == 0
+    # y se opera con lo que tiene Binance: como cerraron velas sin verlas, valora en la 6 y recompra
+    assert _resumen(senales) == [("SELL", "STOP", 95.0, BASE + 4 * MINUTE),
+                                 ("BUY", "SIGNAL", 100.0, BASE + 6 * MINUTE)]
 
 
 def test_las_velas_de_un_minuto_se_piden_por_paginas_e_incluyen_la_que_esta_en_curso(monkeypatch):
@@ -648,3 +655,59 @@ def test_las_velas_de_un_minuto_se_piden_por_paginas_e_incluyen_la_que_esta_en_c
     assert [v["timestamp"] for v in velas] == [BASE + i * MINUTE for i in range(1003)]
     desde = BASE + 1000
     assert [r["startTime"] for r in rest.requests] == [str(desde - desde % MINUTE), str(BASE + 999 * MINUTE + 1)]
+
+
+# ─────────────────── Velas saltadas dentro de una conexión (#185) ───────────────────
+
+class _ConCalentamiento(_Senal):
+    """Solo se evalúa con `velas` en el buffer."""
+
+    def __init__(self, velas: int, compra_desde: float) -> None:
+        super().__init__(compra_desde)
+        self.WARMUP_PERIOD = velas
+
+
+def test_si_el_stream_se_salta_una_vela_se_resiembra_y_se_evalua_con_todas(monkeypatch, capsys, motor):
+    sesiones = [[Send(tick(3)), Send(tick(5, price=101))]]
+    rest = [Reply(body=klines(0, 3)), Reply(body=klines(0, 5)), Reply(body=klines(4, 2))]
+
+    senales, _ = _correr(monkeypatch, capsys, motor, sesiones, rest, _ConCalentamiento(6, 101),
+                         hasta=_hora(5, closed=True))
+
+    assert _resumen(senales) == [("BUY", "SIGNAL", 101.0, BASE + 5 * MINUTE)]
+
+
+def test_el_stop_tocado_en_la_vela_saltada_cierra_la_posicion(monkeypatch, capsys, motor):
+    sesiones = [[Send(tick(3)), Send(tick(5))]]
+    rest = [Reply(body=klines(0, 3)), Reply(body=klines(0, 5)), Reply(body=klines(4, 2, lows={4: 94}))]
+
+    senales, _ = _correr(monkeypatch, capsys, motor, sesiones, rest, hasta=_hora(5, closed=True),
+                         open_position=_LARGO)
+
+    assert _resumen(senales) == [("SELL", "STOP", 95.0, BASE + 4 * MINUTE)]
+
+
+def test_si_el_rest_tampoco_tiene_la_vela_saltada_se_evalua_en_el_siguiente_cierre(monkeypatch, capsys, motor):
+    monkeypatch.setattr(rt_stream, "CATCH_UP_RETRY_SECONDS", 0.2)
+    monkeypatch.setattr(rt_stream, "STALE_AFTER_SECONDS", 5.0)
+    sesiones = [[Send(tick(3)), Send(tick(5, price=101)), Wait(0.5), Send(tick(6, price=102))]]
+    rest = [Reply(body=klines(0, 3)), Reply(body=klines(0, 4)), Reply(body=klines(0, 4) + klines(5, 1)),
+            Reply(body=klines(5, 2))]
+
+    senales, _ = _correr(monkeypatch, capsys, motor, sesiones, rest, _Senal(compra_desde=101),
+                         hasta=_hora(6, closed=True))
+
+    assert _resumen(senales) == [("BUY", "SIGNAL", 102.0, BASE + 6 * MINUTE)]
+
+
+def test_si_el_rest_falla_tras_saltarse_una_vela_no_se_evalua_hasta_que_responda(monkeypatch, capsys, motor):
+    monkeypatch.setattr(rt_stream, "CATCH_UP_RETRY_SECONDS", 0.2)
+    monkeypatch.setattr(rt_stream, "STALE_AFTER_SECONDS", 5.0)
+    sesiones = [[Send(tick(3)), Send(tick(5, price=101)), Wait(0.5), Send(tick(6, price=102))]]
+    rest = [Reply(body=klines(0, 3)), *[Reply(503, "")] * shared_utils.KLINES_ATTEMPTS,
+            Reply(body=klines(0, 6)), Reply(body=klines(4, 3))]
+
+    senales, _ = _correr(monkeypatch, capsys, motor, sesiones, rest, _Senal(compra_desde=101),
+                         hasta=_hora(6, closed=True))
+
+    assert _resumen(senales) == [("BUY", "SIGNAL", 102.0, BASE + 6 * MINUTE)]

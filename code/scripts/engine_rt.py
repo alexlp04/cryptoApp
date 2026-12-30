@@ -9,7 +9,6 @@ from ipc_protocol import read_request_payload
 from risk_management import PositionTracker, strategy_levels
 from rt_stream import kline_events, strategy_candle_start
 from shared_utils import (
-    buffer_is_contiguous,
     build_signal_line,
     emit_heartbeats,
     fetch_recent_klines,
@@ -110,7 +109,6 @@ async def run_symbol(
     last_signal: tuple[int, str] | None = None
     last_open_time: int | None = None  # vela del último mensaje; sobrevive a las reconexiones
     consecutive_errors = 0
-    warned_gap_at: int | None = None
     tracker = PositionTracker(open_position)
     if watched is None:
         watched = {}
@@ -179,13 +177,6 @@ async def run_symbol(
             # Si cerró una vela sin verla, se vuelve a valorar una vez con el precio actual.
             evaluate = event.lost_close or _should_evaluate(signal_mode, bool(k["x"]), new_candle)
             if len(buffer) < min_candles or not evaluate:
-                continue
-
-            if not buffer_is_contiguous(buffer, timeframe):
-                # Un hueco en las velas (stream caído sin poder resembrar) falsea los indicadores.
-                if warned_gap_at != open_time:
-                    warned_gap_at = open_time
-                    logger.error("[%s] El buffer tiene huecos: no se evalúa hasta resembrarlo", symbol)
                 continue
 
             try:
