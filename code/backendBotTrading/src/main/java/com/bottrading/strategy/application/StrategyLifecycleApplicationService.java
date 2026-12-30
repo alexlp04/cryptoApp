@@ -73,20 +73,10 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
     public InstanciaEstrategia crearYActivarEstrategia(
             String nombreEstra, String nombreModelo, String tf, List<String> coins,
             boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, Long usuarioId) {
-        return crearYActivarEstrategia(nombreEstra, nombreModelo, tf, coins, isReal, walletId, risk, capital,
-                InstanciaEstrategia.MODO_SENAL_CIERRE, usuarioId);
-    }
-
-    @SuppressWarnings("java:S107")
-    public InstanciaEstrategia crearYActivarEstrategia(
-            String nombreEstra, String nombreModelo, String tf, List<String> coins,
-            boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, String signalMode,
-            Long usuarioId) {
 
         InstanciaEstrategia instancia = InstanciaEstrategia.inicializar(
                 nombreEstra, nombreModelo, tf, coins, isReal, walletId, risk, capital);
         instancia.setUsuarioId(usuarioId);
-        instancia.setSignalMode(signalMode); // valida el valor antes de persistir nada
         instancia.setReanudarAlArrancar(true);
 
         instancia = instanciaRepo.save(Objects.requireNonNull(instancia, "Instancia no puede ser null"));
@@ -104,15 +94,14 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
     @SuppressWarnings("java:S107")
     @Override
     public Long iniciarTradeRT(String nombreEstra, String nombreModelo, String tf, List<String> coins,
-            boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, String signalMode,
-            Long usuarioId) {
+            boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, Long usuarioId) {
 
         if (isReal) {
             modoReal.validarAlta(capital, coins); // apagado por defecto
         }
 
         InstanciaEstrategia instancia = Objects.requireNonNull(tx.execute(status -> crearYActivarEstrategia(
-                nombreEstra, nombreModelo, tf, coins, isReal, walletId, risk, capital, signalMode, usuarioId)));
+                nombreEstra, nombreModelo, tf, coins, isReal, walletId, risk, capital, usuarioId)));
 
         lanzarRuntime(instancia, coins);
         return instancia.getId();

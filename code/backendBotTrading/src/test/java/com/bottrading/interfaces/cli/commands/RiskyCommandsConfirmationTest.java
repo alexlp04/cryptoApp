@@ -86,7 +86,7 @@ class RiskyCommandsConfirmationTest {
                 context(""));
 
         verify(lifecycle, never()).iniciarTradeRT(anyString(), any(), anyString(), any(), Mockito.anyBoolean(),
-                any(), any(), any(), anyString(), any());
+                any(), any(), any(), any());
         assertTrue(out.stream().anyMatch(l -> l.contains("no está disponible")), out.toString());
     }
 }

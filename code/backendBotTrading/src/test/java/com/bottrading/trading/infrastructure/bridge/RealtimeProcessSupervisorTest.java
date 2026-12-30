@@ -46,15 +46,12 @@ class RealtimeProcessSupervisorTest {
     }
 
     @Test
-    @DisplayName("El payload RT lleva el modo de señal de la instancia (#85)")
-    void should_send_signal_mode() {
-        InstanciaEstrategia i = instancia(false, new BigDecimal("0.02"));
-        i.setSignalMode("both");
+    @DisplayName("El payload RT ya no lleva modo de señal")
+    void should_not_send_signal_mode() {
+        Map<String, Object> payload = supervisor.construirPayload(instancia(false, null), List.of("BTCUSDT"),
+                Map.of(), Map.of());
 
-        Map<String, Object> payload = supervisor.construirPayload(i, List.of("BTCUSDT"), java.util.Map.of(), java.util.Map.of());
-
-        assertEquals("both", payload.get("signal_mode"));
-        assertEquals("close", supervisor.construirPayload(instancia(false, null), List.of("BTCUSDT"), java.util.Map.of(), java.util.Map.of()).get("signal_mode"));
+        assertFalse(payload.containsKey("signal_mode"));
     }
 
     @Test
