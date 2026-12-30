@@ -18,6 +18,8 @@ import rt_stream
 import shared_utils
 from fake_binance import BASE, Close, Drop, FakeRest, FakeWs, Hang, Reply, Send, Wait, klines, tick
 
+from strategies.BaseStrategy import BaseStrategy
+
 MINUTE = 60_000
 
 
@@ -261,6 +263,9 @@ class _Strategy:
     def __init__(self) -> None:
         self.calls = 0
 
+    def get_warmup_period(self):
+        return self.WARMUP_PERIOD
+
     def populate_indicators(self, df):
         self.calls += 1
         return df
@@ -386,9 +391,6 @@ class _Senal(_Strategy):
     def __init__(self, compra_desde: float | None = None) -> None:
         super().__init__()
         self.compra_desde = compra_desde
-
-    def get_warmup_period(self):
-        return self.WARMUP_PERIOD
 
     def get_name(self):
         return "Senal"
@@ -711,3 +713,30 @@ def test_si_el_rest_falla_tras_saltarse_una_vela_no_se_evalua_hasta_que_responda
                          hasta=_hora(6, closed=True))
 
     assert _resumen(senales) == [("BUY", "SIGNAL", 102.0, BASE + 6 * MINUTE)]
+
+
+# ─────────────────── El buffer cubre el calentamiento de la estrategia (#185) ───────────────────
+
+class _Lenta(BaseStrategy):
+    populate_indicators = should_buy = should_sell = get_stop_loss = get_take_profit = lambda self, *a: None
+
+
+class _WarmupLargo(_Lenta):
+    WARMUP_PERIOD = 600
+    EMA_PERIOD = 50
+
+
+class _SoloPeriodo(_Lenta):
+    EMA_PERIOD = 400
+
+
+@pytest.mark.parametrize(("estrategia", "velas"), [(_WarmupLargo, 600), (_SoloPeriodo, 400)])
+def test_los_dos_motores_siembran_el_calentamiento_entero(monkeypatch, capsys, motor, estrategia, velas):
+    pedidas: list[int] = []
+    modulo, _ = motor
+    monkeypatch.setattr(modulo, "fetch_recent_klines", lambda symbol, tf, limit: pedidas.append(limit) or [])
+
+    _correr(monkeypatch, capsys, motor, [[Send(tick(3))]], [], estrategia(), hasta=_hora(3, closed=True))
+
+    # el de IA pide además un margen
+    assert pedidas[0] == velas + (engine_ai_rt.BACKFILL_MARGIN if modulo is engine_ai_rt else 0)

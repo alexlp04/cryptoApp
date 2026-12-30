@@ -81,6 +81,9 @@ class _Strategy:
         self.fail = fail
         self.calls = 0
 
+    def get_warmup_period(self):
+        return self.WARMUP_PERIOD
+
     def populate_indicators(self, df):
         self.calls += 1
         if self.fail:

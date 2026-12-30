@@ -45,11 +45,12 @@ class BaseStrategy(ABC):
     # ── Concretos sobreescribibles ─────────────────────────────────────
 
     def get_warmup_period(self) -> int:
+        """Velas necesarias antes de evaluar: el mayor entre WARMUP_PERIOD y los demás *_PERIOD."""
         periods = [
             v for k, v in inspect.getmembers(self.__class__)
             if k.endswith("_PERIOD") and k != "WARMUP_PERIOD" and isinstance(v, int)
         ]
-        return max(periods, default=self.WARMUP_PERIOD)
+        return max([*periods, self.WARMUP_PERIOD])
 
     def get_name(self) -> str:
         return self.__class__.__name__

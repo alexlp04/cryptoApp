@@ -15,6 +15,9 @@ class _Ciclo:
     risk_per_trade = 0.01
     stop_pct = 0.5
 
+    def get_warmup_period(self) -> int:
+        return self.WARMUP_PERIOD
+
     def populate_indicators(self, df: pd.DataFrame) -> pd.DataFrame:
         return df
 

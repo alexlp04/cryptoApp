@@ -103,7 +103,7 @@ async def run_symbol(
     _validate_signal_mode(signal_mode)
     logger.info("Iniciando stream para %s en %s", symbol, timeframe)
     strategy = load_strategy_by_path(strategy_path, capital, risk_per_trade)
-    min_candles = getattr(strategy, "WARMUP_PERIOD", 20)
+    min_candles = strategy.get_warmup_period()
     buffer_len = _buffer_size(max_candles, min_candles)
     buffer: deque = deque(maxlen=buffer_len)
     last_signal: tuple[int, str] | None = None

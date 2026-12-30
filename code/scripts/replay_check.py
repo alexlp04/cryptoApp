@@ -81,7 +81,7 @@ class _ReplayStream:
 def _rt_events(strategy_rt, seed: list[dict], candles: list[dict], window: int, ai_model=None) -> list[dict]:
     """Señales que emite el motor RT al recibir `candles` tras sembrar su buffer con `seed`.
 
-    window es el max_candles del motor; el buffer real es max(window, WARMUP_PERIOD de la estrategia).
+    window es el max_candles del motor; el buffer real es max(window, get_warmup_period() de la estrategia).
     Con ai_model se usa engine_ai_rt (el modelo ya cargado); sin él, engine_rt.
     """
     import engine_ai_rt
@@ -221,7 +221,7 @@ def main() -> None:
     def make():
         return load_strategy_by_path(args.strategy)
 
-    window = args.window or _buffer_size(100, getattr(make(), "WARMUP_PERIOD", 20))
+    window = args.window or _buffer_size(100, make().get_warmup_period())
     result = replay_vs_backtest(make, pd.read_csv(args.candles), window, args.candles_to_replay)
     print(format_report(result))
     sys.exit(0 if not (result["only_backtest"] or result["only_rt"]) else 1)
