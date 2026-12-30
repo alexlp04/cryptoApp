@@ -189,7 +189,6 @@ class CliDataCommandsTest {
         new TradeCommand().execute(cmd("trade -r -strategy EmaCross -tf 1h -coins BTCUSDT"), context(""));
 
         assertTrue(said("no está disponible"));
-        verify(lifecycle, never()).iniciarTradeRT(any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
-                any());
+        verify(lifecycle, never()).iniciarTradeRT(any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any());
     }
 }

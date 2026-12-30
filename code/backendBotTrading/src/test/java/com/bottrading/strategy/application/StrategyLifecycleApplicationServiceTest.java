@@ -58,11 +58,13 @@ class StrategyLifecycleApplicationServiceTest {
     @Mock
     private com.bottrading.trading.application.port.in.RealModeUseCase modoReal;
 
+    private final org.springframework.transaction.PlatformTransactionManager gestor =
+            org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class);
+
     /** Template real sobre un gestor de transacciones inerte: ejecuta los callbacks sin BBDD. */
     @org.mockito.Spy
     private org.springframework.transaction.support.TransactionTemplate tx =
-            new org.springframework.transaction.support.TransactionTemplate(
-                    org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class));
+            new org.springframework.transaction.support.TransactionTemplate(gestor);
 
     @InjectMocks
     private StrategyLifecycleApplicationService lifecycleService;
@@ -164,6 +166,16 @@ class StrategyLifecycleApplicationServiceTest {
             verify(accountingService, times(1)).activateStrategy(anyLong(), anyLong(), any());
             verify(runtimeCoordinator, times(1)).ejecutarTradeEnTiempoReal(
                     any(InstanciaEstrategia.class), any(List.class));
+        }
+
+        @Test
+        @DisplayName("✓ El alta va en READ_COMMITTED: ve las estrategias que otra petición acaba de confirmar")
+        void creation_runs_in_read_committed() {
+            lifecycleService.iniciarTradeRT("S", null, "1h", List.of("BTCUSDT"), false, 1L,
+                    new BigDecimal("0.01"), new BigDecimal("100"), 5L);
+
+            verify(gestor).getTransaction(org.mockito.ArgumentMatchers.argThat(d -> d.getIsolationLevel()
+                    == org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED));
         }
 
         @Test
@@ -473,7 +485,9 @@ class StrategyLifecycleApplicationServiceTest {
                     () -> lifecycleService.iniciarTradeRT("S", "m", "1h", List.of("BTCUSDT"), false, 1L,
                             new BigDecimal("0.01"), new BigDecimal("100"), 5L));
 
-            verify(tx).execute(any()); // creación y activación van en una sola transacción
+            // creación y activación van en una sola transacción, que se deshace
+            verify(gestor, times(1)).getTransaction(any());
+            verify(gestor).rollback(any());
             verify(runtimeCoordinator, never()).ejecutarTradeEnTiempoReal(any(), any());
         }
 
@@ -578,34 +592,23 @@ class StrategyLifecycleApplicationServiceTest {
         }
     }
 
-    @Nested
-    @DisplayName("Modo de señal (#85)")
-    class SignalModeTests {
+    @Test
+    @DisplayName("Un stop que llega mientras se prepara el arranque deja la estrategia parada y sin proceso")
+    void stop_during_start_leaves_no_process() {
+        InstanciaEstrategia inst = crearInstanciaTest(10L, EstadoEstrategia.DETENIDA);
+        doReturn(Optional.of(inst)).when(instanciaRepo).findByIdWithLock(10L);
+        doReturn(Optional.of(inst)).when(instanciaRepo).findById(10L);
+        org.mockito.Mockito.doAnswer(inv -> {
+            lifecycleService.detenerEstrategia(10L);
+            return null;
+        }).when(modoReal).prepararArranque(10L);
 
-        @Test
-        @DisplayName("✓ Un modo inválido se rechaza antes de persistir ni lanzar nada")
-        void invalid_signal_mode_is_rejected_before_anything_happens() {
-            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
-                    () -> lifecycleService.iniciarTradeRT("S", null, "1h", List.of("BTCUSDT"), false, 1L,
-                            new BigDecimal("0.01"), new BigDecimal("100"), "nunca", 5L));
+        lifecycleService.iniciarEstrategiaDetenida(10L);
 
-            verify(instanciaRepo, never()).save(any());
-            verify(runtimeCoordinator, never()).ejecutarTradeEnTiempoReal(any(), any());
-        }
-
-        @Test
-        @DisplayName("✓ El modo elegido se guarda en la instancia que se lanza")
-        void chosen_mode_is_stored_on_the_instance() {
-            doReturn(crearInstanciaTest(42L, EstadoEstrategia.CREADA))
-                    .when(accountingService).activateStrategy(anyLong(), anyLong(), any());
-
-            lifecycleService.iniciarTradeRT("S", null, "1h", List.of("BTCUSDT"), false, 1L,
-                    new BigDecimal("0.01"), new BigDecimal("100"), "open", 5L);
-
-            org.mockito.ArgumentCaptor<InstanciaEstrategia> captor = org.mockito.ArgumentCaptor.forClass(InstanciaEstrategia.class);
-            verify(runtimeCoordinator).ejecutarTradeEnTiempoReal(captor.capture(), any());
-            org.junit.jupiter.api.Assertions.assertEquals("open", captor.getValue().getSignalMode());
-        }
+        assertThat(inst.getEstado(), is(EstadoEstrategia.DETENIDA));
+        org.mockito.InOrder orden = org.mockito.Mockito.inOrder(runtimeCoordinator);
+        orden.verify(runtimeCoordinator).ejecutarTradeEnTiempoReal(eq(inst), any());
+        orden.verify(runtimeCoordinator).detenerEstrategia(10L);
     }
 
     // ─────────────────────────────────────────────────────────────────────────

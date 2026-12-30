@@ -60,7 +60,6 @@ public final class TradeCommand implements CliCommand {
 
         context.strategyLifecycleUseCase().iniciarTradeRT(args.getEstrategia(), args.getModelo(), args.getTimeframe(),
                 args.getCoins(), args.isReal(), walletSelection.walletId(), risk, capitalAsignado,
-                args.getSignalMode() == null ? "close" : args.getSignalMode(),
                 context.sessionManager().getCurrentUser().getId());
         context.println().accept("Bot lanzado en segundo plano con exito.");
     }
@@ -71,7 +70,7 @@ public final class TradeCommand implements CliCommand {
                 || args.getTimeframe() == null || args.getCoins().isEmpty()
                 || (args.getEstrategia() == null && args.getModelo() == null)) {
             context.println().accept(
-                    "Uso correcto: trade -v|-r [-strategy <nombre>] [-model <nombre>] -tf <timeframe> -coins <coin1> [coin2...] [-signal close|open|both]");
+                    "Uso correcto: trade -v|-r [-strategy <nombre>] [-model <nombre>] -tf <timeframe> -coins <coin1> [coin2...]");
             return false;
         }
 
@@ -79,12 +78,6 @@ public final class TradeCommand implements CliCommand {
     }
 
     private boolean validarEstrategiaYModelo(CommandParser args, CliCommandContext context) {
-
-        if (args.getModelo() != null && args.getSignalMode() != null && !"close".equals(args.getSignalMode())) {
-            // Los modelos se entrenan con velas cerradas: sobre una vela recién abierta sus features serían basura.
-            context.println().accept("Error: con -model solo se admite -signal close.");
-            return false;
-        }
 
         if (args.getModelo() != null && args.getEstrategia() == null) {
             context.println().accept("Error: -model requiere tambien -strategy para calcular indicadores.");

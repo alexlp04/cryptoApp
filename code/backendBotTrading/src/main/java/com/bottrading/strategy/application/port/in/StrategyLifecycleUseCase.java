@@ -8,22 +8,10 @@ import java.util.List;
  */
 public interface StrategyLifecycleUseCase {
 
-    /** Igual que la variante completa, evaluando la señal al cierre de vela. */
-    @SuppressWarnings("java:S107")
-    default Long iniciarTradeRT(String nombreEstra, String nombreModelo, String tf, List<String> coins,
-                                boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital,
-                                Long usuarioId) {
-        return iniciarTradeRT(nombreEstra, nombreModelo, tf, coins, isReal, walletId, risk, capital, "close", usuarioId);
-    }
-
-    /**
-     * signalMode: "close" (al cerrar la vela), "open" (al abrir la siguiente) o "both".
-     * usuarioId: dueño de la estrategia. Devuelve el id de la instancia creada.
-     */
+    /** usuarioId: dueño de la estrategia. Devuelve el id de la instancia creada. */
     @SuppressWarnings("java:S107")
     Long iniciarTradeRT(String nombreEstra, String nombreModelo, String tf, List<String> coins,
-                        boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, String signalMode,
-                        Long usuarioId);
+                        boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, Long usuarioId);
 
     void iniciarEstrategiaDetenida(Long instanciaId);
 

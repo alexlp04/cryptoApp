@@ -100,16 +100,13 @@ class CommandParserTest {
     }
 
     @Test
-    @DisplayName("-signal acepta close, open y both y rechaza cualquier otro valor (#85)")
-    void signal_mode_flag() {
-        for (String mode : new String[] {"close", "open", "both"}) {
-            CommandParser p = parse("trade -v -strategy Rsi -tf 1h -coins BTCUSDT -signal " + mode);
-            assertFalse(p.hasErrorSintaxis(), mode);
-            assertEquals(mode, p.getSignalMode());
+    @DisplayName("-signal y -sg ya no existen: se rechazan como cualquier bandera desconocida")
+    void signal_flag_no_longer_exists() {
+        for (String flag : new String[] {"-signal", "-sg"}) {
+            CommandParser p = parse("trade -v -strategy Rsi -tf 1h -coins BTCUSDT " + flag + " open");
+            assertTrue(p.hasErrorSintaxis(), flag);
+            assertTrue(p.getMensajeError().contains("bandera desconocida '" + flag + "'"), p.getMensajeError());
         }
-        assertEquals("open", parse("trade -v -sg OPEN -tf 1h -coins BTCUSDT").getSignalMode());
-        assertTrue(parse("trade -v -signal nunca -tf 1h -coins BTCUSDT").hasErrorSintaxis());
-        assertEquals(null, parse("trade -v -tf 1h -coins BTCUSDT").getSignalMode());
     }
 
     @Test

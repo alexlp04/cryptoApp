@@ -119,6 +119,9 @@ class ApiControlControllerTest {
         String interno = "Error interno: mira los logs";
         return List.of(
                 arguments(new ValidationException("saldo insuficiente"), 400, "saldo insuficiente"),
+                arguments(new ValidationException("Ya hay una estrategia igual sin terminar: la 3 (ACTIVA). "
+                        + "Termínala o usa otra wallet"), 400, "Ya hay una estrategia igual sin terminar: la 3 (ACTIVA). "
+                        + "Termínala o usa otra wallet"),
                 arguments(new IllegalArgumentException("Estrategia no encontrada: X"), 400,
                         "Estrategia no encontrada: X"),
                 arguments(new DataFetchException("sin precio"), 503, "sin precio"),

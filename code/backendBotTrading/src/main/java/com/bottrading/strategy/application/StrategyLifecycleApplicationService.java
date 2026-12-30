@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.bottrading.strategy.application.port.in.StrategyLifecycleUseCase;
@@ -67,33 +68,37 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
 
     /**
      * Crea, persiste y activa financieramente una estrategia. Debe ejecutarse dentro de una
-     * transacción (iniciarTradeRT la abre): si la activación falla no queda ninguna fila CREADA.
+     * transacción (iniciarTradeRT la abre): si la activación falla o ya hay otra igual no queda ni fila ni reserva.
      */
     @SuppressWarnings("java:S107")
     public InstanciaEstrategia crearYActivarEstrategia(
             String nombreEstra, String nombreModelo, String tf, List<String> coins,
             boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, Long usuarioId) {
-        return crearYActivarEstrategia(nombreEstra, nombreModelo, tf, coins, isReal, walletId, risk, capital,
-                InstanciaEstrategia.MODO_SENAL_CIERRE, usuarioId);
-    }
-
-    @SuppressWarnings("java:S107")
-    public InstanciaEstrategia crearYActivarEstrategia(
-            String nombreEstra, String nombreModelo, String tf, List<String> coins,
-            boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, String signalMode,
-            Long usuarioId) {
 
         InstanciaEstrategia instancia = InstanciaEstrategia.inicializar(
                 nombreEstra, nombreModelo, tf, coins, isReal, walletId, risk, capital);
         instancia.setUsuarioId(usuarioId);
-        instancia.setSignalMode(signalMode); // valida el valor antes de persistir nada
         instancia.setReanudarAlArrancar(true);
 
         instancia = instanciaRepo.save(Objects.requireNonNull(instancia, "Instancia no puede ser null"));
         log.info("Estrategia {} creada con ID {}", nombreEstra, instancia.getId());
 
         accountingService.activateStrategy(walletId, instancia.getId(), capital);
+        // Después de activar: la wallet ya está bloqueada y dos altas iguales pasan por aquí de una en una.
+        exigirNoRepetida(instancia);
         return instancia;
+    }
+
+    private void exigirNoRepetida(InstanciaEstrategia nueva) {
+        for (EstadoEstrategia estado : List.of(EstadoEstrategia.ACTIVA, EstadoEstrategia.DETENIDA)) {
+            for (InstanciaEstrategia otra : instanciaRepo.findByWalletAsociadaAndEstado(
+                    nueva.getWalletAsociada(), estado)) {
+                if (!otra.getId().equals(nueva.getId()) && nueva.operaLoMismoQue(otra)) {
+                    throw new ValidationException("Ya hay una estrategia igual sin terminar: la " + otra.getId()
+                            + " (" + estado + "). Termínala o usa otra wallet");
+                }
+            }
+        }
     }
 
     /**
@@ -104,15 +109,17 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
     @SuppressWarnings("java:S107")
     @Override
     public Long iniciarTradeRT(String nombreEstra, String nombreModelo, String tf, List<String> coins,
-            boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, String signalMode,
-            Long usuarioId) {
+            boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, Long usuarioId) {
 
         if (isReal) {
             modoReal.validarAlta(capital, coins); // apagado por defecto
         }
 
-        InstanciaEstrategia instancia = Objects.requireNonNull(tx.execute(status -> crearYActivarEstrategia(
-                nombreEstra, nombreModelo, tf, coins, isReal, walletId, risk, capital, signalMode, usuarioId)));
+        // READ_COMMITTED: con REPEATABLE READ (MySQL) no se vería la estrategia que otra petición acaba de confirmar.
+        TransactionTemplate alta = new TransactionTemplate(Objects.requireNonNull(tx.getTransactionManager()));
+        alta.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        InstanciaEstrategia instancia = Objects.requireNonNull(alta.execute(status -> crearYActivarEstrategia(
+                nombreEstra, nombreModelo, tf, coins, isReal, walletId, risk, capital, usuarioId)));
 
         lanzarRuntime(instancia, coins);
         return instancia.getId();
@@ -130,6 +137,14 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
             log.error("No se pudo lanzar el runtime de la estrategia {}: se deja DETENIDA", instancia.getId(), e);
             cambiarEstado(instancia.getId(), EstadoEstrategia.ACTIVA, EstadoEstrategia.DETENIDA);
             throw e;
+        }
+        // Un 'stop' o 'term' que llegó mientras se preparaba el arranque no encontró proceso que parar.
+        boolean sigueActiva = instanciaRepo.findById(instancia.getId())
+                .map(e -> EstadoEstrategia.ACTIVA == e.getEstado())
+                .orElse(false);
+        if (!sigueActiva) {
+            log.info("La estrategia {} dejó de estar ACTIVA mientras arrancaba: se para el proceso", instancia.getId());
+            runtimeCoordinator.detenerEstrategia(instancia.getId());
         }
     }
 

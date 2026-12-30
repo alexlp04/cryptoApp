@@ -3,7 +3,9 @@ package com.bottrading.strategy.domain;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 import com.bottrading.shared.domain.BaseEntity;
 
@@ -66,16 +68,9 @@ public class InstanciaEstrategia extends BaseEntity {
     @Column(name = "es_real")
     private boolean esReal;
 
-    /** Cuándo evalúa señales el motor RT: "close", "open" o "both". */
-    @Column(name = "signal_mode", nullable = false, length = 10)
-    private String signalMode = MODO_SENAL_CIERRE;
-
     /** Si la aplicación debe reanudarla sola al arrancar: estaba en marcha y no se pausó a mano. */
     @Column(name = "reanudar_al_arrancar", nullable = false)
     private boolean reanudarAlArrancar;
-
-    public static final String MODO_SENAL_CIERRE = "close";
-    public static final java.util.Set<String> MODOS_SENAL = java.util.Set.of("close", "open", "both");
 
 
     public InstanciaEstrategia() {
@@ -104,6 +99,14 @@ public class InstanciaEstrategia extends BaseEntity {
         return instancia;
     }
 
+
+    /** Misma estrategia, modelo y temporalidad con alguna moneda en común. La wallet la compara quien busca. */
+    public boolean operaLoMismoQue(InstanciaEstrategia otra) {
+        return Objects.equals(nombreEstrategia, otra.nombreEstrategia)
+                && Objects.equals(nombreModelo, otra.nombreModelo)
+                && timeframe.equalsIgnoreCase(otra.timeframe)
+                && !Collections.disjoint(simbolos, otra.simbolos);
+    }
 
     public String getNombreEstrategia() {
         return nombreEstrategia;
@@ -199,17 +202,6 @@ public class InstanciaEstrategia extends BaseEntity {
 
     public void setSimbolos(List<String> simbolos) {
         this.simbolos = simbolos;
-    }
-
-    public String getSignalMode() {
-        return signalMode;
-    }
-
-    public void setSignalMode(String signalMode) {
-        if (!MODOS_SENAL.contains(signalMode)) {
-            throw new IllegalArgumentException("Modo de señal inválido: " + signalMode + " (usa close, open o both)");
-        }
-        this.signalMode = signalMode;
     }
 
     public boolean isReanudarAlArrancar() {

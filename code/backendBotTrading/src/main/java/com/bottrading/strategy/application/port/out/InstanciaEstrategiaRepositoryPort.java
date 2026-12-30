@@ -21,6 +21,8 @@ public interface InstanciaEstrategiaRepositoryPort {
 
     List<InstanciaEstrategia> findByUsuarioIdAndEstado(Long usuarioId, EstadoEstrategia estado);
 
+    List<InstanciaEstrategia> findByWalletAsociadaAndEstado(Long walletAsociada, EstadoEstrategia estado);
+
     BigDecimal sumCapitalActivoByWallet(Long walletAsociada);
 
     Optional<InstanciaEstrategia> findById(Long id);
