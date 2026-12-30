@@ -344,6 +344,9 @@ class _ScriptedStrategy(_NeverTradeStrategy):
     capital = 10_000.0
     risk_per_trade = 0.5
 
+    def get_stop_loss(self, entry_price: float, row: dict) -> float:
+        return entry_price * 0.8  # con el tope del 25 %, arriesga el 5 %: dentro del 6 % de riesgo abierto
+
     def __init__(self, buy_at: int = 0, close_below: float | None = None):
         self._buy_at = buy_at
         self._close_below = close_below
@@ -362,7 +365,7 @@ def test_los_costes_restan_rendimiento_en_un_precio_plano():
     preds = np.array([1, 0, 0, 0, 0])
 
     sin_costes = run_backtest_with_predictions(_NeverTradeStrategy(), df, preds, "X", fee_rate=0, slippage=0)
-    con_costes = run_backtest_with_predictions(_NeverTradeStrategy(), df, preds, "X")
+    con_costes = run_backtest_with_predictions(_NeverTradeStrategy(), df, preds, "X", fee_rate=0.001)
 
     assert sin_costes["retorno_total"] == 0
     assert con_costes["retorno_total"] < 0
@@ -502,25 +505,28 @@ def test_el_modo_de_ejecucion_invalido_se_rechaza():
 
 
 def test_si_la_vela_del_relleno_toca_el_stop_se_asume_que_salta():
-    # se llena a 100 (mínimo 40 < 100) y la misma vela baja del stop (50): pesimista, salta el stop
+    # se llena a 100 (mínimo 40 < 100) y la misma vela baja del stop (80): pesimista, salta el stop
     df = _ohlc_df([(100, 100, 100, 100), (100, 101, 40, 90), (90, 90, 90, 90)])
 
     n, stats = run_backtest(_ScriptedStrategy(buy_at=100), df, "X", fee_rate=0, slippage=0, execution="limit")
 
     assert n == 2 and stats["op_perdidas"] == 1
-    assert stats["retorno_total"] == pytest.approx(25 * (50 - 100))
+    assert stats["retorno_total"] == pytest.approx(25 * (80 - 100))
 
 
 # ─── Cortos ───────────────────────────────────────────────────────────────────
 
 class _ShortStrategy(_NeverTradeStrategy):
-    """Corto cuando el close vale `short_at`; lo cubre cuando vale `cover_at`. Stop al doble de distancia."""
+    """Corto cuando el close vale `short_at`; lo cubre cuando vale `cover_at`. Stop un 20 % por encima."""
     capital = 10_000.0
     risk_per_trade = 0.5
     allow_short = True
 
     def __init__(self, short_at: float = 100.0, cover_at: float | None = None):
         self._short_at, self._cover_at = short_at, cover_at
+
+    def get_stop_loss(self, entry_price: float, row: dict) -> float:
+        return entry_price * 0.8
 
     def should_short(self, row: dict) -> bool:
         return row["close"] == self._short_at
@@ -529,7 +535,7 @@ class _ShortStrategy(_NeverTradeStrategy):
         return self._cover_at is not None and row["close"] == self._cover_at
 
     def get_short_stop_loss(self, entry_price: float, row: dict) -> float:
-        return entry_price * 1.5
+        return entry_price * 1.2
 
     def get_short_take_profit(self, entry_price: float, row: dict) -> float:
         return entry_price * 0.5
@@ -554,12 +560,12 @@ def test_un_corto_pierde_lo_que_sube_el_precio_y_paga_costes_en_ambos_lados():
 
 
 def test_el_stop_de_un_corto_salta_con_el_maximo_de_la_vela():
-    df = _ohlc_df([(100, 100, 100, 100), (100, 160, 99, 120), (120, 120, 120, 120)])  # el máximo pasa el stop (150)
+    df = _ohlc_df([(100, 100, 100, 100), (100, 160, 99, 110), (110, 110, 110, 110)])  # el máximo pasa el stop (120)
 
     n, stats = run_backtest(_ShortStrategy(), df, "X", fee_rate=0, slippage=0)
 
     assert n == 2 and stats["op_perdidas"] == 1
-    assert stats["retorno_total"] == pytest.approx(-25 * 50)  # cubre al stop, no al cierre de 120
+    assert stats["retorno_total"] == pytest.approx(-25 * 20)  # cubre al stop, no al cierre de 110
 
 
 def test_el_objetivo_de_un_corto_se_ejecuta_a_su_precio_con_el_minimo():

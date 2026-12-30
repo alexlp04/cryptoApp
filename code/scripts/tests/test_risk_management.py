@@ -8,6 +8,7 @@ from backtest_engine import run_backtest
 from risk_management import (
     MAX_POSITION_FRACTION,
     PositionTracker,
+    exceeds_open_risk,
     position_size,
     risk_amount,
     valid_stop,
@@ -295,3 +296,22 @@ def test_sync_sin_hora_de_stop_no_borra_la_apuntada():
     tracker.sync(None, None)
 
     assert _bloquea(tracker, 1)
+
+
+# ── Cartera: dinero libre y riesgo abierto ───────────────────────────────────
+
+def test_el_nocional_no_supera_el_dinero_libre():
+    # por riesgo serían 100 unidades y por el tope 25; solo quedan 500 libres
+    assert position_size(10_000, 0.05, 100.0, 95.0, available=500.0) == pytest.approx(5.0)
+    assert position_size(10_000, 0.05, 100.0, 95.0, available=0.0) == 0.0
+    assert position_size(10_000, 0.05, 100.0, 95.0, available=-3.0) == 0.0
+
+
+def test_tres_riesgos_del_2_por_ciento_caben_justo_en_el_6():
+    tres = 0.0
+    for _ in range(2):
+        tres += 10_000 * 0.02
+
+    assert not exceeds_open_risk(10_000, tres, 10_000 * 0.02)
+    assert not exceeds_open_risk(10_000, 10_000 * 0.04, 10_000 * 0.02 + 1e-10)
+    assert exceeds_open_risk(10_000, 10_000 * 0.06, 1.0)

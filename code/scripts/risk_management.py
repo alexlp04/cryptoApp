@@ -33,22 +33,32 @@ def position_size(
     stop_price: float,
     max_position_fraction: float = MAX_POSITION_FRACTION,
     short: bool = False,
+    available: float | None = None,
 ) -> float:
     """Unidades a operar: las que pierden equity*risk_fraction si salta el stop, con el tope por posición.
 
     Un corto se dimensiona igual (el tope es sobre el nocional); no hay apalancamiento.
+    available: dinero que no está en otras posiciones; el nocional tampoco lo supera.
     Devuelve 0.0 si algún dato no permite dimensionar (equity o entrada no positivos, stop inválido).
     """
     if equity <= 0 or entry_price <= 0 or not valid_stop(entry_price, stop_price, short):
         return 0.0
     by_risk = equity * risk_fraction / abs(entry_price - stop_price)
-    by_cap = equity * max_position_fraction / entry_price
-    return min(by_risk, by_cap)
+    cap = equity * max_position_fraction
+    if available is not None:
+        cap = min(cap, max(available, 0.0))
+    return min(by_risk, cap / entry_price)
 
 
 def risk_amount(units: float, entry_price: float, stop_price: float) -> float:
     """Dinero que se pierde si salta el stop (sin comisiones)."""
     return units * abs(entry_price - stop_price)
+
+
+def exceeds_open_risk(equity: float, open_risk: float, new_risk: float) -> bool:
+    """¿Abrir dejaría más riesgo abierto que MAX_OPEN_RISK_FRACTION del equity? (RiskRules.superaRiesgoAbierto)."""
+    # La tolerancia es para que tres riesgos del 2 % quepan en el 6 %: en coma flotante la suma puede pasarse.
+    return open_risk + new_risk > equity * MAX_OPEN_RISK_FRACTION * (1 + 1e-9)
 
 
 def strategy_levels(strategy, entry_price: float, row, short: bool = False) -> tuple[float, float] | None:

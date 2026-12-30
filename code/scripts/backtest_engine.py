@@ -10,25 +10,34 @@ Funciones públicas:
   - guardar_trade_a_csv(carpeta, symbol, timeframe, trade) -> None
   - run_backtest(strategy, df, symbol, carpeta, timeframe, escribir_trades) -> tuple
   - run_backtest_with_predictions(strategy, df, predictions, symbol) -> dict
+  - run_portfolio(strategy, monedas, fee_rate, slippage) -> dict: varias monedas con un solo capital, como en vivo
+  - moneda_clasica / moneda_con_predicciones -> Moneda: lo que se le pasa a run_portfolio
 """
 from __future__ import annotations
 
 import contextlib
 import csv
+import heapq
 import logging
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import groupby
+from operator import itemgetter
 from typing import Any
 
 import numpy as np
 import pandas as pd
+from backtest_report import equity_metrics, informe_cartera
 from model_loader import NEUTRAL
 from risk_management import (
+    exceeds_open_risk,
     position_size,
     protective_exit_long,
     protective_exit_short,
+    risk_amount,
     strategy_levels,
     valid_stop,
 )
@@ -52,16 +61,15 @@ logger = logging.getLogger(__name__)
 DEFAULT_CAPITAL: float = 10_000.0
 _DEFAULT_RISK: float = 0.02
 
-# Costes de ejecución por defecto (Binance spot: 0,1 % de comisión por lado y 0,05 % de slippage).
+# Costes de ejecución por defecto (Bit2Me a mercado: 0,6 % de comisión por lado; y 0,05 % de slippage).
 # Sin ellos el backtest sobrestima el rendimiento, sobre todo en timeframes cortos.
-DEFAULT_FEE_RATE: float = 0.001
+DEFAULT_FEE_RATE: float = 0.006
 DEFAULT_SLIPPAGE: float = 0.0005
 #: Cómo se ejecutan las señales de la estrategia: a mercado (llena al cierre con slippage) u orden límite
 #: (llena solo si el precio la atraviesa en la vela siguiente, sin slippage). Stops siempre a mercado.
 EXECUTION_MODES: tuple[str, ...] = ("market", "limit")
 #: profit_factor cuando no hay pérdidas (inf no se serializa bien en JSON/CSV).
 PROFIT_FACTOR_CAP: float = 999.0
-_MS_PER_YEAR: float = 365 * 24 * 3600 * 1000
 
 # Vocabulario del campo 'resultado' del CSV de stats. Este modulo es la fuente de
 # verdad: el paper trading en vivo (PaperTradingService) escribe en el mismo fichero
@@ -118,206 +126,348 @@ def guardar_trade_a_csv(carpeta_estrategia: str, symbol: str, timeframe: str, tr
 
 
 # =============================================================================
-# BUCLE ÚNICO DE SIMULACIÓN
+# SIMULACIÓN: UN SOLO BUCLE PARA UNA MONEDA O VARIAS
 # =============================================================================
+
+#: Señal de entrada: (índice de la vela, fila como dict si se pide) -> bool. La de salida recibe además la entrada.
+EntrySignal = Callable[[int, Callable[[], dict]], bool]
+ExitSignal = Callable[[int, Callable[[], dict], float], bool]
+
+
+@dataclass
+class Moneda:
+    """Una moneda a simular: sus velas ya enriquecidas con indicadores y sus señales."""
+    symbol: str
+    df: pd.DataFrame
+    entry_signal: EntrySignal
+    exit_signal: ExitSignal
+    short_entry_signal: EntrySignal | None = None
+    short_exit_signal: ExitSignal | None = None
+
+
+class _EstadoMoneda:
+    """Lo que una moneda lleva durante la simulación: vela actual, posición, órdenes pendientes y resultados."""
+
+    def __init__(self, moneda: Moneda, capital: float):
+        self.moneda = moneda
+        self.symbol = moneda.symbol
+        df = moneda.df
+        self.cols = df.columns.tolist()
+        self.close_idx = self.cols.index("close")
+        self.ts_idx = self.cols.index("timestamp") if "timestamp" in self.cols else None
+        self.ohl_idx = ([self.cols.index(c) for c in ("open", "high", "low")]
+                        if {"open", "high", "low"} <= set(self.cols) else None)
+        self.shorts = moneda.short_entry_signal is not None and moneda.short_exit_signal is not None
+        self.ultima = len(df) - 1
+
+        self.i = 0  # vela actual
+        self.vals: tuple = ()
+        # En qué vela pasó cada cosa por última vez: así no hay nada que reiniciar en cada vela.
+        self.filled_i = self.stopped_i = self.closed_i = -1
+
+        self.in_position = False
+        self.short = False  # lado de la posición abierta
+        self.entry_price = self.entry_fill = self.size = self.stop_price = self.take_profit = 0.0
+        self.notional = self.risk = 0.0
+        self.unrealized = 0.0
+        self.pending_buy: tuple[float, tuple[float, float]] | None = None  # (precio límite, (stop, objetivo))
+        self.pending_sell: float | None = None
+
+        self.capital = capital  # su propia curva: el capital inicial más lo que ella gana o pierde
+        self.capital_history = [capital]
+        self.equity: list[float] = []
+        self.trade_count = self.op_ganadas = self.op_perdidas = 0
+        self.pos_pnl = self.neg_pnl = 0.0
+        self.skipped_no_stop = self.missed_entries = 0
+
+    def velas(self) -> Iterator[tuple]:
+        """Tuplas planas: sin dict por vela salvo que una señal lo pida."""
+        return self.moneda.df.itertuples(index=False, name=None)
+
+    @property
+    def price(self) -> float:
+        """Cierre de la vela actual (o de la última, si hoy esta moneda no tiene)."""
+        return float(self.vals[self.close_idx])
+
+    @property
+    def timestamp(self) -> int:
+        return int(self.vals[self.ts_idx]) if self.ts_idx is not None else 0
+
+    def rango(self) -> tuple[float, float, float]:
+        """(apertura, máximo, mínimo) de la vela actual; sin esas columnas, el cierre."""
+        if self.ohl_idx is None:
+            return self.price, self.price, self.price
+        o, h, low = self.ohl_idx
+        return float(self.vals[o]), float(self.vals[h]), float(self.vals[low])
+
+    def row(self) -> dict:
+        return dict(zip(self.cols, self.vals, strict=True))
+
+    def valorar(self, slippage: float) -> None:
+        """Lo no realizado de la posición abierta al cierre de esta vela."""
+        close = float(self.vals[self.close_idx])  # sin la propiedad price: corre en cada vela con posición
+        if self.short:
+            self.unrealized = self.size * (self.entry_fill - close * (1 + slippage))
+        else:
+            self.unrealized = self.size * (close * (1 - slippage) - self.entry_fill)
+
+
+class _Cartera:
+    """El dinero que comparten las monedas y las reglas para gastarlo (las de PaperTradingService y RiskRules)."""
+
+    def __init__(self, strategy, monedas: list[Moneda], fee_rate: float, slippage: float, limit: bool,
+                 on_trade: Callable[..., None] | None):
+        self.strategy = strategy
+        self.fee_rate, self.slippage, self.limit, self.on_trade = fee_rate, slippage, limit, on_trade
+        self.inicial = float(getattr(strategy, "capital", DEFAULT_CAPITAL))
+        self.capital = self.inicial  # más lo ya cerrado; lo no realizado no cuenta para dimensionar
+        self.risk_per_trade = float(getattr(strategy, "risk_per_trade", _DEFAULT_RISK))
+        self.estados = [_EstadoMoneda(m, self.inicial) for m in monedas]
+        self.operaciones: list[tuple[int, float]] = []  # (timestamp de cierre, comisiones pagadas)
+        self.instantes: list[int] = []
+        self.curva: list[float] = []
+        self.rechazadas_riesgo = self.rechazadas_capital = 0
+
+    def abrir(self, m: _EstadoMoneda, fill: float, levels: tuple[float, float], reference: float,
+              is_short: bool = False) -> bool:
+        """Abre si el stop, el dinero libre y el riesgo abierto lo permiten; reference es el precio del trade."""
+        stop, take_profit = levels
+        if not valid_stop(fill, stop, is_short):  # p. ej. un hueco dejó el precio por debajo del stop
+            m.skipped_no_stop += 1
+            return False
+        ocupado = riesgo_abierto = 0.0
+        for e in self.estados:
+            if e.in_position:
+                ocupado += e.notional
+                riesgo_abierto += e.risk
+        libre = self.capital - ocupado
+        if libre <= self.capital * 1e-9:  # restos del redondeo: en Java (BigDecimal) serían cero
+            libre = 0.0
+        size = position_size(self.capital, self.risk_per_trade, fill, stop, short=is_short, available=libre)
+        if size <= 0:
+            self.rechazadas_capital += 1
+            return False
+        risk = risk_amount(size, fill, stop)
+        if exceeds_open_risk(self.capital, riesgo_abierto, risk):
+            self.rechazadas_riesgo += 1
+            return False
+
+        m.in_position, m.short = True, is_short
+        m.size, m.entry_fill, m.entry_price = size, fill, reference
+        m.stop_price, m.take_profit = stop, take_profit
+        m.notional, m.risk = size * fill, risk
+        m.trade_count += 1
+        if self.on_trade:
+            self.on_trade(m.symbol, "SHORT" if is_short else "BUY", reference, m.timestamp, None, None)
+        return True
+
+    def cerrar(self, m: _EstadoMoneda, price: float, slip: float) -> None:
+        exit_fill = price * (1 + slip) if m.short else price * (1 - slip)
+        fee = self.fee_rate * m.size * (m.entry_fill + exit_fill)
+        # Un corto gana lo que baja el precio: el mismo cierre con entrada y salida intercambiadas.
+        entry_leg, exit_leg = (exit_fill, m.entry_fill) if m.short else (m.entry_fill, exit_fill)
+        pnl = m.size * (exit_leg - entry_leg) - fee
+        self.capital += pnl
+        m.capital += pnl
+        if pnl > 0:
+            m.op_ganadas += 1
+            m.pos_pnl += pnl
+        elif pnl < 0:
+            m.op_perdidas += 1
+            m.neg_pnl += -pnl
+        m.in_position, m.closed_i = False, m.i
+        m.unrealized = 0.0
+        m.trade_count += 1
+        m.capital_history.append(m.capital)
+        self.operaciones.append((m.timestamp, fee))
+        if self.on_trade:
+            self.on_trade(m.symbol, "COVER" if m.short else "SELL", price, m.timestamp, pnl, self.capital)
+
+    def ordenes_en_mercado(self, m: _EstadoMoneda) -> None:
+        """Lo que ocurre dentro de la vela: la orden límite pendiente, el stop, el objetivo y la venta límite."""
+        open_, high, low = m.rango()
+        if m.pending_buy is not None:  # la orden dejada en la vela anterior se llena, o caduca, en esta
+            limit_price, levels = m.pending_buy
+            m.pending_buy = None
+            if low < limit_price:
+                fill = min(open_, limit_price)  # un hueco a la baja mejora el precio
+                if self.abrir(m, fill, levels, fill):
+                    m.filled_i = m.i
+            else:
+                m.missed_entries += 1
+
+        if not m.in_position:
+            return
+        # Stop y objetivo son órdenes que viven en el mercado: se evalúan con el rango de la vela,
+        # no solo con su cierre.
+        hit = None
+        if m.ohl_idx is not None:
+            protect = protective_exit_short if m.short else protective_exit_long
+            hit = protect(open_, high, low, m.stop_price, m.take_profit)
+        if hit is not None:
+            m.stopped_i = m.i
+            m.pending_sell = None
+            self.cerrar(m, hit[0], self.slippage if hit[1] else 0.0)
+        elif m.filled_i != m.i and m.pending_sell is not None:
+            sell_at, m.pending_sell = m.pending_sell, None
+            if high > sell_at:
+                self.cerrar(m, max(open_, sell_at), 0.0)
+
+    def decidir(self, m: _EstadoMoneda) -> None:
+        """Lo que la estrategia decide al cierre de la vela: primero salir y después entrar."""
+        moneda = m.moneda
+        # la vela del relleno no evalúa salidas por señal: acaba de entrar
+        if m.in_position and m.filled_i != m.i:
+            leaving = moneda.short_exit_signal if m.short else moneda.exit_signal
+            if leaving is not None and leaving(m.i, m.row, m.entry_price):
+                if self.limit:  # shortcut: should_close también va como límite pasivo; separarlo si una estrategia lo usa de stop
+                    m.pending_sell = m.price
+                else:
+                    self.cerrar(m, m.price, self.slippage)
+
+        # Tras un stop no se reentra en la misma vela; tras una salida por señal solo si hay cortos (giro).
+        if m.in_position or m.stopped_i == m.i or (m.closed_i == m.i and not m.shorts):
+            return
+        if moneda.entry_signal(m.i, m.row):
+            is_short = False
+        elif moneda.short_entry_signal is not None and moneda.short_entry_signal(m.i, m.row):
+            is_short = True
+        else:
+            return
+        levels = strategy_levels(self.strategy, m.price, m.row(), short=is_short)
+        if levels is None:
+            m.skipped_no_stop += 1
+        elif self.limit:
+            m.pending_buy = (m.price, levels)  # strategy_levels ya validó el stop contra este precio
+        else:
+            fill = m.price * (1 - self.slippage) if is_short else m.price * (1 + self.slippage)
+            self.abrir(m, fill, levels, m.price, is_short)
+
+    def stats(self, m: _EstadoMoneda) -> dict[str, Any]:
+        timestamps = m.moneda.df["timestamp"].to_numpy() if "timestamp" in m.cols else None
+        return _calculate_backtest_stats(
+            self.strategy, m.capital, m.capital_history, 0.0,  # la caída sale de la curva por vela
+            m.moneda.df, m.symbol, m.trade_count, m.op_ganadas, m.op_perdidas, m.pos_pnl, m.neg_pnl,
+            equity=np.asarray(m.equity, dtype=float), timestamps=timestamps,
+        )
+
+
+def _instantes(estados: list[_EstadoMoneda]) -> Iterator[list[_EstadoMoneda]]:
+    """Por cada instante, en orden: las monedas que tienen vela en él (ya cargada), en el orden pedido."""
+    if len(estados) == 1:  # sin mezclar ni agrupar: es el caso del entrenamiento y la optimización, y se nota
+        solo = estados[0]
+        presentes = [solo]
+        for i, vals in enumerate(solo.velas()):
+            solo.i, solo.vals = i, vals
+            yield presentes
+        return
+
+    def velas(orden: int, m: _EstadoMoneda) -> Iterator[tuple[int, int, int, tuple]]:
+        for i, vals in enumerate(m.velas()):
+            yield (int(vals[m.ts_idx]) if m.ts_idx is not None else i), orden, i, vals  # sin fechas, por orden
+
+    mezcladas = heapq.merge(*(velas(orden, m) for orden, m in enumerate(estados)))
+    for _, grupo in groupby(mezcladas, key=itemgetter(0)):
+        presentes = []
+        for _, orden, i, vals in grupo:
+            m = estados[orden]
+            m.i, m.vals = i, vals
+            presentes.append(m)
+        yield presentes
+
 
 def _simulate(
     strategy,
-    df: pd.DataFrame,
-    symbol: str,
-    entry_signal: Callable[[int, Callable[[], dict]], bool],
-    exit_signal: Callable[[int, Callable[[], dict], float], bool],
+    monedas: list[Moneda],
     fee_rate: float,
     slippage: float,
-    on_trade: Callable[[str, float, int, float | None, float | None], None] | None = None,
     execution: str = "market",
-    short_entry_signal: Callable[[int, Callable[[], dict]], bool] | None = None,
-    short_exit_signal: Callable[[int, Callable[[], dict], float], bool] | None = None,
-) -> tuple[int, dict[str, Any]]:
+    on_trade: Callable[..., None] | None = None,
+    con_curva: bool = False,
+) -> _Cartera:
     """
-    Simula longs (y cortos si se dan short_entry_signal y short_exit_signal) sobre df con las señales dadas. Es el único bucle de backtesting:
-    el modo clásico y el modo IA solo difieren en entry_signal / exit_signal, así que
-    comparten costes, cierre de la posición final y métricas.
+    Simula longs (y cortos si la moneda trae sus señales) con un solo capital. Es el único bucle de backtesting:
+    el modo clásico y el modo IA solo difieren en las señales, y una moneda sola es una cartera de una.
 
-    Las señales reciben un callable que materializa la fila como dict solo si lo piden
-    (el modo IA no lo necesita mientras está fuera de posición).
+    En cada instante, dos pasadas en el orden de `monedas`: primero lo que vive en el mercado (orden límite, stop,
+    objetivo) y después las decisiones al cierre (salida y entrada). Así un stop libera dinero y riesgo antes
+    de las compras. A la moneda que se le acaban las velas se le cierra la posición a su último precio.
 
     execution="limit": la señal deja una orden límite al precio de cierre que vive una sola vela. Una compra
     se llena si el mínimo de la vela siguiente baja de ese precio, y una venta si el máximo lo supera (estricto:
     tocarlo no basta, no se sabe la posición en la cola). Si no se llena, caduca y la estrategia decide otra vez.
     Es el sesgo de selección real de una orden pasiva: se llena sobre todo cuando el precio va en tu contra.
+
+    on_trade(symbol, side, price, timestamp, pnl, capital_de_la_cartera).
+    con_curva: anotar la curva conjunta (solo la usa el informe de cartera).
     """
     if execution not in EXECUTION_MODES:
         raise ValueError(f"execution inválido: {execution!r} (usa {', '.join(EXECUTION_MODES)})")
     limit = execution == "limit"
-    shorts = short_entry_signal is not None and short_exit_signal is not None
-    if limit and shorts:
+    if limit and any(m.short_entry_signal is not None for m in monedas):
         raise ValueError("execution='limit' no admite cortos: usa 'market'")
-    capital = float(getattr(strategy, "capital", DEFAULT_CAPITAL))
-    risk_per_trade = float(getattr(strategy, "risk_per_trade", _DEFAULT_RISK))
-    capital_history = [capital]
-    equity: list[float] = []
-    cols = df.columns.tolist()
-    close_idx = cols.index("close")
-    ts_idx = cols.index("timestamp") if "timestamp" in cols else None
-    ohl_idx = [cols.index(c) for c in ("open", "high", "low")] if {"open", "high", "low"} <= set(cols) else None
-    skipped_no_stop = 0
-    stop_price = take_profit = 0.0
-    in_position = False
-    short = False  # lado de la posición abierta
-    entry_price = size = 0.0
-    entry_fill = 0.0
-    peak_capital = capital
-    max_drawdown = 0.0
-    trade_count = 0
-    op_ganadas = op_perdidas = 0
-    pos_pnl = neg_pnl = 0.0
-    price = 0.0
-    timestamp = 0
-    pending_buy: tuple[float, tuple[float, float]] | None = None  # (precio límite, (stop, objetivo))
-    pending_sell: float | None = None
-    missed_entries = 0
+    cartera = _Cartera(strategy, monedas, fee_rate, slippage, limit, on_trade)
+    estados = cartera.estados
 
-    def open_position(fill: float, levels: tuple[float, float], reference: float, timestamp: int,
-                      is_short: bool = False) -> bool:
-        """Abre la posición si el stop permite dimensionarla; reference es el precio que se registra en el trade."""
-        nonlocal size, in_position, short, entry_fill, entry_price, stop_price, take_profit, trade_count
-        size = position_size(capital, risk_per_trade, fill, levels[0], short=is_short)
-        if size <= 0:
-            return False
-        in_position, short = True, is_short
-        entry_fill, entry_price = fill, reference
-        stop_price, take_profit = levels
-        trade_count += 1
-        if on_trade:
-            on_trade("SHORT" if is_short else "BUY", reference, timestamp, None, None)
-        return True
+    for presentes in _instantes(estados):
+        for m in presentes:
+            if m.in_position or m.pending_buy is not None:
+                cartera.ordenes_en_mercado(m)
+        for m in presentes:
+            cartera.decidir(m)
+            if m.in_position:
+                if m.i == m.ultima:  # se le acaban las velas: cierra y libera el dinero
+                    cartera.cerrar(m, m.price, slippage)
+                else:
+                    m.valorar(slippage)
+            m.equity.append(m.capital + m.unrealized)
 
-    def close_position(price: float, timestamp: int, slip: float = slippage) -> None:
-        nonlocal capital, op_ganadas, op_perdidas, pos_pnl, neg_pnl, peak_capital, max_drawdown
-        nonlocal trade_count, in_position
-        exit_fill = price * (1 + slip) if short else price * (1 - slip)
-        fee = fee_rate * size * (entry_fill + exit_fill)
-        # Un corto gana lo que baja el precio: el mismo cierre con entrada y salida intercambiadas.
-        entry_leg, exit_leg = (exit_fill, entry_fill) if short else (entry_fill, exit_fill)
-        pnl = size * (exit_leg - entry_leg) - fee
-        capital += pnl
-        peak_capital = max(peak_capital, capital)
-        max_drawdown = max(max_drawdown, peak_capital - capital)
-        if pnl > 0:
-            op_ganadas += 1
-            pos_pnl += pnl
-        elif pnl < 0:
-            op_perdidas += 1
-            neg_pnl += -pnl
-        in_position = False
-        trade_count += 1
-        capital_history.append(capital)
-        if on_trade:
-            on_trade("COVER" if short else "SELL", price, timestamp, pnl, capital)
+        if con_curva:
+            total = cartera.capital
+            for m in estados:  # la que hoy no tiene vela conserva lo de su último precio
+                total += m.unrealized
+            cartera.instantes.append(presentes[0].timestamp)
+            cartera.curva.append(total)
 
-    # tuplas planas: sin renombrado de columnas y sin dict por vela salvo que se pida
-    for i, vals in enumerate(df.itertuples(index=False, name=None)):
-        def row(vals=vals) -> dict:
-            return dict(zip(cols, vals, strict=True))
-
-        price = float(vals[close_idx])
-        timestamp = int(vals[ts_idx]) if ts_idx is not None else 0
-        open_ = float(vals[ohl_idx[0]]) if ohl_idx is not None else price
-        high = float(vals[ohl_idx[1]]) if ohl_idx is not None else price
-        low = float(vals[ohl_idx[2]]) if ohl_idx is not None else price
-
-        filled_now = False
-        if pending_buy is not None:  # la orden dejada en la vela anterior se llena, o caduca, en esta
-            limit_price, levels = pending_buy
-            pending_buy = None
-            if low < limit_price:
-                fill = min(open_, limit_price)  # un hueco a la baja mejora el precio
-                filled_now = open_position(fill, levels, fill, timestamp)
-                if not filled_now:  # el hueco dejó el precio por debajo del stop: ya no se puede acotar el riesgo
-                    skipped_no_stop += 1
-            else:
-                missed_entries += 1
-
-        closed_before = len(capital_history)
-        stopped = False
-        if in_position:
-            # Stop y objetivo son órdenes que viven en el mercado: se evalúan con el rango de la vela,
-            # no solo con su cierre. La señal de la estrategia se evalúa al cierre, como antes.
-            hit = None
-            if ohl_idx is not None:
-                protect = protective_exit_short if short else protective_exit_long
-                hit = protect(open_, high, low, stop_price, take_profit)
-            if hit is not None:
-                stopped = True
-                pending_sell = None
-                close_position(hit[0], timestamp, slippage if hit[1] else 0.0)
-            elif not filled_now:  # la vela del relleno no evalúa salidas por señal: acaba de entrar
-                if pending_sell is not None:
-                    sell_at, pending_sell = pending_sell, None
-                    if high > sell_at:
-                        close_position(max(open_, sell_at), timestamp, 0.0)
-                leaving = short_exit_signal if short else exit_signal
-                if in_position and leaving is not None and leaving(i, row, entry_price):
-                    if limit:  # shortcut: should_close también va como límite pasivo; separarlo si una estrategia lo usa de stop
-                        pending_sell = price
-                    else:
-                        close_position(price, timestamp)
-
-        # Tras un stop no se reentra en la misma vela; tras una salida por señal solo si hay cortos (giro).
-        if not in_position and not stopped and (shorts or len(capital_history) == closed_before):
-            if entry_signal(i, row):
-                new_levels = strategy_levels(strategy, price, row())
-                if limit:
-                    if new_levels and valid_stop(price, new_levels[0]):
-                        pending_buy = (price, new_levels)
-                    else:
-                        skipped_no_stop += 1
-                elif not (new_levels and open_position(price * (1 + slippage), new_levels, price, timestamp)):
-                    skipped_no_stop += 1
-            elif short_entry_signal is not None and short_entry_signal(i, row):
-                new_levels = strategy_levels(strategy, price, row(), short=True)
-                if not (new_levels and open_position(price * (1 - slippage), new_levels, price, timestamp, is_short=True)):
-                    skipped_no_stop += 1
-
-        if not in_position:
-            mark = capital
-        elif short:
-            mark = capital + size * (entry_fill - price * (1 + slippage))
-        else:
-            mark = capital + size * (price * (1 - slippage) - entry_fill)
-        equity.append(mark)
-
-    if missed_entries:
-        logger.info("%s: %d órdenes límite de compra caducaron sin llenarse", symbol, missed_entries)
-    if skipped_no_stop:
-        logger.warning("%s: %d señales de compra descartadas porque la estrategia no dio un stop válido "
-                       "(por debajo de la entrada): sin stop no se puede dimensionar el riesgo",
-                       symbol, skipped_no_stop)
-
-    # Posición abierta al terminar: se cierra al último close (mismo criterio en ambos modos)
-    if in_position and len(df) > 0:
-        close_position(price, timestamp)
-        equity[-1] = capital
-
-    timestamps = df["timestamp"].to_numpy() if "timestamp" in df.columns else None
-    stats = _calculate_backtest_stats(
-        strategy, capital, capital_history, max_drawdown,
-        df, symbol, trade_count, op_ganadas, op_perdidas, pos_pnl, neg_pnl,
-        equity=np.asarray(equity, dtype=float), timestamps=timestamps,
-    )
-    return trade_count, stats
+    for m in estados:
+        if m.missed_entries:
+            logger.info("%s: %d órdenes límite de compra caducaron sin llenarse", m.symbol, m.missed_entries)
+        if m.skipped_no_stop:
+            logger.warning("%s: %d señales de compra descartadas porque la estrategia no dio un stop válido "
+                           "(por debajo de la entrada): sin stop no se puede dimensionar el riesgo",
+                           m.symbol, m.skipped_no_stop)
+    if cartera.rechazadas_riesgo or cartera.rechazadas_capital:
+        logger.info("Compras rechazadas: %d por riesgo abierto y %d por falta de dinero libre",
+                    cartera.rechazadas_riesgo, cartera.rechazadas_capital)
+    return cartera
 
 
 # =============================================================================
 # MOTOR DE BACKTESTING (versión completa con señales de estrategia)
 # =============================================================================
 
-def _short_signals(strategy, entry, exit_) -> dict[str, Any]:
-    """Señales de cortos para _simulate, solo si la estrategia los permite (allow_short)."""
-    if not getattr(strategy, "allow_short", False):
-        return {}
-    return {"short_entry_signal": entry, "short_exit_signal": exit_}
+def moneda_clasica(strategy, symbol: str, df: pd.DataFrame) -> Moneda:
+    """Moneda con las señales de la estrategia. df ya enriquecido con populate_indicators."""
+    moneda = Moneda(
+        symbol, df,
+        entry_signal=lambda i, row: bool(strategy.should_buy(row())),
+        exit_signal=lambda i, row, entry: bool(
+            strategy.should_sell(row()) or strategy.should_close(row(), entry)),
+    )
+    if getattr(strategy, "allow_short", False):
+        moneda.short_entry_signal = lambda i, row: bool(strategy.should_short(row()))
+        moneda.short_exit_signal = lambda i, row, entry: bool(strategy.should_cover(row()))
+    return moneda
+
+
+def registro_csv(carpeta_estrategia: str, timeframe: str) -> Callable[..., None]:
+    """on_trade que escribe cada operación en el CSV de su moneda."""
+    def on_trade(symbol: str, side: str, price: float, timestamp: int, pnl: float | None, cap: float | None) -> None:
+        trade: dict[str, Any] = {"symbol": symbol, "side": side, "price": price, "timestamp": timestamp}
+        if pnl is not None:
+            trade.update(pnl=pnl, capital=cap)
+        guardar_trade_a_csv(carpeta_estrategia, symbol, timeframe, trade)
+    return on_trade
 
 
 def run_backtest(
@@ -341,38 +491,55 @@ def run_backtest(
     misma a mercado que con orden límite (Binance spot cobra igual a maker y a taker).
     execution: "market" o "limit" (ver _simulate).
 
+    Es la cartera de una sola moneda.
+
     Devuelve: (trade_count, stats_dict)
     """
     if df is None or df.empty:
         return 0, _generate_empty_stats(symbol, strategy)
 
     df = strategy.populate_indicators(df)
-
-    def on_trade(side: str, price: float, timestamp: int, pnl: float | None, cap: float | None) -> None:
-        if not (escribir_trades and carpeta_estrategia and timeframe):
-            return
-        trade: dict[str, Any] = {"symbol": symbol, "side": side, "price": price, "timestamp": timestamp}
-        if pnl is not None:
-            trade.update(pnl=pnl, capital=cap)
-        guardar_trade_a_csv(carpeta_estrategia, symbol, timeframe, trade)
-
-    return _simulate(
-        strategy, df, symbol,
-        entry_signal=lambda i, row: bool(strategy.should_buy(row())),
-        exit_signal=lambda i, row, entry: bool(
-            strategy.should_sell(row()) or strategy.should_close(row(), entry)),
-        fee_rate=fee_rate, slippage=slippage, on_trade=on_trade, execution=execution,
-        **_short_signals(
-            strategy,
-            lambda i, row: bool(strategy.should_short(row())),
-            lambda i, row, entry: bool(strategy.should_cover(row())),
-        ),
-    )
+    on_trade = None
+    if escribir_trades and carpeta_estrategia and timeframe:
+        on_trade = registro_csv(carpeta_estrategia, timeframe)
+    cartera = _simulate(strategy, [moneda_clasica(strategy, symbol, df)], fee_rate, slippage, execution, on_trade)
+    estado = cartera.estados[0]
+    return estado.trade_count, cartera.stats(estado)
 
 
 # =============================================================================
 # MOTOR DE BACKTESTING CON PREDICCIONES ML
 # =============================================================================
+
+def moneda_con_predicciones(
+    strategy, symbol: str, df: pd.DataFrame, predictions: np.ndarray, hold_on_neutral: bool = False,
+) -> Moneda:
+    """Moneda con las señales de un modelo (ver run_backtest_with_predictions)."""
+    n_predictions = len(predictions)
+    n_rows = len(df)
+    if n_predictions != n_rows:
+        logger.warning(
+            "Longitud de predictions (%d) != filas de df (%d) para %s. "
+            "Se recortará al mínimo.",
+            n_predictions, n_rows, symbol,
+        )
+        min_len = min(n_predictions, n_rows)
+        predictions = predictions[:min_len]
+        df = df.iloc[:min_len].copy()
+
+    preds = np.asarray(predictions).astype(int)
+    # NEUTRAL (la banda neutra de una sigmoide) no entra ni cierra, como en engine_ai_rt.
+    long_exit = (lambda i: preds[i] == -1) if hold_on_neutral else (lambda i: preds[i] not in (1, NEUTRAL))
+    short_exit = (lambda i: preds[i] == 1) if hold_on_neutral else (lambda i: preds[i] != -1)
+    moneda = Moneda(
+        symbol, df,
+        entry_signal=lambda i, row: preds[i] == 1,
+        exit_signal=lambda i, row, entry: bool(long_exit(i) or strategy.should_close(row(), entry)),
+    )
+    if getattr(strategy, "allow_short", False):
+        moneda.short_entry_signal = lambda i, row: preds[i] == -1
+        moneda.short_exit_signal = lambda i, row, entry: bool(short_exit(i))
+    return moneda
 
 def run_backtest_with_predictions(
     strategy,
@@ -415,62 +582,52 @@ def run_backtest_with_predictions(
     if df is None or df.empty:
         return _generate_empty_stats(symbol, strategy)
 
-    n_predictions = len(predictions)
-    n_rows = len(df)
-    if n_predictions != n_rows:
-        logger.warning(
-            "Longitud de predictions (%d) != filas de df (%d) para %s. "
-            "Se recortará al mínimo.",
-            n_predictions, n_rows, symbol,
-        )
-        min_len = min(n_predictions, n_rows)
-        predictions = predictions[:min_len]
-        df = df.iloc[:min_len].copy()
+    moneda = moneda_con_predicciones(strategy, symbol, df, predictions, hold_on_neutral)
+    # la de una sola moneda no lleva el símbolo en on_trade
+    registrar = (lambda _symbol, *trade: on_trade(*trade)) if on_trade else None
+    cartera = _simulate(strategy, [moneda], fee_rate, slippage, execution, registrar)
+    return cartera.stats(cartera.estados[0])
 
-    preds = np.asarray(predictions).astype(int)
-    # NEUTRAL (la banda neutra de una sigmoide) no entra ni cierra, como en engine_ai_rt.
-    long_exit = (lambda i: preds[i] == -1) if hold_on_neutral else (lambda i: preds[i] not in (1, NEUTRAL))
-    short_exit = (lambda i: preds[i] == 1) if hold_on_neutral else (lambda i: preds[i] != -1)
-    _, stats = _simulate(
-        strategy, df, symbol,
-        entry_signal=lambda i, row: preds[i] == 1,
-        exit_signal=lambda i, row, entry: bool(long_exit(i) or strategy.should_close(row(), entry)),
-        fee_rate=fee_rate, slippage=slippage, execution=execution, on_trade=on_trade,
-        **_short_signals(strategy, lambda i, row: preds[i] == -1, lambda i, row, entry: bool(short_exit(i))),
+
+# =============================================================================
+# VARIAS MONEDAS CON UN SOLO CAPITAL
+# =============================================================================
+
+def run_portfolio(
+    strategy,
+    monedas: list[Moneda],
+    fee_rate: float,
+    slippage: float,
+    execution: str = "market",
+    on_trade: Callable[..., None] | None = None,
+) -> dict[str, Any]:
+    """
+    Simula las monedas juntas, con un solo capital y los límites de riesgo del motor en vivo (ver _simulate).
+
+    Cada df necesita timestamps únicos y crecientes, en ms.
+
+    Devuelve {"stats": una entrada por moneda, "cartera": resultado conjunto, por año y frente a mantener}.
+    La estadística de cada moneda es lo que ella ha aportado al capital inicial.
+    """
+    if not monedas:
+        raise ValueError("run_portfolio necesita al menos una moneda con velas")
+    cartera = _simulate(strategy, monedas, fee_rate, slippage, execution, on_trade, con_curva=True)
+    informe = informe_cartera(
+        [m.symbol for m in monedas],
+        np.asarray(cartera.instantes, dtype=np.int64),
+        np.asarray(cartera.curva, dtype=float),
+        cartera.operaciones,
+        [pd.Series(m.df["close"].to_numpy(dtype=float), index=m.df["timestamp"].to_numpy(dtype=np.int64))
+         for m in monedas],
+        cartera.inicial, fee_rate, slippage,
     )
-    return stats
+    informe.update(rechazadas_riesgo=cartera.rechazadas_riesgo, rechazadas_capital=cartera.rechazadas_capital)
+    return {"stats": [cartera.stats(m) for m in cartera.estados], "cartera": informe}
 
 
 # =============================================================================
 # CÁLCULO DE ESTADÍSTICAS (función interna, compartida)
 # =============================================================================
-
-def _equity_metrics(
-    equity: np.ndarray, timestamps: np.ndarray | None, initial_capital: float,
-) -> tuple[float, float, float, float]:
-    """(max_drawdown en dinero, max_drawdown en %, abs_drawdown, sharpe anualizado) de la curva por vela."""
-    if len(equity) == 0:
-        return 0.0, 0.0, 0.0, 0.0
-    peak = np.maximum.accumulate(equity)
-    drawdown = peak - equity
-    with np.errstate(divide="ignore", invalid="ignore"):
-        dd_pct = np.where(peak > 0, drawdown / peak, 0.0)
-    abs_drawdown = max(0.0, initial_capital - float(equity.min()))
-
-    sharpe = 0.0
-    if len(equity) > 2:
-        prev = equity[:-1]
-        returns = np.diff(equity) / np.where(prev != 0, prev, 1.0)
-        std = float(returns.std(ddof=1))
-        if std > 1e-12:
-            periods_per_year = 1.0
-            if timestamps is not None and len(timestamps) > 1:
-                step = float(np.median(np.diff(timestamps.astype(float))))
-                if step > 0:
-                    periods_per_year = _MS_PER_YEAR / step
-            sharpe = float(returns.mean() / std * np.sqrt(periods_per_year))
-    return float(drawdown.max()), float(dd_pct.max() * 100), abs_drawdown, sharpe
-
 
 def _calculate_backtest_stats(
     strategy,
@@ -498,7 +655,7 @@ def _calculate_backtest_stats(
     retorno_total = final_capital - initial_capital
     retorno_acumulado = (retorno_total / initial_capital * 100) if initial_capital > 0 else 0.0
     if equity is not None and len(equity) > 0:
-        max_drawdown, max_drawdown_pct, abs_drawdown, sharpe = _equity_metrics(
+        max_drawdown, max_drawdown_pct, abs_drawdown, sharpe = equity_metrics(
             equity, timestamps, initial_capital)
     else:
         abs_drawdown = max(0.0, initial_capital - min(capital_history)) if capital_history else 0.0
