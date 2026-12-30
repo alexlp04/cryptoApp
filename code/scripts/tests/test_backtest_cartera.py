@@ -190,7 +190,8 @@ def test_con_una_moneda_da_lo_mismo_que_el_simulador_de_una_moneda_de_prod():
         "fecha_fin": "2023-06-10T00:26:40+00:00", "resultado": "GANANCIA",
     }
     assert operaciones == 2 * esperado["op_totales"]
-    assert {k: stats[k] for k in esperado} == esperado
+    # aproximado: el último decimal cambia de un procesador a otro
+    assert {k: stats[k] for k in esperado} == pytest.approx(esperado, rel=1e-12)
 
 
 @pytest.mark.parametrize(("velas", "entero"), [(730, True), (400, False)])
