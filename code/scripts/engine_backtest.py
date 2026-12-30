@@ -26,7 +26,7 @@ from backtest_engine import (
     run_backtest,
     run_backtest_with_predictions,
 )
-from model_loader import NEUTRAL, decode_deep_learning, load_model
+from model_loader import decode_deep_learning, load_model
 
 logger = setup_engine_logging("engine_backtest")
 
@@ -63,7 +63,6 @@ def _generar_predicciones(
 
     if model_type == "deep_learning":
         preds = decode_deep_learning(model.predict(x, verbose=0), label_classes)
-        preds = np.where(preds == NEUTRAL, 0, preds)  # la banda neutra de la sigmoide significa "no entrar"
     else:
         encoded_preds = model.predict(x).astype(int)
         label_encoder = getattr(model, "label_encoder", None)
