@@ -14,6 +14,11 @@ services:
   db:
     image: mysql:8.0            # multi-arquitectura (incluye linux/arm64)
     restart: unless-stopped
+    logging: &registros          # lo que sale por consola, con tope para no llenar la tarjeta
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     environment:
       MYSQL_DATABASE: bottradingdb
       MYSQL_USER: ${DB_USER}                    # usuario propio de la app: solo tiene permisos sobre su base
@@ -37,6 +42,7 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     restart: unless-stopped
+    logging: *registros
     depends_on:
       db:
         condition: service_healthy
