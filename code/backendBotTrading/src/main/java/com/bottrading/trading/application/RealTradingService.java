@@ -540,7 +540,8 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
             InstanciaEstrategia e = instanciaRepo.findById(instanciaId)
                     .orElseThrow(() -> new ValidationException("Estrategia no encontrada: " + instanciaId));
             List<Posicion> abiertas = posicionRepo.findByInstanciaAndAbiertaTrue(e);
-            abiertas.forEach(p -> pedirSalida(p, MotivoCierre.TERMINATED)); // todas, aunque falle la primera: el repaso las terminará
+            // Todas, aunque falle la primera: el repaso las terminará.
+            abiertas.forEach(p -> pedirSalida(p, MotivoCierre.TERMINATED));
             if (!abiertas.isEmpty()) {
                 ExchangePort exchange = conexion.conectar();
                 abiertas.forEach(p -> avanzar(p, exchange));
