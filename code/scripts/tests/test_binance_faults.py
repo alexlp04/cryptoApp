@@ -429,7 +429,7 @@ def _correr(monkeypatch, capsys, motor, sessions, rest_script, strategy=None, ha
     modulo, propios = motor
     strategy = strategy or _Senal()
     watched = {} if watched is None else watched
-    avisando = {} if updates is None and not avisos else {"updates": updates if updates is not None else {}}
+    updates = {} if updates is None else updates
     monkeypatch.setattr(modulo, "load_strategy_by_path", lambda *a, **k: strategy)
 
     async def main():
@@ -437,12 +437,12 @@ def _correr(monkeypatch, capsys, motor, sessions, rest_script, strategy=None, ha
             monkeypatch.setattr(shared_utils, "WS_BASE_URL", ws.base_url)
             task = asyncio.ensure_future(modulo.run_symbol(
                 "BTCUSDT", timeframe, "x.py", *propios, 1000.0, 0.02, is_real,
-                open_position=open_position, watched=watched, **avisando))
+                open_position=open_position, watched=watched, updates=updates))
             for hora, aviso in avisos:
                 async with asyncio.timeout(10):
                     while watched.get("BTCUSDT", 0) < hora and not task.done():
                         await asyncio.sleep(0.01)
-                avisando["updates"]["BTCUSDT"] = aviso
+                updates["BTCUSDT"] = aviso
             if hasta is None:
                 await asyncio.sleep(0.6)
             else:
