@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from backtest_engine import run_backtest_with_predictions
+from engine_optimize import OPTUNA_SVM_MAX_SAMPLES, _prepare_svm_fit_params
 from ipc_protocol import read_request_payload, write_error, write_response
 from shared_utils import (
     PROJECT_ROOT,
@@ -175,12 +176,17 @@ def main() -> None:
 
         else:
             logger.info("Seleccionado: Modelo ML clasico (%s)", model_type.upper())
+            fit_params = hyperparams
+            if model_type == "svm":
+                # Mismos parámetros y tope de filas que optimize; el test no cambia.
+                fit_params = _prepare_svm_fit_params(hyperparams)
+                X_train, y_train = X_train[-OPTUNA_SVM_MAX_SAMPLES:], y_train[-OPTUNA_SVM_MAX_SAMPLES:]
             _cw_sk = compute_class_weight("balanced", classes=np.unique(y_train), y=y_train)
             _cw_sk_dict: dict[int, float] = dict(zip(np.unique(y_train).tolist(), _cw_sk.tolist()))
             logger.info("class_weight (sklearn train): %s", _cw_sk_dict)
             model = fit_sklearn_model(
                 model_type,
-                hyperparams,
+                fit_params,
                 X_train,
                 y_train,
                 class_weight=_cw_sk_dict,
