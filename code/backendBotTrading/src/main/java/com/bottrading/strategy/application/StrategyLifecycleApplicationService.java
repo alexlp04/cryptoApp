@@ -115,11 +115,14 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
             modoReal.validarAlta(capital, coins); // apagado por defecto
         }
 
+        // "X" y "X.py" son el mismo script: se guarda sin extensión para que la comprobación de repetidas los iguale.
+        String estrategia = nombreEstra == null ? null : nombreEstra.replaceFirst("\\.py$", "");
+
         // READ_COMMITTED: con REPEATABLE READ (MySQL) no se vería la estrategia que otra petición acaba de confirmar.
         TransactionTemplate alta = new TransactionTemplate(Objects.requireNonNull(tx.getTransactionManager()));
         alta.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         InstanciaEstrategia instancia = Objects.requireNonNull(alta.execute(status -> crearYActivarEstrategia(
-                nombreEstra, nombreModelo, tf, coins, isReal, walletId, risk, capital, usuarioId)));
+                estrategia, nombreModelo, tf, coins, isReal, walletId, risk, capital, usuarioId)));
 
         lanzarRuntime(instancia, coins);
         return instancia.getId();

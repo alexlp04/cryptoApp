@@ -18,8 +18,6 @@ public interface VelaRepositoryPort {
     /** Para históricos largos: no crea un objeto por vela. Vacío si no hay ninguna. */
     ColumnasDeVelas cargarColumnas(String symbol, String interval);
 
-    List<Vela> findBySymbolAndIntervalOrderByOpenTimeAsc(String symbol, String interval);
-
     List<Vela> findBySymbolAndIntervalAndOpenTimeGreaterThanEqualOrderByOpenTimeAsc(
             String symbol,
             String interval,

@@ -135,6 +135,16 @@ class EstrategiaRepetidaJpaTest {
         assertEquals(2, instancias.count());
     }
 
+    @ParameterizedTest
+    @CsvSource({"S, S.py", "S.py, S"})
+    @DisplayName("El nombre con .py y sin él es la misma estrategia")
+    void py_extension_does_not_make_it_different(String primera, String segunda) {
+        lanzar(primera, null, "1h", walletId, "BTCUSDT");
+
+        assertThrows(ValidationException.class, () -> lanzar(segunda, null, "1h", walletId, "BTCUSDT"));
+        assertEquals("S", instancias.findAll().getFirst().getNombreEstrategia());
+    }
+
     @Test
     @DisplayName("Una terminada no impide lanzar otra igual")
     void terminated_one_does_not_count() {

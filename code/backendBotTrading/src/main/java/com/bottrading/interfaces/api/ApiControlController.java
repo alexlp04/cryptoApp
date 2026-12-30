@@ -20,7 +20,7 @@ import lombok.RequiredArgsConstructor;
 
 /**
  * Operaciones de paper trading y trabajos largos (se encolan: ver {@link ApiJobService}). {@link ApiTokenFilter} exige el token de control para cualquier cosa que no sea GET.
- * Fuera a propósito: el modo real, que no existe.
+ * Fuera a propósito: el modo real, que está apagado.
  */
 @RestController
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)

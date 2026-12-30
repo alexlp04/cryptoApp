@@ -23,6 +23,7 @@ import org.springframework.test.context.ActiveProfiles;
 import com.bottrading.market.application.port.out.VelaRepositoryPort;
 import com.bottrading.market.application.port.out.VelaRepositoryPort.ColumnasDeVelas;
 import com.bottrading.market.domain.Vela;
+import com.bottrading.market.domain.VelaRepository;
 import com.bottrading.shared.exceptions.DataFetchException;
 import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessagePackCodec;
 import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessageType;
@@ -37,6 +38,9 @@ class VelaPersistenceAdapterTest {
 
     @Autowired
     private VelaRepositoryPort velas;
+
+    @Autowired
+    private VelaRepository entidadesJpa;
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -59,7 +63,7 @@ class VelaPersistenceAdapterTest {
 
         ColumnasDeVelas columnas = velas.cargarColumnas("BTCUSDT", "1h");
 
-        List<Vela> entidades = velas.findBySymbolAndIntervalOrderByOpenTimeAsc("BTCUSDT", "1h");
+        List<Vela> entidades = entidadesJpa.findBySymbolAndIntervalOrderByOpenTimeAsc("BTCUSDT", "1h");
         assertArrayEquals(entidades.stream().mapToLong(Vela::getOpenTime).toArray(), columnas.timestamp());
         assertArrayEquals(entidades.stream().mapToDouble(v -> v.getOpen().doubleValue()).toArray(), columnas.open());
         assertArrayEquals(entidades.stream().mapToDouble(v -> v.getHigh().doubleValue()).toArray(), columnas.high());
