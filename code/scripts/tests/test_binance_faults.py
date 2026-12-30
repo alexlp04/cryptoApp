@@ -420,14 +420,16 @@ def motor(request, monkeypatch):
 
 
 def _correr(monkeypatch, capsys, motor, sessions, rest_script, strategy=None, hasta=None, open_position=None,
-            is_real=False, watched=None, timeframe="1m", rest_fallback=None):
+            is_real=False, watched=None, timeframe="1m", rest_fallback=None, updates=None, avisos=()):
     """Corre el motor hasta que la hora vigilada llegue a `hasta` y devuelve (señales, peticiones REST).
 
     Sin `hasta` (casos en los que no debe avanzar) corre 0,6 s.
+    avisos: [(hora, aviso)]; cada aviso de Java se deja cuando la hora vigilada llega a la suya.
     """
     modulo, propios = motor
     strategy = strategy or _Senal()
     watched = {} if watched is None else watched
+    updates = {} if updates is None else updates
     monkeypatch.setattr(modulo, "load_strategy_by_path", lambda *a, **k: strategy)
 
     async def main():
@@ -435,7 +437,12 @@ def _correr(monkeypatch, capsys, motor, sessions, rest_script, strategy=None, ha
             monkeypatch.setattr(shared_utils, "WS_BASE_URL", ws.base_url)
             task = asyncio.ensure_future(modulo.run_symbol(
                 "BTCUSDT", timeframe, "x.py", *propios, 1000.0, 0.02, is_real,
-                open_position=open_position, watched=watched))
+                open_position=open_position, watched=watched, updates=updates))
+            for hora, aviso in avisos:
+                async with asyncio.timeout(10):
+                    while watched.get("BTCUSDT", 0) < hora and not task.done():
+                        await asyncio.sleep(0.01)
+                updates["BTCUSDT"] = aviso
             if hasta is None:
                 await asyncio.sleep(0.6)
             else:
@@ -779,3 +786,64 @@ def test_con_el_cierre_recibido_la_vela_siguiente_no_pide_nada_al_rest(monkeypat
     _, peticiones = _correr(monkeypatch, capsys, motor, sesiones, [Reply(body=klines(0, 3))], hasta=_hora(5))
 
     assert len(peticiones) == 1  # solo el sembrado al conectar
+
+
+# ───────────────────────────── Avisos de Java (#187) ─────────────────────────────
+
+def _aviso(position=None, stopped_at=None) -> dict:
+    return {"symbol": "BTCUSDT", "position": position, "stopped_at": stopped_at}
+
+
+def _correr_con_avisos(monkeypatch, capsys, motor, mensajes, hasta, avisos=(), updates=None, open_position=None):
+    """Tres velas sembradas, la estrategia da compra siempre y en los Wait se cuelan los avisos."""
+    senales, _ = _correr(monkeypatch, capsys, motor, [mensajes], [Reply(body=klines(0, 3))],
+                         _Senal(compra_desde=100), hasta=hasta, avisos=avisos, updates=updates,
+                         open_position=open_position)
+    return _resumen(senales)
+
+
+def test_tras_una_compra_rechazada_se_vuelve_a_comprar_en_la_vela_siguiente(monkeypatch, capsys, motor):
+    mensajes = [Send(tick(3)), Wait(0.2), Send(tick(4))]
+
+    senales = _correr_con_avisos(monkeypatch, capsys, motor, mensajes, _hora(4, closed=True),
+                                 avisos=[(_hora(3, closed=True), _aviso())])
+
+    assert senales == [("BUY", "SIGNAL", 100.0, BASE + 3 * MINUTE), ("BUY", "SIGNAL", 100.0, BASE + 4 * MINUTE)]
+
+
+def test_un_stop_en_el_exchange_no_deja_comprar_hasta_la_vela_siguiente(monkeypatch, capsys, motor):
+    mensajes = [Send(tick(3)), Send(tick(4, closed=False)), Wait(0.2), Send(tick(4)), Send(tick(5))]
+
+    senales = _correr_con_avisos(monkeypatch, capsys, motor, mensajes, _hora(5, closed=True),
+                                 avisos=[(_hora(4), _aviso(stopped_at=BASE + 4 * MINUTE + 500))])
+
+    assert senales == [("BUY", "SIGNAL", 100.0, BASE + 3 * MINUTE), ("BUY", "SIGNAL", 100.0, BASE + 5 * MINUTE)]
+
+
+def test_el_aviso_inicial_de_un_stop_en_la_vela_en_curso_no_deja_comprar_en_ella(monkeypatch, capsys, motor):
+    updates = {"BTCUSDT": _aviso(stopped_at=BASE + 3 * MINUTE + 500)}
+
+    senales = _correr_con_avisos(monkeypatch, capsys, motor, [Send(tick(3)), Send(tick(4))],
+                                 _hora(4, closed=True), updates=updates)
+
+    assert senales == [("BUY", "SIGNAL", 100.0, BASE + 4 * MINUTE)]
+
+
+def test_un_stop_de_hace_muchas_velas_no_impide_comprar(monkeypatch, capsys, motor):
+    updates = {"BTCUSDT": _aviso(stopped_at=BASE - 100 * MINUTE)}
+
+    senales = _correr_con_avisos(monkeypatch, capsys, motor, [Send(tick(3))], _hora(3, closed=True),
+                                 updates=updates)
+
+    assert senales == [("BUY", "SIGNAL", 100.0, BASE + 3 * MINUTE)]
+
+
+def test_un_aviso_atrasado_tras_vender_no_deja_la_posicion_abierta(monkeypatch, capsys, motor):
+    mensajes = [Send(tick(3, price=90)), Wait(0.2), Send(tick(4)), Wait(0.2), Send(tick(5))]
+    atrasado = (_hora(3, closed=True), _aviso(position=_LARGO))  # escrito antes de que Java viera el SELL
+    ultimo = (_hora(4, closed=True), _aviso(stopped_at=BASE + 3 * MINUTE + 500))
+
+    senales = _correr_con_avisos(monkeypatch, capsys, motor, mensajes, _hora(5, closed=True),
+                                 avisos=[atrasado, ultimo], open_position=_LARGO)
+
+    assert senales == [("SELL", "STOP", 90.0, BASE + 3 * MINUTE), ("BUY", "SIGNAL", 100.0, BASE + 5 * MINUTE)]

@@ -226,3 +226,70 @@ def _salidas(side, mensajes):
 ])
 def test_el_tracker_ve_los_picos_nuevos_que_tocan_el_stop(side, mensajes, esperado):
     assert _salidas(side, mensajes) == esperado
+
+
+# ── Corregir con lo que dice Java (#187) ─────────────────────────────────────
+
+def _bloquea(tracker, candle_ts):
+    """True si en esa vela el tracker, sin posición, no deja comprar."""
+    return tracker.actions(candle_ts, buy=True, sell=False) == []
+
+
+def test_sync_con_posicion_la_deja_abierta_con_sus_niveles_y_su_lado():
+    from risk_management import PositionTracker
+
+    tracker = PositionTracker(_NIVELES["long"])
+    tracker.sync(_NIVELES["short"], None)
+
+    assert tracker.side == "short"
+    assert tracker.protective_exit(106.0) == (106.0, "STOP")
+
+
+def test_sync_sin_posicion_la_deja_cerrada():
+    from risk_management import PositionTracker
+
+    tracker = PositionTracker(_NIVELES["long"])
+    tracker.sync(None, None)
+
+    assert not tracker.is_open and tracker.side is None
+    assert not _bloquea(tracker, 1)
+
+
+def test_sync_apunta_la_vela_del_stop_si_creia_estar_dentro():
+    from risk_management import PositionTracker
+
+    tracker = PositionTracker(_NIVELES["long"])
+    tracker.close(stopped_at=1)
+    tracker.open(95.0, 110.0)
+    tracker.sync(None, 2)
+
+    assert _bloquea(tracker, 2)
+
+
+def test_sync_apunta_la_vela_del_stop_si_no_tenia_ninguna():
+    from risk_management import PositionTracker
+
+    tracker = PositionTracker()
+    tracker.sync(None, 2)
+
+    assert _bloquea(tracker, 2)
+
+
+def test_sync_no_pisa_la_vela_del_stop_que_emitio_el_propio_motor():
+    from risk_management import PositionTracker
+
+    tracker = PositionTracker(_NIVELES["long"])
+    tracker.close(stopped_at=1)
+    tracker.sync(None, 2)  # la hora de Java cae ya en la vela siguiente
+
+    assert _bloquea(tracker, 1) and not _bloquea(tracker, 2)
+
+
+def test_sync_sin_hora_de_stop_no_borra_la_apuntada():
+    from risk_management import PositionTracker
+
+    tracker = PositionTracker(_NIVELES["long"])
+    tracker.close(stopped_at=1)
+    tracker.sync(None, None)
+
+    assert _bloquea(tracker, 1)
