@@ -116,7 +116,15 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
             String base = base(signal.getSymbol());
             ExchangePort exchange = conexion.conectar();
             ExchangePort.Reglas reglas = exchange.reglas(base);
-            Posicion p = tx.execute(status -> apuntarCompra(e.getId(), signal, exchange.nombre(), reglas));
+            // La señal trae el precio del cierre de la vela: se compra al de ahora, y con él se decide el tamaño.
+            BigDecimal precio = exchange.precio(base);
+            if (fueraDelRango(precio, signal)) {
+                log.warn("[{}] BUY {} rechazado: el precio ({}) ya ha llegado al stop ({}) o al objetivo ({})", e.getId(),
+                        signal.getSymbol(), precio, signal.getStopLoss(), signal.getTakeProfit());
+                return;
+            }
+            SignalDTO actual = conPrecio(signal, precio);
+            Posicion p = tx.execute(status -> apuntarCompra(e.getId(), actual, exchange.nombre(), reglas));
             if (p == null) {
                 return;
             }
@@ -136,6 +144,23 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
         } catch (RuntimeException ex) {
             log.error("[{}] BUY {} sin terminar; si llegó a apuntarse, se revisará sola", e.getId(), signal.getSymbol(), ex);
         }
+    }
+
+    /** Sin stop o sin objetivo no hay nada que comparar: la falta de stop la rechaza el dimensionado. */
+    private static boolean fueraDelRango(BigDecimal precio, SignalDTO signal) {
+        return signal.getStopLoss() != null && precio.compareTo(signal.getStopLoss()) <= 0
+                || signal.getTakeProfit() != null && precio.compareTo(signal.getTakeProfit()) >= 0;
+    }
+
+    /** Copia con lo que usa una compra: la señal original no se toca. */
+    private static SignalDTO conPrecio(SignalDTO signal, BigDecimal precio) {
+        SignalDTO copia = new SignalDTO();
+        copia.setAction(signal.getAction());
+        copia.setSymbol(signal.getSymbol());
+        copia.setPrice(precio);
+        copia.setStopLoss(signal.getStopLoss());
+        copia.setTakeProfit(signal.getTakeProfit());
+        return copia;
     }
 
     private Posicion apuntarCompra(Long instanciaId, SignalDTO signal, String exchange, ExchangePort.Reglas reglas) {

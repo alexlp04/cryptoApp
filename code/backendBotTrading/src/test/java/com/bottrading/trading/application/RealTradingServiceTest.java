@@ -339,8 +339,10 @@ class RealTradingServiceTest {
     @Test
     @DisplayName("Sin precio del exchange no se vende ni se deja de poner el stop")
     void no_price() {
-        exchange.sinPrecio = true;
+        exchange.rechazaStop = true;
         senal("BUY", "50000");
+        exchange.sinPrecio = true;
+        exchange.rechazaStop = false;
         service.vigilar();
 
         assertTrue(unica().isAbierta());
@@ -512,6 +514,33 @@ class RealTradingServiceTest {
         igual("0.00019851", exchange.vendidas);
         igual(exchange.saldos().get("EUR").subtract(new BigDecimal("50")).toPlainString(), unica().getPnl());
         cuadraCerrado();
+    }
+
+    @Test
+    @DisplayName("No compra si el precio ya ha llegado al stop o al objetivo de la señal, ni si no hay precio")
+    void no_buy_outside_the_range() {
+        for (String precio : List.of("45000", "44999", "70000", "71000")) {
+            exchange.precio = new BigDecimal(precio);
+            senal("BUY", "50000");
+        }
+        exchange.precio = new BigDecimal("50000");
+        exchange.sinPrecio = true;
+        senal("BUY", "50000");
+
+        assertEquals(0, repo.count());
+        assertEquals(0, exchange.compras);
+    }
+
+    @Test
+    @DisplayName("Si el precio ha subido desde la señal, compra menos para arriesgar lo mismo")
+    void sizes_with_the_current_price() {
+        exchange.precio = new BigDecimal("52000");
+        exchange.minimo = BigDecimal.ONE;
+        senal("BUY", "50000");
+
+        igual("7.40", exchange.gastado); // con el precio de la señal serían 9,95
+        BigDecimal perdidaEnElStop = unica().getUnidades().multiply(exchange.precio.subtract(new BigDecimal("45000")));
+        assertTrue(perdidaEnElStop.compareTo(BigDecimal.ONE) <= 0, () -> "perdería " + perdidaEnElStop);
     }
 
     /** Exchange en memoria: ejecuta a {@code precio}, cobra un 0,25 % en euros y retiene lo que hay en el stop. */
