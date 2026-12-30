@@ -45,6 +45,11 @@ public class InstanciaEstrategiaPersistenceAdapter implements InstanciaEstrategi
     }
 
     @Override
+    public List<InstanciaEstrategia> findByWalletAsociadaAndEstado(Long walletAsociada, EstadoEstrategia estado) {
+        return instanciaEstrategiaRepository.findByWalletAsociadaAndEstado(walletAsociada, estado);
+    }
+
+    @Override
     public BigDecimal sumCapitalActivoByWallet(Long walletAsociada) {
         return instanciaEstrategiaRepository.sumCapitalActivoByWallet(walletAsociada);
     }

@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.bottrading.strategy.application.port.in.StrategyLifecycleUseCase;
@@ -67,7 +68,7 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
 
     /**
      * Crea, persiste y activa financieramente una estrategia. Debe ejecutarse dentro de una
-     * transacción (iniciarTradeRT la abre): si la activación falla no queda ninguna fila CREADA.
+     * transacción (iniciarTradeRT la abre): si la activación falla o ya hay otra igual no queda ni fila ni reserva.
      */
     @SuppressWarnings("java:S107")
     public InstanciaEstrategia crearYActivarEstrategia(
@@ -83,7 +84,21 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
         log.info("Estrategia {} creada con ID {}", nombreEstra, instancia.getId());
 
         accountingService.activateStrategy(walletId, instancia.getId(), capital);
+        // Después de activar: la wallet ya está bloqueada y dos altas iguales pasan por aquí de una en una.
+        exigirNoRepetida(instancia);
         return instancia;
+    }
+
+    private void exigirNoRepetida(InstanciaEstrategia nueva) {
+        for (EstadoEstrategia estado : List.of(EstadoEstrategia.ACTIVA, EstadoEstrategia.DETENIDA)) {
+            for (InstanciaEstrategia otra : instanciaRepo.findByWalletAsociadaAndEstado(
+                    nueva.getWalletAsociada(), estado)) {
+                if (!otra.getId().equals(nueva.getId()) && nueva.operaLoMismoQue(otra)) {
+                    throw new ValidationException("Ya hay una estrategia igual sin terminar: la " + otra.getId()
+                            + " (" + estado + "). Termínala o usa otra wallet");
+                }
+            }
+        }
     }
 
     /**
@@ -100,7 +115,10 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
             modoReal.validarAlta(capital, coins); // apagado por defecto
         }
 
-        InstanciaEstrategia instancia = Objects.requireNonNull(tx.execute(status -> crearYActivarEstrategia(
+        // READ_COMMITTED: con REPEATABLE READ (MySQL) no se vería la estrategia que otra petición acaba de confirmar.
+        TransactionTemplate alta = new TransactionTemplate(Objects.requireNonNull(tx.getTransactionManager()));
+        alta.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        InstanciaEstrategia instancia = Objects.requireNonNull(alta.execute(status -> crearYActivarEstrategia(
                 nombreEstra, nombreModelo, tf, coins, isReal, walletId, risk, capital, usuarioId)));
 
         lanzarRuntime(instancia, coins);

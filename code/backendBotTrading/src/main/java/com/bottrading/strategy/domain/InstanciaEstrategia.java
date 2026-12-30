@@ -3,7 +3,9 @@ package com.bottrading.strategy.domain;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 import com.bottrading.shared.domain.BaseEntity;
 
@@ -97,6 +99,14 @@ public class InstanciaEstrategia extends BaseEntity {
         return instancia;
     }
 
+
+    /** Misma estrategia, modelo y temporalidad con alguna moneda en común. La wallet la compara quien busca. */
+    public boolean operaLoMismoQue(InstanciaEstrategia otra) {
+        return Objects.equals(nombreEstrategia, otra.nombreEstrategia)
+                && Objects.equals(nombreModelo, otra.nombreModelo)
+                && timeframe.equalsIgnoreCase(otra.timeframe)
+                && !Collections.disjoint(simbolos, otra.simbolos);
+    }
 
     public String getNombreEstrategia() {
         return nombreEstrategia;

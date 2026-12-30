@@ -58,11 +58,13 @@ class StrategyLifecycleApplicationServiceTest {
     @Mock
     private com.bottrading.trading.application.port.in.RealModeUseCase modoReal;
 
+    private final org.springframework.transaction.PlatformTransactionManager gestor =
+            org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class);
+
     /** Template real sobre un gestor de transacciones inerte: ejecuta los callbacks sin BBDD. */
     @org.mockito.Spy
     private org.springframework.transaction.support.TransactionTemplate tx =
-            new org.springframework.transaction.support.TransactionTemplate(
-                    org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class));
+            new org.springframework.transaction.support.TransactionTemplate(gestor);
 
     @InjectMocks
     private StrategyLifecycleApplicationService lifecycleService;
@@ -164,6 +166,16 @@ class StrategyLifecycleApplicationServiceTest {
             verify(accountingService, times(1)).activateStrategy(anyLong(), anyLong(), any());
             verify(runtimeCoordinator, times(1)).ejecutarTradeEnTiempoReal(
                     any(InstanciaEstrategia.class), any(List.class));
+        }
+
+        @Test
+        @DisplayName("✓ El alta va en READ_COMMITTED: ve las estrategias que otra petición acaba de confirmar")
+        void creation_runs_in_read_committed() {
+            lifecycleService.iniciarTradeRT("S", null, "1h", List.of("BTCUSDT"), false, 1L,
+                    new BigDecimal("0.01"), new BigDecimal("100"), 5L);
+
+            verify(gestor).getTransaction(org.mockito.ArgumentMatchers.argThat(d -> d.getIsolationLevel()
+                    == org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED));
         }
 
         @Test
@@ -473,7 +485,9 @@ class StrategyLifecycleApplicationServiceTest {
                     () -> lifecycleService.iniciarTradeRT("S", "m", "1h", List.of("BTCUSDT"), false, 1L,
                             new BigDecimal("0.01"), new BigDecimal("100"), 5L));
 
-            verify(tx).execute(any()); // creación y activación van en una sola transacción
+            // creación y activación van en una sola transacción, que se deshace
+            verify(gestor, times(1)).getTransaction(any());
+            verify(gestor).rollback(any());
             verify(runtimeCoordinator, never()).ejecutarTradeEnTiempoReal(any(), any());
         }
 
