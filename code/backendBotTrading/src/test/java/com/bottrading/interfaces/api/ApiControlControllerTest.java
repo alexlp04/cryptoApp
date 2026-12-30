@@ -321,6 +321,38 @@ class ApiControlControllerTest {
     }
 
     @Test
+    @DisplayName("Un Error (no una excepción) también deja el trabajo fallido, sin parar la cola (#185)")
+    void an_error_fails_the_job() throws Exception {
+        when(training.entrenarModelo(any(), any(), any(), anyInt(), any(), any()))
+                .thenThrow(new StackOverflowError()).thenReturn("{}");
+        NewTraining t = new NewTraining("xgboost", "BreakoutStrategy", "1h", "BTCUSDT", null, null);
+        jobs.entrenar(t);
+        jobs.entrenar(t);
+
+        assertEquals(JobState.TERMINADO, esperar(2).estado());
+        assertEquals(JobState.FALLIDO, jobs.trabajo(1L).orElseThrow().estado());
+        assertEquals("Error interno: mira los logs", jobs.trabajo(1L).orElseThrow().resultado());
+    }
+
+    @Test
+    @DisplayName("El motivo de un trabajo fallido no lleva rutas, SQL ni trazas (#185)")
+    void a_failed_job_hides_internal_details() throws Exception {
+        when(training.entrenarModelo(any(), any(), any(), anyInt(), any(), any()))
+                .thenThrow(new IllegalStateException("No se pudo abrir /home/pi/models/xgb.joblib"))
+                .thenThrow(new IllegalStateException("could not execute: insert into vela (symbol) values (?)"))
+                .thenReturn("Error: org.hibernate.exception.GenericJDBCException");
+        NewTraining t = new NewTraining("xgboost", "BreakoutStrategy", "1h", "BTCUSDT", null, null);
+        for (int i = 0; i < 3; i++) {
+            jobs.entrenar(t);
+        }
+
+        esperar(3);
+        for (long id = 1; id <= 3; id++) {
+            assertEquals("Error interno: mira los logs", jobs.trabajo(id).orElseThrow().resultado(), "trabajo " + id);
+        }
+    }
+
+    @Test
     @DisplayName("Cancelar interrumpe el trabajo en marcha, y la cola tiene un máximo")
     void cancels_and_limits() throws Exception {
         CountDownLatch interrumpido = new CountDownLatch(1);

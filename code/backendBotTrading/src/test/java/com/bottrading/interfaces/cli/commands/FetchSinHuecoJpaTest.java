@@ -71,7 +71,7 @@ class FetchSinHuecoJpaTest {
         binance.start();
         System.setProperty("cryptoapp.binance.klines-url",
                 "http://127.0.0.1:" + binance.getAddress().getPort() + "/klines");
-        service = new FetchService(new VelaPersistenceAdapter(velas), jdbc, bridge);
+        service = new FetchService(new VelaPersistenceAdapter(velas, jdbc), jdbc, bridge);
     }
 
     @AfterEach

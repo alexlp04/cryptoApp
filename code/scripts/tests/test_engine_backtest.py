@@ -5,6 +5,7 @@ import engine_backtest
 import numpy as np
 import pandas as pd
 import pytest
+from model_loader import NEUTRAL
 
 
 class _Strategy:
@@ -121,7 +122,7 @@ def test_sigmoide_con_banda_neutra_no_genera_valores_basura():
 
     preds = engine_backtest._generar_predicciones(_FakeNet(probs), "deep_learning", _Strategy(), _df(3), None)
 
-    assert preds.tolist() == [1, 0, 0]  # 0.5 cae en la banda neutra: no entrar (antes -100)
+    assert preds.tolist() == [1, NEUTRAL, 0]  # 0.5 cae en la banda neutra: ni entra ni cierra (antes -100)
 
 
 def test_velas_con_close_cero_se_descartan_en_vez_de_dividir_por_cero(monkeypatch, tmp_path):
@@ -187,3 +188,110 @@ def test_un_modelo_de_tres_clases_mantiene_la_posicion_con_la_prediccion_neutral
 
     assert _holds_on_neutral(_Tres(), None) and _holds_on_neutral(object(), [-1, 0, 1])
     assert not _holds_on_neutral(_Binario(), None) and not _holds_on_neutral(object(), [0, 1])
+
+
+# ── Toda moneda que no se prueba se dice (#185) ──────────────────────────────
+
+class _NoTrades(_Strategy):
+    def should_buy(self, row):
+        return False
+
+    def should_sell(self, row):
+        return False
+
+
+def _velas(n=10, close=100):
+    return [{"timestamp": i * 1000, "open": 1, "high": 1, "low": 1, "close": close, "volume": 1} for i in range(n)]
+
+
+def _ejecutar(monkeypatch, tmp_path, velas, **extra):
+    """engine_backtest.main() con una petición en memoria; devuelve la respuesta."""
+    payload = {"strategy_path": "x.py", "strategy_name": "S", "timeframe": "1h", "velas": velas, **extra}
+    responses: list = []
+    monkeypatch.setattr(engine_backtest, "read_request_payload", lambda: payload)
+    monkeypatch.setattr(engine_backtest, "load_strategy_by_path", lambda *a, **k: extra.get("estrategia", _NoTrades()))
+    monkeypatch.setattr(engine_backtest, "crear_carpeta_estrategia", lambda name: str(tmp_path))
+    monkeypatch.setattr(engine_backtest, "write_response", lambda t, body: responses.append(body))
+    engine_backtest.main()
+    return responses[0]
+
+
+def test_una_moneda_sin_velas_utiles_sale_en_skipped_symbols(monkeypatch, tmp_path):
+    velas = {"BTCUSDT": _velas(), "ETHUSDT": [], "SOLUSDT": _velas(close=0)}
+
+    respuesta = _ejecutar(monkeypatch, tmp_path, velas)
+
+    assert respuesta["skipped_symbols"] == ["ETHUSDT", "SOLUSDT"]
+    assert [s["symbol"] for s in respuesta["stats"]] == ["BTCUSDT"]
+
+
+def test_una_moneda_sin_velas_que_evaluar_tras_el_entrenamiento_sale_en_skipped_symbols(monkeypatch, tmp_path):
+    monkeypatch.setattr(engine_backtest, "load_model",
+                        lambda *a, **k: (_Model(warmup=1, train_end_ts=10**9), "ml_standard", None))
+
+    respuesta = _ejecutar(monkeypatch, tmp_path, {"BTCUSDT": _velas()}, model_name="xgb")
+
+    assert respuesta["skipped_symbols"] == ["BTCUSDT"] and respuesta["stats"] == []
+
+
+def test_el_csv_de_trades_solo_guarda_el_ultimo_backtest(monkeypatch, tmp_path):
+    class BuyAll(_NoTrades):
+        def should_buy(self, row):
+            return True
+
+        def get_stop_loss(self, entry_price, row):
+            return entry_price * 0.9
+
+        def get_take_profit(self, entry_price, row):
+            return entry_price * 2
+
+    csv = tmp_path / "BTCUSDT-1h-trades_backtest.csv"
+
+    def backtest(estrategia):
+        _ejecutar(monkeypatch, tmp_path, {"BTCUSDT": _velas()}, escribir_trades=True, estrategia=estrategia)
+
+    backtest(BuyAll())
+    primero = csv.read_text()
+    backtest(BuyAll())
+    assert csv.read_text() == primero  # antes: las operaciones salían dos veces
+
+    backtest(_NoTrades())
+    assert not csv.exists()  # antes: seguían las del backtest anterior
+
+
+def test_el_error_que_recibe_java_no_lleva_la_traza(monkeypatch, caplog):
+    errores: list = []
+    monkeypatch.setattr(engine_backtest, "read_request_payload", lambda: {"timeframe": "1h"})
+    monkeypatch.setattr(engine_backtest, "write_error", lambda t, msg: errores.append(msg))
+    monkeypatch.setattr(engine_backtest.logger, "propagate", True)
+
+    with pytest.raises(SystemExit) as salida:
+        engine_backtest.main()
+
+    assert salida.value.code == 1
+    assert "Traceback" not in errores[0] and "\n" not in errores[0]
+    assert "Traceback" in caplog.text  # la traza va al log
+
+
+# ── La banda neutra de la sigmoide, como en vivo (#185) ──────────────────────
+
+@pytest.mark.parametrize(("probabilidad", "mantiene"), [(0.50, True), (0.40, False)])
+def test_con_sigmoide_la_banda_neutra_mantiene_la_posicion(monkeypatch, tmp_path, probabilidad, mantiene):
+    class SoloModelo(_NoTrades):
+        def get_stop_loss(self, entry_price, row):
+            return entry_price * 0.9
+
+        def get_take_profit(self, entry_price, row):
+            return entry_price * 2
+
+    modelo = _FakeNet([[0.9], [probabilidad], [probabilidad], [probabilidad]])
+    modelo.warmup_candles, modelo.train_end_ts = 1, None
+    monkeypatch.setattr(engine_backtest, "load_model", lambda *a, **k: (modelo, "deep_learning", None))
+    velas = [{"timestamp": i * 1000, "open": 100 + i, "high": 100 + i, "low": 100 + i, "close": 100 + i,
+              "volume": 1} for i in range(5)]
+
+    stats = _ejecutar(monkeypatch, tmp_path, {"BTCUSDT": velas}, model_name="nn", estrategia=SoloModelo())["stats"][0]
+
+    # Compra en 101. Si aguanta, se cierra al final en 104 (unos 50 de ganancia); si vende con la señal, en 102 (unos 15).
+    assert stats["op_totales"] == 1
+    assert (stats["retorno_total"] > 30) is mantiene

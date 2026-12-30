@@ -10,6 +10,14 @@ import com.bottrading.market.domain.Vela;
  */
 public interface VelaRepositoryPort {
 
+    /** Las velas de una moneda como un array por campo, de la más antigua a la más reciente. */
+    record ColumnasDeVelas(long[] timestamp, double[] open, double[] high, double[] low, double[] close,
+            double[] volume) {
+    }
+
+    /** Para históricos largos: no crea un objeto por vela. Vacío si no hay ninguna. */
+    ColumnasDeVelas cargarColumnas(String symbol, String interval);
+
     List<Vela> findBySymbolAndIntervalOrderByOpenTimeAsc(String symbol, String interval);
 
     List<Vela> findBySymbolAndIntervalAndOpenTimeGreaterThanEqualOrderByOpenTimeAsc(

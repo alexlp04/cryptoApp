@@ -8,14 +8,16 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
 
 import com.bottrading.backtesting.application.port.in.ExecuteBacktestUseCase;
 import com.bottrading.backtesting.application.port.out.BacktestPersistencePort;
 import com.bottrading.backtesting.infrastructure.StatsCsvRepository;
-import com.bottrading.market.domain.Vela;
-import com.bottrading.market.domain.VelaRepository;
+import com.bottrading.market.application.port.out.VelaRepositoryPort;
+import com.bottrading.market.application.port.out.VelaRepositoryPort.ColumnasDeVelas;
 import com.bottrading.shared.exceptions.DataFetchException;
 import com.bottrading.shared.exceptions.StrategyExecutionException;
 import com.bottrading.shared.utils.ConsoleLoader;
@@ -26,6 +28,10 @@ import com.bottrading.trading.infrastructure.bridge.PythonBridgeRequest;
 import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessagePackCodec;
 import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessageType;
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -34,12 +40,12 @@ import lombok.extern.slf4j.Slf4j;
 public class BacktestingService implements ExecuteBacktestUseCase {
 
     private final Gson gson = new Gson();
-    private final VelaRepository velaRepository;
+    private final VelaRepositoryPort velaRepository;
     private final BacktestPersistencePort backtestPersistencePort;
     private final StatsCsvRepository statsCsvRepository;
     private final PythonBridgeFacade pythonBridgeFacade;
 
-    public BacktestingService(VelaRepository velaRepository,
+    public BacktestingService(VelaRepositoryPort velaRepository,
             BacktestPersistencePort backtestPersistencePort,
             StatsCsvRepository statsCsvRepository,
             PythonBridgeFacade pythonBridgeFacade) {
@@ -59,7 +65,7 @@ public class BacktestingService implements ExecuteBacktestUseCase {
         // Solo después se borran los resultados previos (si no, un typo o la falta de datos los perdía).
         String strategyPath = PathConfig.getValidStrategyPath(nombreEstra);
 
-        Map<String, List<Vela>> velasPorSimbolo;
+        Map<String, ColumnasDeVelas> velasPorSimbolo;
         ConsoleLoader.getInstance().startDots("Cargando datos históricos del portfolio...");
         try {
             velasPorSimbolo = cargarDatosHistoricos(coins, tf);
@@ -80,6 +86,7 @@ public class BacktestingService implements ExecuteBacktestUseCase {
                 capitalAsignado, risk, guardarTrades);
 
         if (jsonResultado != null && !jsonResultado.isEmpty()) {
+            jsonResultado = revisarResultado(jsonResultado, coins, velasPorSimbolo.keySet());
             statsCsvRepository.guardarEstadisticasDelBacktest(nombreEstra, tf, modelName, jsonResultado);
             ConsoleLoader.getInstance().stopClear();
             log.info("Resultados guardados en: {}{}{}", PathConfig.RESULTS_DIR, File.separator, nombreEstra);
@@ -89,18 +96,44 @@ public class BacktestingService implements ExecuteBacktestUseCase {
         }
     }
 
-    private Map<String, List<Vela>> cargarDatosHistoricos(List<String> coins, String tf) {
+    /**
+     * El error del motor es un fallo, no un resultado. A skipped_symbols se añaden las monedas sin velas, que no llegan
+     * al motor; si no se ha probado ninguna, el backtest falla en vez de acabar en un "success" vacío.
+     */
+    private String revisarResultado(String json, List<String> coins, Set<String> conVelas) {
+        JsonObject resultado = JsonParser.parseString(json).getAsJsonObject();
+        if (resultado.has("status") && "error".equals(resultado.get("status").getAsString())) {
+            throw new StrategyExecutionException("Backtest falló: " + resultado.get("message").getAsString());
+        }
+        JsonArray sinProbar = resultado.has("skipped_symbols") ? resultado.getAsJsonArray("skipped_symbols")
+                : new JsonArray();
+        List<String> sinVelas = coins.stream().filter(c -> !conVelas.contains(c)).distinct().toList();
+        sinVelas.forEach(sinProbar::add);
+
+        if (resultado.has("stats") && resultado.getAsJsonArray("stats").isEmpty()) {
+            String nombres = sinProbar.asList().stream().map(JsonElement::getAsString).collect(Collectors.joining(", "));
+            throw new StrategyExecutionException(
+                    "No se ha podido probar ninguna moneda por falta de datos o de modelo: " + nombres);
+        }
+        if (sinVelas.isEmpty()) {
+            return json;
+        }
+        resultado.add("skipped_symbols", sinProbar);
+        return resultado.toString();
+    }
+
+    private Map<String, ColumnasDeVelas> cargarDatosHistoricos(List<String> coins, String tf) {
         // LinkedHashMap: conserva el orden de -coins (logs y resultados deterministas)
-        Map<String, List<Vela>> velasPorSimbolo = new LinkedHashMap<>();
+        Map<String, ColumnasDeVelas> velasPorSimbolo = new LinkedHashMap<>();
 
         for (String symbol : coins) {
-            List<Vela> velas = velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(symbol, tf);
+            ColumnasDeVelas velas = velaRepository.cargarColumnas(symbol, tf);
 
-            if (velas.isEmpty()) {
+            if (velas.timestamp().length == 0) {
                 log.warn("Aviso: No se encontraron velas para {} / {}", symbol, tf);
             } else {
                 velasPorSimbolo.put(symbol, velas);
-                log.debug("Cargadas {} velas para {}/{}", velas.size(), symbol, tf);
+                log.debug("Cargadas {} velas para {}/{}", velas.timestamp().length, symbol, tf);
             }
         }
 
@@ -109,60 +142,17 @@ public class BacktestingService implements ExecuteBacktestUseCase {
 
     @SuppressWarnings("java:S107")
     private String ejecutarMotorBacktest(String rutaEstrategia, String nombreEstrategia, String modelName,
-            String timeframe, Map<String, List<Vela>> velasPorSimbolo, BigDecimal capitalAsignado,
+            String timeframe, Map<String, ColumnasDeVelas> velasPorSimbolo, BigDecimal capitalAsignado,
             BigDecimal risk, boolean guardarTrades)
             throws StrategyExecutionException {
-        ConsoleLoader.getInstance().startDots("Serializando velas para el motor de backtest...");
-        Map<String, Map<String, Object>> velasMapeadas = transformarVelasParaPython(velasPorSimbolo);
-        ConsoleLoader.getInstance().stopClear();
-
-        Map<String, Object> payload = construirPayload(rutaEstrategia, timeframe, velasMapeadas, capitalAsignado, risk,
-                nombreEstrategia, modelName, guardarTrades);
+        Map<String, Object> payload = construirPayload(rutaEstrategia, timeframe, velasPorSimbolo, capitalAsignado,
+                risk, nombreEstrategia, modelName, guardarTrades);
 
         return invocarMotorPythonConRetries(payload);
     }
 
-    private Map<String, Map<String, Object>> transformarVelasParaPython(Map<String, List<Vela>> velasPorSimbolo) {
-        Map<String, Map<String, Object>> resultado = new LinkedHashMap<>();
-        velasPorSimbolo.forEach((symbol, listaVelas) -> resultado.put(symbol, columnasDeVelas(listaVelas)));
-        return resultado;
-    }
-
-    /**
-     * Velas en formato columnar (un array por campo) en vez de un mapa por vela: con históricos largos
-     * evita decenas de millones de objetos intermedios, y pandas lo consume directo con DataFrame(dict).
-     * double y no BigDecimal: msgpack-jackson rechaza los BigDecimal que no caben exactos en un double
-     * (p. ej. 1234567890.12345678) y Python usa float64 de todos modos.
-     */
-    Map<String, Object> columnasDeVelas(List<Vela> velas) {
-        int n = velas.size();
-        long[] timestamp = new long[n];
-        double[] open = new double[n];
-        double[] high = new double[n];
-        double[] low = new double[n];
-        double[] close = new double[n];
-        double[] volume = new double[n];
-        for (int i = 0; i < n; i++) {
-            Vela v = velas.get(i);
-            timestamp[i] = v.getOpenTime();
-            open[i] = v.getOpen().doubleValue();
-            high[i] = v.getHigh().doubleValue();
-            low[i] = v.getLow().doubleValue();
-            close[i] = v.getClose().doubleValue();
-            volume[i] = v.getVolume().doubleValue();
-        }
-        Map<String, Object> columnas = new LinkedHashMap<>();
-        columnas.put("timestamp", timestamp);
-        columnas.put("open", open);
-        columnas.put("high", high);
-        columnas.put("low", low);
-        columnas.put("close", close);
-        columnas.put("volume", volume);
-        return columnas;
-    }
-
     @SuppressWarnings("java:S107")
-    private Map<String, Object> construirPayload(String ruta, String tf, Map<String, Map<String, Object>> velas,
+    private Map<String, Object> construirPayload(String ruta, String tf, Map<String, ColumnasDeVelas> velas,
             BigDecimal capitalAsignado, BigDecimal risk, String nombreEstrategia, String modelName,
             boolean guardarTrades) {
         Map<String, Object> payload = new HashMap<>();
@@ -195,6 +185,8 @@ public class BacktestingService implements ExecuteBacktestUseCase {
                     // Un backtest fallido es determinista (estrategia, modelo, datos): reintentarlo solo
                     // repite el trabajo y duplicaría los trades que el motor añade al CSV.
                     .maxRetries(1)
+                    // El motor explica sus fallos en la respuesta y sale con 1: hay que leerla.
+                    .failOnNonZeroExit(false)
                     .stdinWriter(os -> escribirEnvelopeBacktest(os, payload))
                     .stdoutReader(this::parseResponseWithFallback)
                     .onStderrLine(line -> log.info("PY [backtest]: {}", line))

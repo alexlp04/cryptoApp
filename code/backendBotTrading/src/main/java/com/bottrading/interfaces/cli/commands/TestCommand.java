@@ -56,6 +56,11 @@ public final class TestCommand implements CliCommand {
             return;
         }
 
+        ejecutar(lineas, context);
+    }
+
+    /** Ejecuta las líneas de comandos.txt y cuenta las que han fallado o no han llegado a ejecutarse. */
+    void ejecutar(List<String> lineas, CliCommandContext context) {
         List<String[]> comandos = parsearComandos(lineas);
 
         if (comandos.isEmpty()) {
@@ -78,12 +83,22 @@ public final class TestCommand implements CliCommand {
             context.println().accept(">>> [" + (i + 1) + "/" + total + "] " + lineaOriginal);
 
             try {
-                if (!executeSupportedCommand(cmdParts, context)) {
-                    context.println().accept("Comando '" + nombreComando + "' no soportado en test. Se omite.");
-                    continue;
+                boolean ejecutado;
+                switch (nombreComando) {
+                    case "optimize" -> ejecutado = new OptimizeCommand().ejecutar(cmdParts, context);
+                    case "backtest" -> ejecutado = ejecutarBacktestConValoresFijos(cmdParts, context);
+                    default -> {
+                        context.println().accept("Comando '" + nombreComando + "' no soportado en test. Se omite.");
+                        continue;
+                    }
                 }
-                exitos++;
-                context.println().accept("<<< [" + (i + 1) + "/" + total + "] OK");
+                if (ejecutado) {
+                    exitos++;
+                    context.println().accept("<<< [" + (i + 1) + "/" + total + "] OK");
+                } else {
+                    fallos++;
+                    context.println().accept("<<< [" + (i + 1) + "/" + total + "] ERROR: no se ha ejecutado");
+                }
             } catch (Exception e) {
                 fallos++;
                 context.println().accept("<<< [" + (i + 1) + "/" + total + "] ERROR: " + e.getMessage());
@@ -95,27 +110,10 @@ public final class TestCommand implements CliCommand {
         context.println().accept("=== TEST FINALIZADO: " + exitos + " exitos, " + fallos + " fallos de " + total + " ===");
     }
 
-    private boolean executeSupportedCommand(String[] cmdParts, CliCommandContext context) {
-        String nombreComando = cmdParts[0];
-        switch (nombreComando) {
-            case "optimize" -> {
-                new OptimizeCommand().execute(cmdParts, context);
-                return true;
-            }
-            case "backtest" -> {
-                ejecutarBacktestConValoresFijos(cmdParts, context);
-                return true;
-            }
-            default -> {
-                return false;
-            }
-        }
-    }
-
-    private void ejecutarBacktestConValoresFijos(String[] cmdParts, CliCommandContext context) {
+    private boolean ejecutarBacktestConValoresFijos(String[] cmdParts, CliCommandContext context) {
         context.println().accept("[test] Backtest automatico con capital=10000, riesgo=0.02.");
         try (Scanner scanner = new Scanner(BACKTEST_TEST_INPUT)) {
-            new BacktestCommand().execute(cmdParts, context.withScanner(scanner));
+            return new BacktestCommand().ejecutar(cmdParts, context.withScanner(scanner));
         }
     }
 

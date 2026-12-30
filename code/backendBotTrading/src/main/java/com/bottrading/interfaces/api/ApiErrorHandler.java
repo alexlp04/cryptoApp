@@ -31,7 +31,7 @@ import lombok.extern.slf4j.Slf4j;
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 public class ApiErrorHandler extends ResponseEntityExceptionHandler {
 
-    private static final String INTERNO = "Error interno: mira los logs";
+    static final String INTERNO = "Error interno: mira los logs";
     private static final String NO_VALIDA = "Petición no válida";
 
     /** Una ruta absoluta (no «BTC/EUR»), una sentencia SQL o el nombre de una clase de Java. */
@@ -91,7 +91,8 @@ public class ApiErrorHandler extends ResponseEntityExceptionHandler {
         return ResponseEntity.status(status).body(Map.of("error", texto));
     }
 
-    private static String publico(String mensaje, String generico) {
+    /** El mensaje, salvo que enseñe algo interno. */
+    static String publico(String mensaje, String generico) {
         return mensaje == null || DETALLE_INTERNO.matcher(mensaje).find() ? generico : mensaje;
     }
 }
