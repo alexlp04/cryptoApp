@@ -10,10 +10,10 @@ from decimal import Decimal
 
 import numpy as np
 import pandas as pd
-from ipc_protocol import read_request_payload
+from ipc_protocol import listen_position_updates, open_raw_stdin, read_request_payload
 from model_loader import NEUTRAL, decode_deep_learning, load_model
 from risk_management import PositionTracker, strategy_levels
-from rt_stream import kline_events, strategy_candle_start
+from rt_stream import apply_position_update, kline_events, strategy_candle_start
 from shared_utils import (
     build_signal_line,
     emit_heartbeats,
@@ -251,6 +251,7 @@ async def run_symbol(
     high_activity_test_mode: bool = False,
     open_position: dict | None = None,
     watched: dict[str, int] | None = None,
+    updates: dict[str, dict] | None = None,
 ) -> None:
     logger.info("Iniciando AI Stream para %s en %s", symbol, timeframe)
     strategy = load_strategy_by_path(strategy_path, capital, risk_per_trade)
@@ -279,6 +280,8 @@ async def run_symbol(
     async for event in kline_events(symbol, timeframe, df_buffer, buffer_size, fetch_recent_klines, watched):
         k, data = event.k, event.data
         try:
+            apply_position_update(symbol, tracker, updates, df_buffer, int(k["t"]))
+
             # Lo que pasó sin mirar: el stop vive en el exchange, así que si se tocó ya está vendido.
             # En real eso lo dice el exchange, no estas velas.
             hit = None if is_real else tracker.first_missed_stop(event.missed)
@@ -380,7 +383,11 @@ async def run_symbol(
 def main() -> None:
     logger.info("Motor Python AI RT iniciado. Esperando Payload de Java...")
     try:
-        payload = read_request_payload()
+        stdin = open_raw_stdin()
+        payload = read_request_payload(stdin)
+        # stdin se queda abierto: por él llegan los avisos de Java sobre las posiciones.
+        updates: dict[str, dict] = {}
+        listen_position_updates(stdin, updates)
         high_activity_test_mode = bool(payload.get("high_activity_test", False))
         logger.info("Configuracion recibida para %d simbolos (high_activity_test=%s)",
                     len(payload.get("symbols", [])), high_activity_test_mode)
@@ -400,6 +407,8 @@ def main() -> None:
             high_activity_test_mode=high_activity_test_mode,
             open_positions=payload.get("open_positions") or {},
             watched_until=payload.get("watched_until") or {},
+            last_stops=payload.get("last_stops") or {},
+            updates=updates,
         ))
     except Exception as e:
         logger.critical("Fallo catastrofico en el motor IA: %s", str(e), exc_info=True)
@@ -416,13 +425,20 @@ async def run_all(
     high_activity_test_mode: bool = False,
     open_positions: dict | None = None,
     watched_until: dict | None = None,
+    last_stops: dict | None = None,
+    updates: dict | None = None,
 ) -> None:
     # Lo comparten los streams, que la actualizan, y el latido, que se la cuenta a Java.
     watched = {symbol: int(ms) for symbol, ms in (watched_until or {}).items()}
+    # Aviso inicial: cuándo saltó el último stop. setdefault: un aviso ya llegado por stdin es más nuevo.
+    updates = {} if updates is None else updates
+    for symbol, stopped_at in (last_stops or {}).items():
+        updates.setdefault(symbol, {"symbol": symbol, "position": (open_positions or {}).get(symbol),
+                                    "stopped_at": int(stopped_at)})
     tasks = [
         run_symbol(sym, timeframe, strategy_path, model_name, capital, risk_per_trade, is_real,
                    high_activity_test_mode=high_activity_test_mode,
-                   open_position=(open_positions or {}).get(sym), watched=watched)
+                   open_position=(open_positions or {}).get(sym), watched=watched, updates=updates)
         for sym in symbols
     ]
     # Heartbeat de liveness: mantiene vivo el canal RT aunque no haya señales.

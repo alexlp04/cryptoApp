@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import io
+import pathlib
 import struct
+import subprocess
 import sys
 
 import msgpack
 import pytest
 from ipc_protocol import (
     _to_text_keys,
+    listen_position_updates,
     read_request_payload,
     write_error,
     write_response,
@@ -199,6 +202,74 @@ class TestReadRequestPayload:
         # Then
         assert isinstance(result["velas"], list)
         assert result["velas"][0]["close"] == "40000"
+
+
+# ─── Tests: el canal que se queda abierto ────────────────────────────────────
+
+class _DeByteEnByte(io.BytesIO):
+    """Stream que entrega un byte por lectura, como puede hacer un pipe sin buffer."""
+
+    def read(self, size=-1):
+        return super().read(min(size, 1))
+
+
+class TestCanalAbierto:
+
+    def test_dos_frames_seguidos_se_leen_de_uno_en_uno(self):
+        stream = io.BytesIO(_build_framed({"n": 1}) + _build_framed({"n": 2}))
+
+        assert read_request_payload(stream) == {"n": 1}
+        assert read_request_payload(stream) == {"n": 2}
+
+    def test_las_lecturas_parciales_se_completan(self):
+        stream = _DeByteEnByte(_build_framed({"n": 1}) + _build_framed({"n": 2}))
+
+        assert read_request_payload(stream) == {"n": 1}
+        assert read_request_payload(stream) == {"n": 2}
+
+    def test_el_hilo_deja_el_ultimo_aviso_de_cada_moneda_y_termina_con_stdin(self, caplog):
+        avisos = [{"symbol": "BTCUSDT", "stopped_at": 1}, {"symbol": "ETHUSDT", "stopped_at": 2},
+                  {"symbol": "BTCUSDT", "stopped_at": 3}]
+        updates: dict = {}
+
+        hilo = listen_position_updates(io.BytesIO(b"".join(map(_build_framed, avisos))), updates)
+        hilo.join(5)
+
+        assert not hilo.is_alive() and hilo.daemon
+        assert updates == {"BTCUSDT": avisos[2], "ETHUSDT": avisos[1]}
+        assert caplog.records == []
+
+    @pytest.mark.parametrize("basura", [b"esto no es un frame", b"\x00\x00", _build_framed({"sin": "moneda"})])
+    def test_con_basura_deja_de_escuchar_sin_lanzar(self, caplog, basura):
+        updates: dict = {}
+
+        hilo = listen_position_updates(io.BytesIO(basura + _build_framed({"symbol": "BTCUSDT"})), updates)
+        hilo.join(5)
+
+        assert not hilo.is_alive()
+        assert updates == {}
+        assert [r.levelname for r in caplog.records] == ["ERROR"]
+
+    def test_el_motor_sale_con_su_codigo_con_stdin_aun_abierto(self):
+        hijo = """
+import sys, time
+from ipc_protocol import listen_position_updates, open_raw_stdin, read_request_payload
+stdin = open_raw_stdin()
+read_request_payload(stdin)
+listen_position_updates(stdin, {})
+time.sleep(0.2)  # que el hilo llegue a bloquearse leyendo
+sys.exit(3)
+"""
+        scripts = pathlib.Path(__file__).resolve().parent.parent
+        with subprocess.Popen([sys.executable, "-c", hijo], cwd=scripts,
+                              stdin=subprocess.PIPE, stderr=subprocess.PIPE) as proceso:
+            proceso.stdin.write(_build_framed({"symbols": []}))
+            proceso.stdin.flush()
+            codigo = proceso.wait(timeout=20)  # sin cerrar stdin
+            errores = proceso.stderr.read().decode()
+
+        assert codigo == 3, errores
+        assert "Fatal Python error" not in errores
 
 
 # ─── Tests: write_response ────────────────────────────────────────────────────

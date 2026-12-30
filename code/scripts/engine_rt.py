@@ -5,9 +5,9 @@ from collections import deque
 from decimal import Decimal
 
 import pandas as pd
-from ipc_protocol import read_request_payload
+from ipc_protocol import listen_position_updates, open_raw_stdin, read_request_payload
 from risk_management import PositionTracker, strategy_levels
-from rt_stream import kline_events, strategy_candle_start
+from rt_stream import apply_position_update, kline_events, strategy_candle_start
 from shared_utils import (
     build_signal_line,
     emit_heartbeats,
@@ -78,6 +78,7 @@ async def run_symbol(
     max_candles: int = 100,
     open_position: dict | None = None,
     watched: dict[str, int] | None = None,
+    updates: dict[str, dict] | None = None,
 ) -> None:
     """Procesa stream kline de un simbolo y emite senales al runtime Java.
 
@@ -116,6 +117,8 @@ async def run_symbol(
         k = event.k
         try:
             open_time = int(k["t"])
+
+            apply_position_update(symbol, tracker, updates, buffer, open_time)
 
             # Lo que pasó sin mirar: el stop vive en el exchange, así que si se tocó ya está vendido.
             # En real eso lo dice el exchange, no estas velas.
@@ -211,7 +214,11 @@ def main() -> None:
     """Punto de entrada: recibe configuracion IPC y arranca tareas async."""
     logger.info("Motor Python RT iniciado. Esperando configuracion de Java...")
     try:
-        payload = read_request_payload()
+        stdin = open_raw_stdin()
+        payload = read_request_payload(stdin)
+        # stdin se queda abierto: por él llegan los avisos de Java sobre las posiciones.
+        updates: dict[str, dict] = {}
+        listen_position_updates(stdin, updates)
         logger.info("Configuracion recibida para %d simbolos", len(payload.get("symbols", [])))
         
         asyncio.run(run_all(
@@ -223,6 +230,8 @@ def main() -> None:
             is_real=payload.get("is_real", False),
             open_positions=payload.get("open_positions") or {},
             watched_until=payload.get("watched_until") or {},
+            last_stops=payload.get("last_stops") or {},
+            updates=updates,
         ))
     except Exception as e:
         logger.critical("Fallo catastrofico en el motor: %s", str(e), exc_info=True)
@@ -237,10 +246,17 @@ async def run_all(
     is_real: bool,
     open_positions: dict | None = None,
     watched_until: dict | None = None,
+    last_stops: dict | None = None,
+    updates: dict | None = None,
 ) -> None:
     """Lanza un task por simbolo y mantiene el proceso vivo mientras haya streams."""
     # Lo comparten los streams, que la actualizan, y el latido, que se la cuenta a Java.
     watched = {symbol: int(ms) for symbol, ms in (watched_until or {}).items()}
+    # Aviso inicial: cuándo saltó el último stop. setdefault: un aviso ya llegado por stdin es más nuevo.
+    updates = {} if updates is None else updates
+    for symbol, stopped_at in (last_stops or {}).items():
+        updates.setdefault(symbol, {"symbol": symbol, "position": (open_positions or {}).get(symbol),
+                                    "stopped_at": int(stopped_at)})
     tasks = [
         run_symbol(
             sym,
@@ -251,6 +267,7 @@ async def run_all(
             is_real,
             open_position=(open_positions or {}).get(sym),
             watched=watched,
+            updates=updates,
         )
         for sym in symbols
     ]
