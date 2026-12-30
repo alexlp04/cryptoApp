@@ -29,6 +29,7 @@ import com.bottrading.trading.application.port.out.ExchangePort.Estado;
 import com.bottrading.trading.application.port.out.ExchangePort.Orden;
 import com.bottrading.trading.application.port.out.PosicionRepositoryPort;
 import com.bottrading.trading.domain.Lado;
+import com.bottrading.trading.domain.MotivoCierre;
 import com.bottrading.trading.domain.Posicion;
 import com.bottrading.trading.domain.RiskRules;
 import com.bottrading.trading.infrastructure.bridge.ProcessedSignalRegistry;
@@ -207,7 +208,8 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
         if (p == null) {
             return; // lo normal si el stop del exchange saltó antes
         }
-        pedirSalida(p); // si la base de datos falla aquí, la señal se reintenta; después ya no hace falta
+        // Si la base de datos falla aquí, la señal se reintenta; después ya no hace falta.
+        pedirSalida(p, MotivoCierre.de(signal.getReason()));
         log.info("[{}] SELL {} ({})", e.getId(), p.getSimbolo(), signal.getReason());
         intentar(p, null);
     }
@@ -262,7 +264,7 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
         if (p.getOrdenSalida() == null && estaBajoElStop(p, exchange, base)) {
             log.warn("{} está por debajo de su stop ({}) y no se ha vendido: se vende a mercado", p.getSimbolo(),
                     p.getStopLoss());
-            pedirSalida(p);
+            pedirSalida(p, MotivoCierre.STOP);
         }
         if (p.getOrdenStop() != null) {
             Optional<Orden> stop = revisarStop(p, exchange, base);
@@ -310,8 +312,11 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
             Orden orden = stop.get();
             tx.executeWithoutResult(status -> {
                 p.setOrdenStop(null);
-                if (orden.unidades().signum() > 0 && p.getOrdenSalida() == null) {
-                    p.setOrdenSalida(UUID.randomUUID().toString()); // saltó a medias: hay que vender el resto
+                if (orden.unidades().signum() > 0) {
+                    p.setMotivoCierre(MotivoCierre.STOP); // aunque ya se hubiera pedido salir por otra cosa
+                    if (p.getOrdenSalida() == null) {
+                        p.setOrdenSalida(UUID.randomUUID().toString()); // saltó a medias: hay que vender el resto
+                    }
                 }
                 anotarVenta(p, orden);
             });
@@ -346,7 +351,7 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
                 }
                 log.error("Quedan {} {} en {} que no llegan al mínimo para venderse: la posición se cierra sin ellos",
                         resto, base, p.getExchange(), ex);
-                tx.executeWithoutResult(status -> cerrar(p));
+                tx.executeWithoutResult(status -> cerrar(p, null));
                 return;
             }
         }
@@ -407,6 +412,7 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
 
     private void anularCompra(Posicion p, String motivo) {
         tx.executeWithoutResult(status -> {
+            p.setMotivoCierre(MotivoCierre.CANCELLED);
             contabilizar(p, BigDecimal.ZERO, "anulada");
             posicionRepo.save(p);
         });
@@ -420,7 +426,7 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
         p.setComisiones(p.getComisiones().add(comision));
         p.setFlujoEuros(p.getFlujoEuros().add(venta.euros()).subtract(comision));
         if (venta.estado() == Estado.EJECUTADA) {
-            cerrar(p);
+            cerrar(p, venta.hora());
         } else {
             posicionRepo.save(p);
         }
@@ -440,14 +446,21 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
         return BigDecimal.ZERO;
     }
 
-    /** Lo que no se haya podido vender cuenta como perdido: esas monedas siguen en el exchange, fuera de la app. */
-    private void cerrar(Posicion p) {
+    /**
+     * Lo que no se haya podido vender cuenta como perdido: esas monedas siguen en el exchange, fuera de la app.
+     *
+     * @param hora la de la orden que cierra la posición; nula, ahora
+     */
+    private void cerrar(Posicion p, Instant hora) {
         if (p.getUnidadesVendidas().signum() > 0) {
             BigDecimal pagado = p.getUnidades().multiply(p.getPrecioEntrada());
             BigDecimal cobrado = p.getFlujoEuros().add(pagado).add(p.getComisiones());
             p.setPrecioSalida(cobrado.divide(p.getUnidadesVendidas(), SCALE, RoundingMode.HALF_UP));
         }
         contabilizar(p, p.getFlujoEuros(), "close");
+        if (hora != null) {
+            p.setFechaCierre(hora);
+        }
         posicionRepo.save(p);
         log.info("[{}] Cierre real {} @ {} (PnL neto {}, comisiones {})", p.getInstancia().getId(), p.getSimbolo(),
                 p.getPrecioSalida(), p.getPnl(), p.getComisiones());
@@ -527,7 +540,7 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
             InstanciaEstrategia e = instanciaRepo.findById(instanciaId)
                     .orElseThrow(() -> new ValidationException("Estrategia no encontrada: " + instanciaId));
             List<Posicion> abiertas = posicionRepo.findByInstanciaAndAbiertaTrue(e);
-            abiertas.forEach(this::pedirSalida); // todas, aunque falle la primera: el repaso las terminará
+            abiertas.forEach(p -> pedirSalida(p, MotivoCierre.TERMINATED)); // todas, aunque falle la primera: el repaso las terminará
             if (!abiertas.isEmpty()) {
                 ExchangePort exchange = conexion.conectar();
                 abiertas.forEach(p -> avanzar(p, exchange));
@@ -547,9 +560,11 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
 
     // ---------------------------------------------------------------- auxiliares
 
-    private void pedirSalida(Posicion p) {
+    /** El motivo se apunta al pedir la salida: vender puede llevar varios pasos y un reinicio por medio. */
+    private void pedirSalida(Posicion p, MotivoCierre motivo) {
         if (p.getOrdenSalida() == null) {
             p.setOrdenSalida(UUID.randomUUID().toString());
+            p.setMotivoCierre(motivo);
             guardar(p);
         }
     }

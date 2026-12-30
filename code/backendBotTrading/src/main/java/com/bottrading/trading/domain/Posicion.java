@@ -53,6 +53,11 @@ public class Posicion extends BaseEntity {
     @Column(name = "fecha_cierre")
     private Instant fechaCierre;
 
+    /** Nulo mientras no se pide la salida y en las posiciones anteriores a la V19. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "motivo_cierre", length = 20)
+    private MotivoCierre motivoCierre;
+
     // Solo en posiciones reales. El id de cada orden se guarda antes de enviarla (ver RealTradingService).
 
     /** Dónde se abrió: con las claves de otro exchange sus órdenes no aparecen. */
@@ -150,6 +155,14 @@ public class Posicion extends BaseEntity {
 
     public void setFechaCierre(Instant fechaCierre) {
         this.fechaCierre = fechaCierre;
+    }
+
+    public MotivoCierre getMotivoCierre() {
+        return motivoCierre;
+    }
+
+    public void setMotivoCierre(MotivoCierre motivoCierre) {
+        this.motivoCierre = motivoCierre;
     }
 
     public BigDecimal getUnidades() {

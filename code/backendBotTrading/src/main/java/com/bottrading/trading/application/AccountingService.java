@@ -16,6 +16,7 @@ import com.bottrading.trading.application.port.out.PosicionRepositoryPort;
 import com.bottrading.trading.domain.Posicion;
 import com.bottrading.trading.domain.LedgerEntry;
 import com.bottrading.trading.domain.LedgerType;
+import com.bottrading.trading.domain.MotivoCierre;
 import com.bottrading.wallet.application.port.out.WalletRepositoryPort;
 import com.bottrading.wallet.domain.Wallet;
 import com.bottrading.wallet.domain.WalletType;
@@ -247,6 +248,7 @@ public class AccountingService implements AccountingUseCase {
             pos.setPrecioSalida(pos.getPrecioEntrada());
             pos.setPnl(BigDecimal.ZERO);
             pos.setFechaCierre(Instant.now());
+            pos.setMotivoCierre(MotivoCierre.TERMINATED);
             posicionRepo.save(pos);
         }
         log.warn("Estrategia {} terminada con {} comprometido: posiciones cerradas a coste (PnL 0)",

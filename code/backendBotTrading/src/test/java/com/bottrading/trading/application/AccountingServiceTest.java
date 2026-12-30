@@ -508,6 +508,7 @@ class AccountingServiceTest {
             assertThat(pos.getPnl().compareTo(BigDecimal.ZERO), is(0));
             assertThat(pos.getPrecioSalida(), is(new BigDecimal("0.6234")));
             verify(posicionRepo).save(pos);
+            assertThat(pos.getMotivoCierre(), is(com.bottrading.trading.domain.MotivoCierre.TERMINATED));
         }
 
         @Test

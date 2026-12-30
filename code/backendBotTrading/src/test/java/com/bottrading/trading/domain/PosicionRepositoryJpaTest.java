@@ -1,6 +1,7 @@
 package com.bottrading.trading.domain;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -74,6 +75,33 @@ class PosicionRepositoryJpaTest {
         List<Posicion> serie = posiciones.findByInstanciaIdAndAbiertaFalseOrderByFechaCierreAsc(a.getId());
 
         assertEquals(List.of(pronto.getId(), tarde.getId()), serie.stream().map(Posicion::getId).toList());
+    }
+
+    private Posicion cerrada(InstanciaEstrategia i, MotivoCierre motivo, long cierre) {
+        Posicion p = posicion(i, false, cierre);
+        p.setMotivoCierre(motivo);
+        return posiciones.save(p);
+    }
+
+    @Test
+    @DisplayName("La última salida protectora es el stop u objetivo más reciente de esa estrategia y moneda")
+    void last_protective_exit() {
+        InstanciaEstrategia a = instancia();
+        InstanciaEstrategia b = instancia();
+        assertTrue(posiciones.ultimaSalidaProtectora(a, "BTCUSDT").isEmpty());
+
+        cerrada(a, MotivoCierre.STOP, 10);
+        Posicion objetivo = cerrada(a, MotivoCierre.TARGET, 20);
+        cerrada(a, MotivoCierre.SIGNAL, 30);
+        cerrada(b, MotivoCierre.STOP, 40);
+        Posicion otraMoneda = cerrada(a, MotivoCierre.STOP, 50);
+        otraMoneda.setSimbolo("ETHUSDT");
+        posiciones.save(otraMoneda);
+        Posicion abierta = posicion(a, true, 0);
+        abierta.setMotivoCierre(MotivoCierre.STOP); // pedida la salida y aún sin vender
+        posiciones.save(abierta);
+
+        assertEquals(objetivo.getId(), posiciones.ultimaSalidaProtectora(a, "BTCUSDT").orElseThrow().getId());
     }
 
     @Test
