@@ -156,7 +156,7 @@ struct Optimizacion {
 #[tool_router(router = consultas)]
 impl CryptoApp {
     #[tool(
-        description = "Salud de la app: UP, o DOWN si alguna estrategia activa se quedó sin proceso",
+        description = "Salud de la app: UP, o DOWN si alguna estrategia activa se quedó sin proceso. También la última copia de la base y si está atrasada",
         annotations(read_only_hint = true)
     )]
     async fn estado(&self) -> Result<String, String> {

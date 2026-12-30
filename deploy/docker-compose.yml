@@ -56,6 +56,8 @@ services:
       CRYPTOAPP_AUTORESUME: "true"
       # Guarda cada noche los datos externos (miedo y codicia, funding, titulares...).
       CRYPTOAPP_EXTERNAL_DATA: "true"
+      # Solo para saber si hay que esperar copias: /status avisa si la última es vieja. La copia la hace copia-bd.sh fuera.
+      CRYPTOAPP_BACKUP_DIR: ${CRYPTOAPP_BACKUP_DIR:-}
       # API REST (tokens en secrets/api.token y secrets/api-control.token). Escucha en todas las interfaces DEL CONTENEDOR; el puerto
       # solo se publica en 127.0.0.1 de la Pi: para verlo desde el móvil, VPN (ver README).
       SPRING_MAIN_WEBAPPLICATIONTYPE: servlet

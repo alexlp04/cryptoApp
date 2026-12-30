@@ -55,7 +55,7 @@ class ApiExternalDataTest {
         datos.descargarTitulares();
         repositorio.guardarValores(List.of(new Valor("vix", "", LocalDate.of(2026, 1, 10), 15.5)), 2000);
         ApiQueryService consultas = mock(ApiQueryService.class);
-        when(consultas.status()).thenReturn(new Status("UP", List.of(), List.of(), Map.of(), List.of()));
+        when(consultas.status()).thenReturn(new Status("UP", List.of(), List.of(), Map.of(), List.of(), null, false));
         MockMvc mvc = MockMvcBuilders.standaloneSetup(new ApiController(consultas, mock(ApiJobService.class),
                 mock(StrategyCatalogUseCase.class), datos)).addFilters(new ApiTokenFilter(TOKEN, ""))
                 // Las fechas como texto, igual que las escribe Spring Boot en la app.
