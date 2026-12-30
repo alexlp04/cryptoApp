@@ -1,7 +1,6 @@
 package com.bottrading.trading.infrastructure.bridge;
 
 import java.io.IOException;
-import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -65,21 +64,41 @@ public class RealtimeProcessSupervisor {
     }
 
     /**
-     * Envía la configuración inicial al proceso Python por STDIN.
+     * Envía la configuración inicial al proceso Python por STDIN, que queda abierto para los avisos.
      */
     public void enviarPayload(Process process, InstanciaEstrategia instancia, List<String> symbols,
-            Map<String, Map<String, Object>> posicionesAbiertas, Map<String, Long> vigiladaHasta)
-            throws PythonProcessException {
+            Map<String, Map<String, Object>> posicionesAbiertas, Map<String, Long> vigiladaHasta,
+            Map<String, Long> ultimasSalidas) throws PythonProcessException {
         Map<String, Object> payload = construirPayload(instancia, symbols, posicionesAbiertas, vigiladaHasta);
-        
-        try (OutputStream os = process.getOutputStream()) {
-            IpcMessagePackCodec.writeEnvelope(os, IpcMessageType.RT_SIGNAL, payload);
-            log.debug("Payload enviado a proceso RT: {}", instancia.getId());
-        } catch (IOException e) {
-            throw new PythonProcessException("Error al enviar configuración a Python: " + e.getMessage(), e);
-        }
+        payload.put("last_stops", ultimasSalidas);
+        escribir(process, IpcMessageType.RT_SIGNAL, payload);
+        log.debug("Payload enviado a proceso RT: {}", instancia.getId());
     }
 
+    /**
+     * Dice al motor en marcha lo que de verdad hay abierto en una moneda.
+     *
+     * @param posicion  stop, objetivo y lado; nulo si no hay nada abierto
+     * @param pararonEn cuándo saltó el último stop u objetivo (ms UTC); nulo si nunca
+     */
+    public void enviarPosicion(Process process, String simbolo, Map<String, Object> posicion, Long pararonEn)
+            throws PythonProcessException {
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("symbol", simbolo);
+        payload.put("position", posicion);
+        payload.put("stopped_at", pararonEn);
+        escribir(process, IpcMessageType.RT_POSITION, payload);
+    }
+
+    /** Sin cerrar el stdin: cerrarlo deja al motor sin avisos. El proceso se mata al parar la estrategia. */
+    private static void escribir(Process process, IpcMessageType tipo, Map<String, Object> payload)
+            throws PythonProcessException {
+        try {
+            IpcMessagePackCodec.writeEnvelope(process.getOutputStream(), tipo, payload);
+        } catch (IOException e) {
+            throw new PythonProcessException("Error al enviar " + tipo + " a Python: " + e.getMessage(), e);
+        }
+    }
 
     private String resolverScriptPath(InstanciaEstrategia instancia) {
         if (instancia.getNombreModelo() != null && !instancia.getNombreModelo().isEmpty()) {

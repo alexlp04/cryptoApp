@@ -4,8 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.math.BigDecimal;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -13,6 +18,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import com.bottrading.strategy.domain.InstanciaEstrategia;
+import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessagePackCodec;
 
 class RealtimeProcessSupervisorTest {
 
@@ -73,5 +79,47 @@ class RealtimeProcessSupervisorTest {
                 Map.of(), Map.of("BTCUSDT", 1_800_000_000_000L));
 
         assertEquals(Map.of("BTCUSDT", 1_800_000_000_000L), payload.get("watched_until"));
+    }
+
+    /** El stdin del proceso: recuerda si lo han cerrado. */
+    private static final class Entrada extends ByteArrayOutputStream {
+        private boolean cerrada;
+
+        @Override
+        public void close() {
+            cerrada = true;
+        }
+    }
+
+    @Test
+    @DisplayName("El stdin queda abierto tras la configuración y por él van los avisos (#187)")
+    void stdin_stays_open_for_position_messages() throws Exception {
+        Entrada stdin = new Entrada();
+        Process proceso = mock(Process.class);
+        when(proceso.getOutputStream()).thenReturn(stdin);
+        Map<String, Object> posicion = Map.of("stop", 95.0, "take_profit", 110.0, "side", "LONG");
+
+        supervisor.enviarPayload(proceso, instancia(false, null), List.of("BTCUSDT"), Map.of(), Map.of(),
+                Map.of("BTCUSDT", 1_800_000_000_000L));
+        supervisor.enviarPosicion(proceso, "BTCUSDT", posicion, 1_800_000_000_000L);
+        supervisor.enviarPosicion(proceso, "ETHUSDT", null, null);
+
+        assertFalse(stdin.cerrada);
+        InputStream enviado = new ByteArrayInputStream(stdin.toByteArray());
+        Map<String, Object> configuracion = IpcMessagePackCodec.readEnvelope(enviado);
+        assertEquals("RT_SIGNAL", configuracion.get("message_type"));
+        assertEquals(Map.of("BTCUSDT", 1_800_000_000_000L),
+                ((Map<?, ?>) configuracion.get("payload")).get("last_stops"));
+
+        Map<String, Object> aviso = IpcMessagePackCodec.readEnvelope(enviado);
+        assertEquals("RT_POSITION", aviso.get("message_type"));
+        assertEquals(Map.of("symbol", "BTCUSDT", "position", posicion, "stopped_at", 1_800_000_000_000L),
+                aviso.get("payload"));
+
+        Map<String, Object> vacio = new HashMap<>();
+        vacio.put("symbol", "ETHUSDT");
+        vacio.put("position", null);
+        vacio.put("stopped_at", null);
+        assertEquals(vacio, IpcMessagePackCodec.readEnvelope(enviado).get("payload"));
     }
 }
