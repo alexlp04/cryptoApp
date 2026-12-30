@@ -115,9 +115,8 @@ siga a `requirements.txt`). TensorFlow no va en la imagen (no hay rueda de la ve
   `data/logs/ultima-copia`; `/status` da `ultimaCopia` y `copiaAtrasada` (más de 48 h), sin cambiar `status`.
 - Todo tiene tope: la consola (Docker, 3×10 MB) y los ficheros de `logs/`. Sin memoria, la JVM sale y Docker la reinicia.
 
-Probado en x86
-con la pila completa (registro, login, `fetch` por el motor Python, parada y reinicio con datos; Flyway V18, los datos externos, y la
-copia y su restauración);
+Probado en x86 con la pila completa (registro, login, `fetch` por el motor Python, parada y reinicio con datos; Flyway V18, los
+datos externos, y la copia y su restauración);
 arm64 no se ha podido ejecutar todavía.
 
 **Reanudación en el arranque** (`CRYPTOAPP_AUTORESUME`, apagada por defecto y activa en el compose): la columna
@@ -336,7 +335,8 @@ corto si la estrategia los permite) y la predicción neutral no hace nada (tambi
 predicción distinta de 1. Diferencias conocidas que quedan: el motor RT exige probabilidad >= 0,52 en modelos
 binarios de scikit-learn y el backtest usa el argmax; el RT omite la predicción si algún feature es NaN y el
 backtest los rellena con 0; el SVM final se guarda sin `predict_proba` (`probability=False`), así que en RT decide
-sin umbral de confianza, igual que el backtest. La banda neutra de la sigmoide no entra ni cierra, en backtest y en vivo. Los modelos Keras decodifican su salida con una sola función
+sin umbral de confianza, igual que el backtest. La banda neutra de la sigmoide no entra ni cierra, en backtest y en vivo.
+Los modelos Keras decodifican su salida con una sola función
 (`model_loader.decode_deep_learning`) en backtest y RT; los modelos se cargan desde `model_loader.py`.
 
 El SVM y la regresión logística se guardan como `Pipeline` con su `StandardScaler`, ajustado solo con el train, así que
