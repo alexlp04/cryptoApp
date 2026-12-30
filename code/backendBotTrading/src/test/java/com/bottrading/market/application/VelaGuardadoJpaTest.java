@@ -22,6 +22,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
 import com.bottrading.market.application.port.out.VelaRepositoryPort;
+import com.bottrading.market.domain.Vela;
+import com.bottrading.market.domain.VelaRepository;
 import com.bottrading.trading.infrastructure.bridge.PythonBridgeFacade;
 import com.google.gson.JsonParser;
 
@@ -36,21 +38,42 @@ class VelaGuardadoJpaTest {
     @Autowired
     private JdbcTemplate jdbc;
 
+    @Autowired
+    private VelaRepository velas;
+
     /** Guarda por el camino de fetchRange la vela que devolvería Binance. */
-    private void guardar(String klines) {
+    private void guardar(String symbol, String klines) {
         FetchService service = spy(new FetchService(mock(VelaRepositoryPort.class), jdbc,
                 mock(PythonBridgeFacade.class)));
         doReturn(JsonParser.parseString(klines).getAsJsonArray()).when(service)
                 .requestKlines(any(), anyString(), anyString(), anyLong(), anyLong());
         LocalDateTime apertura = LocalDateTime.ofEpochSecond(APERTURA / 1000, 0, ZoneOffset.UTC);
-        service.fetchRange("BTCUSDT", "1h", apertura, apertura);
+        service.fetchRange(symbol, "1h", apertura, apertura);
+    }
+
+    @Test
+    @DisplayName("Caben un símbolo de 12 letras y volúmenes de billones (#185)")
+    void simbolo_largo_y_volumen_enorme() {
+        String volumen = "5000000000000.12345678";
+        guardar("1000SATSUSDT", "[[" + APERTURA + ",\"1\",\"2\",\"0.5\",\"1.5\",\"" + volumen + "\","
+                + (APERTURA + 1) + ",\"" + volumen + "\",7,\"" + volumen + "\",\"" + volumen + "\"]]");
+        jdbc.update("INSERT INTO cobertura_velas (symbol, time_interval, cubierto_desde) VALUES (?, ?, ?)",
+                "1000SATSUSDT", "1h", APERTURA);
+
+        Vela vela = velas.findBySymbolAndIntervalOrderByOpenTimeAsc("1000SATSUSDT", "1h").getFirst();
+
+        BigDecimal esperado = new BigDecimal(volumen);
+        assertEquals(esperado, vela.getVolume());
+        assertEquals(esperado, vela.getQuoteVolume());
+        assertEquals(esperado, vela.getTakerBaseVolume());
+        assertEquals(esperado, vela.getTakerQuoteVolume());
     }
 
     @Test
     @DisplayName("Volver a guardar una vela cambia todas sus columnas (#185)")
     void el_segundo_guardado_cambia_todas_las_columnas() {
-        guardar("[[" + APERTURA + ",\"1\",\"2\",\"3\",\"4\",\"5\"," + (APERTURA + 1) + ",\"6\",7,\"8\",\"9\"]]");
-        guardar("[[" + APERTURA + ",\"11\",\"12\",\"13\",\"14\",\"15\"," + (APERTURA + 2)
+        guardar("BTCUSDT", "[[" + APERTURA + ",\"1\",\"2\",\"3\",\"4\",\"5\"," + (APERTURA + 1) + ",\"6\",7,\"8\",\"9\"]]");
+        guardar("BTCUSDT", "[[" + APERTURA + ",\"11\",\"12\",\"13\",\"14\",\"15\"," + (APERTURA + 2)
                 + ",\"16\",17,\"18\",\"19\"]]");
 
         Map<String, Object> fila = jdbc.queryForMap("SELECT open, high, low, close, volume, close_time, "
