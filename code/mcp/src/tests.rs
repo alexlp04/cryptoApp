@@ -148,7 +148,7 @@ async fn los_datos_externos_se_consultan_sin_token_de_control() {
 async fn lanzar_manda_los_campos_con_los_nombres_de_la_api() {
     let (url, api) = fake_api("201 Created", "{}");
     let args = json!({"estrategia": "BreakoutStrategy", "timeframe": "12h", "simbolos": ["BTCUSDT"], "walletId": 3,
-                      "capital": 10000, "riesgo": 0.02});
+                      "capital": 10000, "riesgo": 0.02, "exchange": "bitvavo"});
 
     call(&connect(&url, true).await, "lanzar_estrategia", args).await;
 
@@ -158,6 +158,24 @@ async fn lanzar_manda_los_campos_con_los_nombres_de_la_api() {
     assert_eq!(
         (&body["walletId"], &body["riesgo"], &body["modelo"]),
         (&json!(3), &json!(0.02), &Value::Null)
+    );
+    assert_eq!(body["exchange"], "bitvavo");
+}
+
+#[tokio::test]
+async fn el_backtest_manda_el_exchange_y_las_fechas() {
+    let (url, api) = fake_api("202 Accepted", "{}");
+    let args = json!({"estrategia": "BreakoutStrategy", "timeframe": "12h", "simbolos": ["BTCUSDT"], "riesgo": 0.02,
+                      "exchange": "binance", "desde": "2021-01-01", "hasta": "2024-12-31"});
+
+    call(&connect(&url, true).await, "backtest", args).await;
+
+    let request = api.join().unwrap();
+    let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert!(request.starts_with("POST /api/v1/jobs/backtest "), "{request}");
+    assert_eq!(
+        (&body["exchange"], &body["desde"], &body["hasta"]),
+        (&json!("binance"), &json!("2021-01-01"), &json!("2024-12-31"))
     );
 }
 
