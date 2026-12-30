@@ -14,17 +14,20 @@ COMPLETO = "echo 'CREATE TABLE vela;'; echo '-- Dump completed on 2026-12-29'"
 
 
 def _copiar(tmp_path: Path, docker: str = COMPLETO, carpeta: Path | None = None, otro_disco: bool = True,
-            env_file: str | None = None) -> subprocess.CompletedProcess[str]:
-    """Ejecuta el script; `carpeta` llega por el entorno y `env_file` es el contenido de deploy/.env."""
+            env_file: str | None = None, ahora: str | None = None) -> subprocess.CompletedProcess[str]:
+    """Ejecuta el script; `carpeta` llega por el entorno, `env_file` es el contenido de deploy/.env y `ahora`, el reloj."""
     falsos = tmp_path / "bin"
-    falsos.mkdir()
+    falsos.mkdir(exist_ok=True)
     # stat -L -c %d RUTA: lo que cuelga de "disco" está en el disco 2 si está montado; el resto, en el 1.
     stat = f'case "$4" in */disco*) echo {2 if otro_disco else 1};; *) echo 1;; esac'
-    for nombre, cuerpo in {"docker": docker, "stat": stat}.items():
+    programas = {"docker": docker, "stat": stat}
+    if ahora is not None:
+        programas["date"] = f'exec {shutil.which("date")} -d "{ahora}" "$@"'
+    for nombre, cuerpo in programas.items():
         (falsos / nombre).write_text(f"#!/bin/sh\n{cuerpo}\n")
         (falsos / nombre).chmod(0o755)
     deploy = tmp_path / "deploy"
-    deploy.mkdir()
+    deploy.mkdir(exist_ok=True)
     shutil.copy(SCRIPT, deploy)
     if env_file is not None:
         (deploy / ".env").write_text(env_file)
@@ -53,6 +56,48 @@ def test_la_copia_se_guarda_deja_la_marca_y_solo_quedan_las_30_ultimas(tmp_path)
     assert copias[0].name == "bottradingdb-2020-01-03.sql.gz"  # cayeron las dos más antiguas
     assert "CREATE TABLE vela" in gzip.decompress(copias[-1].read_bytes()).decode()
     assert _marca(tmp_path).exists()
+
+
+def test_dos_copias_del_mismo_dia_no_se_pisan(tmp_path):
+    destino = tmp_path / "disco"
+    destino.mkdir()
+
+    for hora in ("09:15:00", "14:32:52"):
+        proceso = _copiar(tmp_path, carpeta=destino, ahora=f"2020-01-29 {hora}")
+        assert proceso.returncode == 0, proceso.stderr
+
+    assert sorted(copia.name for copia in destino.iterdir()) == [
+        "bottradingdb-2020-01-29_091500.sql.gz", "bottradingdb-2020-01-29_143252.sql.gz"]
+
+
+def test_los_dos_formatos_de_nombre_cuentan_juntos_para_las_30(tmp_path):
+    destino = tmp_path / "disco"
+    destino.mkdir()
+    for dia in range(1, 30):
+        (destino / f"bottradingdb-2020-01-{dia:02d}.sql.gz").touch()
+
+    for hora in ("09:15:00", "14:32:52"):
+        proceso = _copiar(tmp_path, carpeta=destino, ahora=f"2020-01-29 {hora}")
+        assert proceso.returncode == 0, proceso.stderr
+
+    nombres = sorted(copia.name for copia in destino.iterdir())
+    assert len(nombres) == 30
+    assert nombres[0] == "bottradingdb-2020-01-02.sql.gz"  # cayó la más vieja
+
+
+def test_del_mismo_dia_la_del_nombre_antiguo_es_la_mas_vieja(tmp_path, monkeypatch):
+    monkeypatch.setenv("LC_ALL", "es_ES.UTF-8")  # este idioma ordenaría la antigua detrás de las nuevas
+    destino = tmp_path / "disco"
+    destino.mkdir()
+    (destino / "bottradingdb-2020-01-29.sql.gz").touch()
+    for minuto in range(29):
+        (destino / f"bottradingdb-2020-01-29_00{minuto:02d}00.sql.gz").touch()
+
+    proceso = _copiar(tmp_path, carpeta=destino, ahora="2020-01-29 14:32:52")
+
+    assert proceso.returncode == 0, proceso.stderr
+    assert len(list(destino.iterdir())) == 30
+    assert not (destino / "bottradingdb-2020-01-29.sql.gz").exists()
 
 
 def test_la_carpeta_se_lee_del_env_sin_ejecutarlo(tmp_path):
