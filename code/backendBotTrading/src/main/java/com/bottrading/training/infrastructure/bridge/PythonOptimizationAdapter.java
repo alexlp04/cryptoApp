@@ -55,6 +55,8 @@ public class PythonOptimizationAdapter implements OptimizationEnginePort {
                     .inactivityTimeout(ProcessExecutorConfig.OPTIMIZE_INACTIVITY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     // No idempotente ni barato: un fallo del script debe llegar al usuario, no relanzar horas de trabajo.
                     .maxRetries(1)
+                    // El motor explica sus fallos en la respuesta y sale con 1: hay que leerla.
+                    .failOnNonZeroExit(false)
                     .stdinWriter(os -> IpcMessagePackCodec.writeEnvelope(os, IpcMessageType.OPTIMIZE_REQUEST, payload))
                     .stdoutReader(this::leerOptimizationResult)
                     .onStderrLine(line -> log.info("PY [optimize]: {}", line))

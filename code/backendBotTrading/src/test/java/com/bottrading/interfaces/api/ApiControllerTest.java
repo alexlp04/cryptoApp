@@ -35,6 +35,7 @@ class ApiControllerTest {
         queries = Mockito.mock(ApiQueryService.class);
         mvc = MockMvcBuilders.standaloneSetup(new ApiController(queries, mock(ApiJobService.class), mock(StrategyCatalogUseCase.class),
                 mock(com.bottrading.external.application.ExternalDataService.class)))
+                .setControllerAdvice(new ApiErrorHandler())
                 .addFilters(new ApiTokenFilter(TOKEN, "")).build();
     }
 

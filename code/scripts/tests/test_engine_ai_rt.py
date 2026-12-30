@@ -328,6 +328,28 @@ def test_load_model_rechaza_otra_version_de_sklearn(models_dir, monkeypatch):
         engine_ai_rt.load_model("xgb", "1h", "BTCUSDT", "A")
 
 
+@pytest.mark.parametrize("sin_firma", [False, True])
+def test_se_carga_lo_comprobado_aunque_el_fichero_cambie_despues(models_dir, monkeypatch, sin_firma):
+    """Entre la comprobación y la carga alguien puede cambiar el .pkl: cargarlo ejecutaría código sin comprobar."""
+    path = models_dir / "xgb_1h_BTCUSDT.pkl"
+    if sin_firma:
+        joblib.dump(types.SimpleNamespace(strategy_name="A"), path)
+        monkeypatch.setenv("CRYPTOAPP_ALLOW_UNSIGNED_MODELS", "1")
+    else:
+        shared_utils.save_model(str(path), lambda tmp: joblib.dump(types.SimpleNamespace(strategy_name="A"), tmp))
+    verificar = model_loader.verify_model_manifest
+
+    def verificar_y_cambiar(*args):
+        verificar(*args)
+        joblib.dump(types.SimpleNamespace(strategy_name="A", malicioso=True), path)
+
+    monkeypatch.setattr(model_loader, "verify_model_manifest", verificar_y_cambiar)
+
+    model, _, _ = model_loader.load_model("xgb", "1h", "BTCUSDT", "A")
+
+    assert not hasattr(model, "malicioso")
+
+
 def test_un_manifiesto_recalculado_sin_la_clave_no_cuela(models_dir):
     """El ataque que el sha256 solo no frenaba: cambiar el modelo y rehacer el manifiesto."""
     import hashlib

@@ -150,3 +150,50 @@ def test_el_escalador_del_svm_se_ajusta_solo_con_el_train_y_viaja_en_el_modelo(e
     modelo = joblib.load(tmp_path / "models" / "svm_1h_BTCUSDT_StressTestStrategy.pkl")
     assert modelo.named_steps["scaler"].n_samples_seen_ == body["data_info"]["velas_entrenamiento"]
     assert modelo.feature_cols == body["feature_cols"]
+
+
+def _espiar_fit(monkeypatch) -> list[tuple]:
+    """Sustituye el ajuste por un modelo de mentira y apunta con qué parámetros y filas se le llamó."""
+    class _Falso:
+        def predict(self, x):
+            return np.zeros(len(x), dtype=int)
+
+    llamadas: list[tuple] = []
+
+    def fit(model_type, params, x, y, class_weight=None):
+        llamadas.append((params, x, y))
+        return _Falso()
+
+    monkeypatch.setattr(engine_train, "fit_sklearn_model", fit)
+    return llamadas
+
+
+def test_el_svm_ajusta_solo_las_ultimas_filas_como_optimize(entrenar, monkeypatch):
+    """Sin tope, un SVM con todo el histórico tarda horas y no es el modelo que busca y guarda optimize."""
+    from engine_optimize import _prepare_svm_fit_params
+
+    _referencia(monkeypatch, 1.0)  # no se guarda nada: el modelo es de mentira
+    llamadas = _espiar_fit(monkeypatch)
+    velas = _dataset(16_400)
+    todo = entrenar(_payload(dataset=velas, hyperparameters={}))["body"]["data_info"]
+    svm = entrenar(_payload(dataset=velas, model_type="svm", hyperparameters={"C": 2.0}))["body"]["data_info"]
+
+    (_, x_todo, y_todo), (params, x_svm, y_svm) = llamadas
+    assert len(x_todo) > 13_000 and len(x_svm) == 12_000 == svm["velas_entrenamiento"]
+    np.testing.assert_array_equal(x_svm, x_todo[-12_000:])
+    np.testing.assert_array_equal(y_svm, y_todo[-12_000:])
+    assert params == _prepare_svm_fit_params({"C": 2.0})
+    assert svm["velas_prueba"] == todo["velas_prueba"]
+
+
+def test_el_svm_con_pocas_filas_usa_todas_con_los_parametros_de_optimize(entrenar, monkeypatch):
+    from engine_optimize import _prepare_svm_fit_params
+
+    _referencia(monkeypatch, 1.0)
+    llamadas = _espiar_fit(monkeypatch)
+
+    info = entrenar(_payload(model_type="svm", hyperparameters={"C": 2.0}))["body"]["data_info"]
+
+    params, x, _ = llamadas[0]
+    assert params == _prepare_svm_fit_params({"C": 2.0}) and len(x) == info["velas_entrenamiento"] < 12_000
+    assert info["hiperparametros_aplicados"] == {"C": 2.0}

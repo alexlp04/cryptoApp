@@ -45,6 +45,9 @@ public class AIOptimizationService implements OptimizeModelUseCase {
         } catch (Exception e) {
             log.error("Fallo durante optimización de hiperparámetros: {}", e.getMessage(), e);
             throw new StrategyExecutionException("Error crítico optimizando hiperparámetros: " + e.getMessage(), e);
+        } finally {
+            // También si falla la inspección o la descarga: la animación no puede quedarse girando.
+            ConsoleLoader.getInstance().stopClear();
         }
     }
 
