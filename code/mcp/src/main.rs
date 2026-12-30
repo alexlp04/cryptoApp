@@ -80,6 +80,9 @@ struct NuevaEstrategia {
     capital: f64,
     /// Fracción del capital que se pierde si salta el stop: 0.02 es un 2 %, máximo 0.10
     riesgo: f64,
+    /// Exchange cuya comisión por lado se simula: bit2me (0,60 %, por defecto), bitvavo (0,25 %) o binance (0,10 %)
+    #[serde(default)]
+    exchange: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -119,6 +122,15 @@ struct Backtest {
     capital: Option<f64>,
     /// Fracción del capital que se pierde si salta el stop: 0.02 es un 2 %, máximo 0.10
     riesgo: f64,
+    /// Exchange cuya comisión por lado se simula: bit2me (0,60 %, por defecto), bitvavo (0,25 %) o binance (0,10 %)
+    #[serde(default)]
+    exchange: Option<String>,
+    /// Primer día a probar, AAAA-MM-DD en UTC, incluido; sin él, desde la primera vela
+    #[serde(default)]
+    desde: Option<String>,
+    /// Último día a probar, AAAA-MM-DD en UTC, incluido; sin él, hasta la última vela
+    #[serde(default)]
+    hasta: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -311,8 +323,10 @@ impl CryptoApp {
     }
 
     #[tool(
-        description = "Prueba una estrategia con todas las velas ya descargadas (usa antes `descargar_velas`), con comisiones \
-            y deslizamiento. Trabajo largo: devuelve su id, míralo con `trabajo`",
+        description = "Prueba una estrategia con las velas ya descargadas (usa antes `descargar_velas`), todas las monedas \
+            juntas y con un solo capital, como en vivo, con la comisión del exchange elegido y deslizamiento. El resultado \
+            trae `cartera`: ganancia total y anual, sharpe, peor caída, operaciones, comisiones, compras rechazadas, la \
+            comparación con comprar y mantener y el desglose por año. Trabajo largo: devuelve su id, míralo con `trabajo`",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn backtest(&self, Parameters(b): Parameters<Backtest>) -> Result<String, String> {
