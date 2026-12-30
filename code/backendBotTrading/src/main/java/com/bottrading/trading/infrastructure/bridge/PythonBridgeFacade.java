@@ -68,6 +68,13 @@ public class PythonBridgeFacade {
         }
     }
 
+    /** Su mensaje ya es el que debe ver el usuario: no se envuelve en «falló tras N intentos». */
+    private static final class SinRespuestaException extends PythonBridgeExecutionException {
+        SinRespuestaException(int exitCode, Throwable cause) {
+            super("El motor de Python terminó con código " + exitCode + " sin dar respuesta: mira los logs", cause);
+        }
+    }
+
     public <T> T execute(PythonBridgeRequest<T> request) throws PythonBridgeExecutionException {
         Exception lastError = null;
 
@@ -93,9 +100,18 @@ public class PythonBridgeFacade {
 
                 waitForProcessCompletion(request, process, activityMonitor);
 
-                T result = getStdoutResult(request, stdoutFuture);
-
                 int exitCode = process.exitValue();
+                T result;
+                try {
+                    result = getStdoutResult(request, stdoutFuture);
+                } catch (PythonBridgeExecutionException e) {
+                    if (request.failOnNonZeroExit()) {
+                        throw e;
+                    }
+                    log.warn("'{}' no respondió. stderr:\n{}", request.operationName(), stderrCollector.text());
+                    throw new SinRespuestaException(exitCode, e);
+                }
+
                 if (request.failOnNonZeroExit() && exitCode != 0) {
                     throw new PythonBridgeExecutionException(buildExitCodeMessage(request, exitCode, stderrCollector));
                 }
@@ -120,6 +136,9 @@ public class PythonBridgeFacade {
             sleepBeforeRetry(request, attempt);
         }
 
+        if (lastError instanceof SinRespuestaException sinRespuesta) {
+            throw sinRespuesta;
+        }
         throw new PythonBridgeExecutionException(
                 "Operación '" + request.operationName() + "' falló tras "
                         + request.maxRetries() + " intento(s)",
@@ -178,6 +197,12 @@ public class PythonBridgeFacade {
         }
         try (OutputStream os = process.getOutputStream()) {
             request.stdinWriter().accept(os);
+        } catch (IOException e) {
+            if (request.failOnNonZeroExit()) {
+                throw e;
+            }
+            // El motor murió sin leer la petición: su respuesta o su código de salida dicen más que la tubería rota.
+            log.warn("No se pudo enviar la petición a '{}': {}", request.operationName(), e.getMessage());
         }
     }
 
