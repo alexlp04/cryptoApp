@@ -4,6 +4,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -14,11 +15,13 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
 import com.bottrading.shared.exceptions.PythonProcessException;
 import com.bottrading.shared.exceptions.SignalProcessingException;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
+import com.bottrading.trading.application.PosicionCambiada;
 import com.bottrading.trading.application.port.out.PosicionRepositoryPort;
 import com.bottrading.trading.domain.Posicion;
 import com.bottrading.trading.application.port.in.ProcessSignalUseCase;
@@ -92,17 +95,95 @@ public class StrategyRuntimeCoordinator {
         this.restartMaxDelayMs = maxDelayMs;
     }
 
-    /** Stop y objetivo (como double: msgpack no admite cualquier BigDecimal) de lo abierto en cada símbolo. */
+    /**
+     * Stop y objetivo (como double: msgpack no admite cualquier BigDecimal) de lo abierto en cada símbolo. Lo que ya
+     * se está vendiendo cuenta como cerrado: de terminarlo se ocupa Java.
+     */
     private Map<String, Map<String, Object>> posicionesAbiertas(InstanciaEstrategia instancia) {
         Map<String, Map<String, Object>> abiertas = new java.util.HashMap<>();
         for (Posicion p : posicionRepo.findByInstanciaAndAbiertaTrue(instancia)) {
-            if (p.getStopLoss() != null && p.getTakeProfit() != null) {
+            if (p.getStopLoss() != null && p.getTakeProfit() != null && p.getOrdenSalida() == null) {
                 abiertas.put(p.getSimbolo(), Map.of(
                         "stop", p.getStopLoss().doubleValue(), "take_profit", p.getTakeProfit().doubleValue(),
                         "side", p.getLado().name()));
             }
         }
         return abiertas;
+    }
+
+    /** Cuándo saltó el último stop u objetivo (ms UTC), o nulo si nunca. */
+    private Long ultimaSalida(InstanciaEstrategia instancia, String simbolo) {
+        // Pedida por stop u objetivo y aún sin vender: ya ha saltado, y es en la vela de ahora.
+        boolean saltando = posicionRepo.findByInstanciaAndSimboloAndAbiertaTrue(instancia, simbolo)
+                .filter(p -> p.getOrdenSalida() != null && p.getMotivoCierre() != null
+                        && p.getMotivoCierre().esProtector())
+                .isPresent();
+        if (saltando) {
+            return Instant.now().toEpochMilli();
+        }
+        return posicionRepo.ultimaSalidaProtectora(instancia, simbolo)
+                .map(p -> p.getFechaCierre().toEpochMilli())
+                .orElse(null);
+    }
+
+    private Map<String, Long> ultimasSalidas(InstanciaEstrategia instancia, List<String> symbols) {
+        Map<String, Long> salidas = new java.util.HashMap<>();
+        for (String simbolo : symbols) {
+            Long salida = ultimaSalida(instancia, simbolo);
+            if (salida != null) {
+                salidas.put(simbolo, salida);
+            }
+        }
+        return salidas;
+    }
+
+    /**
+     * Cuenta al motor en marcha lo que la base de datos dice de una moneda. No lanza: quien publica ya ha hecho lo suyo,
+     * y un motor sin avisar lo leerá todo al volver a arrancar.
+     */
+    @EventListener
+    public void avisarAlMotor(PosicionCambiada aviso) {
+        Ejecucion ejecucion = ejecuciones.get(aviso.instanciaId());
+        if (ejecucion == null) {
+            return;
+        }
+        synchronized (ejecucion) {
+            // Sin configurar no hace falta: la configuración leerá la base después de este cambio.
+            if (ejecucion.configurado == null || ejecucion.paradaPedida) {
+                return;
+            }
+            enviarAviso(ejecucion, aviso.simbolo());
+        }
+    }
+
+    private void reintentarAvisos(Ejecucion ejecucion) {
+        synchronized (ejecucion) {
+            List.copyOf(ejecucion.avisosPendientes).forEach(simbolo -> enviarAviso(ejecucion, simbolo));
+        }
+    }
+
+    /** Con el bloqueo de la ejecución cogido. Si no se puede leer la base, queda pendiente para el próximo latido. */
+    private void enviarAviso(Ejecucion ejecucion, String simbolo) {
+        InstanciaEstrategia instancia = ejecucion.instancia;
+        Map<String, Object> posicion;
+        Long pararonEn;
+        try {
+            posicion = posicionesAbiertas(instancia).get(simbolo);
+            pararonEn = ultimaSalida(instancia, simbolo);
+        } catch (Exception e) {
+            ejecucion.avisosPendientes.add(simbolo);
+            log.warn("Sin base para avisar al motor de la estrategia {} sobre {}; se reintentará: {}",
+                    instancia.getId(), simbolo, e.getMessage());
+            return;
+        }
+        ejecucion.avisosPendientes.remove(simbolo);
+        try {
+            processSupervisor.enviarPosicion(ejecucion.configurado, simbolo, posicion, pararonEn);
+        } catch (Exception e) {
+            // El proceso se está muriendo: el siguiente arranque ya lleva las posiciones.
+            log.warn("No se pudo avisar al motor de la estrategia {} sobre {}: {}", instancia.getId(), simbolo,
+                    e.getMessage());
+        }
     }
 
     /**
@@ -118,7 +199,7 @@ public class StrategyRuntimeCoordinator {
             }
             log.info("Hilo de ejecución lanzado para estrategia {}", id);
             registroVigilancia.iniciar(id, symbols);
-            Ejecucion nueva = new Ejecucion();
+            Ejecucion nueva = new Ejecucion(instancia);
             // execute y no submit: al cancelar un Future el ejecutor deja de esperar a su hilo al apagar.
             executor.execute(() -> runEngineRT(nueva, instancia, symbols));
             return nueva;
@@ -176,10 +257,14 @@ public class StrategyRuntimeCoordinator {
 
             stderrFuture = iniciarLecturaErroresPython(process, instancia);
 
-            processSupervisor.enviarPayload(process, instancia, symbols, posicionesAbiertas(instancia),
-                    registroVigilancia.guardada(instancia.getId()));
+            // Con el mismo bloqueo que los avisos: ninguno se adelanta a la configuración ni se pierde mientras va.
+            synchronized (ejecucion) {
+                processSupervisor.enviarPayload(process, instancia, symbols, posicionesAbiertas(instancia),
+                        registroVigilancia.guardada(instancia.getId()), ultimasSalidas(instancia, symbols));
+                ejecucion.configurado = process;
+            }
 
-            escucharSalidaPythonConTimeout(process, instancia, startTime);
+            escucharSalidaPythonConTimeout(ejecucion, process, startTime);
 
             if (process.isAlive()) {
                 boolean finished = process.waitFor(5, TimeUnit.SECONDS);
@@ -225,8 +310,9 @@ public class StrategyRuntimeCoordinator {
     /**
      * Lee la salida de Python monitorizando liveness con un watchdog externo.
      */
-    private void escucharSalidaPythonConTimeout(Process process, InstanciaEstrategia instancia, long startTime)
+    private void escucharSalidaPythonConTimeout(Ejecucion ejecucion, Process process, long startTime)
             throws PythonProcessException {
+        InstanciaEstrategia instancia = ejecucion.instancia;
 
         RealtimeActivityTracker tracker = new RealtimeActivityTracker(
                 startTime, STARTUP_TIMEOUT_MS, INACTIVITY_TIMEOUT_MS);
@@ -241,7 +327,7 @@ public class StrategyRuntimeCoordinator {
                     break;
                 }
                 tracker.markActivity(System.currentTimeMillis());
-                procesarLineaYSignal(line, instancia);
+                procesarLineaYSignal(line, ejecucion);
             }
 
             // si el watchdog mató el proceso, reportarlo como timeout, no como cierre normal.
@@ -290,19 +376,23 @@ public class StrategyRuntimeCoordinator {
     /**
      * Procesa una línea del stdout: puede ser un log o una señal.
      */
-    private void procesarLineaYSignal(String line, InstanciaEstrategia instancia) {
+    private void procesarLineaYSignal(String line, Ejecucion ejecucion) {
+        InstanciaEstrategia instancia = ejecucion.instancia;
         registroVigilancia.anotar(instancia.getId(), signalParser.vigiladaHasta(line));
         SignalDTO signal = signalParser.parseLineaLog(line, instancia.getId());
         
         if (signal != null) {
-            procesarSignalConReintento(instancia, signal);
+            procesarSignalConReintento(ejecucion, signal);
+        } else if (signalParser.isHeartbeat(line)) {
+            reintentarAvisos(ejecucion);
         }
     }
 
     /**
      * Procesa una señal con lógica de reintento.
      */
-    private void procesarSignalConReintento(InstanciaEstrategia instancia, SignalDTO signal) {
+    private void procesarSignalConReintento(Ejecucion ejecucion, SignalDTO signal) {
+        InstanciaEstrategia instancia = ejecucion.instancia;
         try {
             paperTradingService.onSignal(instancia.getId(), signal);
             registroVigilancia.anotarSenal(instancia.getId(), signal.getSymbol());
@@ -314,6 +404,10 @@ public class StrategyRuntimeCoordinator {
                      signal.getSymbol(), e.getMessage());
             
             retryQueueService.enqueueFailedSignal(instancia.getId(), signal);
+            // Una entrada no se reintenta y nadie más avisaría: el motor se quedaría creyendo que está dentro.
+            if ("BUY".equals(signal.getAction()) || "SHORT".equals(signal.getAction())) {
+                ejecucion.avisosPendientes.add(signal.getSymbol());
+            }
             
             // Verificar si se ha alcanzado el límite de fallos
             if (retryQueueService.incrementAndCheckFailureLimit(instancia.getId())) {
@@ -419,8 +513,17 @@ public class StrategyRuntimeCoordinator {
      * está cerrando no puede tocar lo de la que la sustituye.
      */
     private static final class Ejecucion {
+        private final InstanciaEstrategia instancia;
+        /** El proceso que ya tiene su configuración y admite avisos. Protegido por el bloqueo de la ejecución. */
+        private Process configurado;
+        /** Monedas de las que el motor puede creer algo falso y aún no se le ha podido decir. */
+        private final Set<String> avisosPendientes = ConcurrentHashMap.newKeySet();
         private volatile Thread hilo;
         private volatile Process proceso;
         private volatile boolean paradaPedida;
+
+        private Ejecucion(InstanciaEstrategia instancia) {
+            this.instancia = instancia;
+        }
     }
 }

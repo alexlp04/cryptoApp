@@ -21,6 +21,7 @@ import com.bottrading.trading.application.port.in.ProcessSignalUseCase;
 import com.bottrading.trading.application.port.out.PosicionRepositoryPort;
 import com.bottrading.trading.domain.ExecutionCosts;
 import com.bottrading.trading.domain.Lado;
+import com.bottrading.trading.domain.MotivoCierre;
 import com.bottrading.trading.domain.Posicion;
 import com.bottrading.trading.domain.RiskRules;
 import com.bottrading.trading.infrastructure.bridge.ProcessedSignalRegistry;
@@ -285,6 +286,7 @@ public class PaperTradingService implements ProcessSignalUseCase {
         pos.setComisiones(comisiones);
         pos.setPnl(pnlNeto);
         pos.setFechaCierre(fechaCierre);
+        pos.setMotivoCierre(MotivoCierre.de(motivo));
         posicionRepo.save(pos);
         log.info("[{}] Cierre {} {} @ {} ({}; PnL neto {}, comisiones {})", e.getId(), pos.getLado(), pos.getSimbolo(),
                 precioSalida, motivo, pnlNeto, comisiones);

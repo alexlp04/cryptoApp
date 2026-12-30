@@ -51,16 +51,18 @@ cd ~/cryptoApp/deploy
 ./copia-bd.sh
 git log -1 --oneline                        # apúntalo: es al que se vuelve si algo va mal
 git fetch && git checkout prod && git pull
-docker compose up -d --build
+docker compose build
+docker compose stop app
+docker compose up -d
 docker compose logs -f app                  # hasta ver que arranca y que las estrategias se reanudan
 ```
+La app se para antes del `up` para que pause sus estrategias con la base aún en marcha: Docker puede apagar la base antes que la app.
 Si usas el MCP, vuelve a compilarlo (ver [MCP](#mcp-operar-desde-claude)).
 
 **Una sola vez, si vienes de una versión sin `secrets/exchange.properties`:**
 - La copia previa se hace con el guion antiguo: `./copia-bd.sh /mnt/data`.
 - Después del `git pull` y antes del `up`, crea el fichero de claves vacío:
-  `touch secrets/exchange.properties && chmod 600 secrets/exchange.properties`. Sin él, `up` falla y sigue en marcha la versión
-  anterior.
+  `touch secrets/exchange.properties && chmod 600 secrets/exchange.properties`. Sin él, `up` falla y la app se queda parada.
 - Añade a `.env` la línea `CRYPTOAPP_BACKUP_DIR=/mnt/data/Copias/cryptoapp` (la carpeta donde ya están las copias) y quita
   `/mnt/data` de la línea del cron.
 - Los logs archivados con el nombre antiguo (sin número, p. ej. `app-general.2026-12-01.logs`) ya no se borran solos.
@@ -75,15 +77,16 @@ docker compose restart app
 
 ### Volver a la versión anterior
 Lo seguro es restaurar la copia hecha antes de actualizar, porque el esquema nuevo puede no servirle a la versión anterior.
-**Se pierde lo ocurrido desde esa copia.** De `V18` a `V14` o `V16` se puede volver sin restaurar: probado en x86 con MySQL 8 y una
-estrategia en papel, que se reanudó.
+**Se pierde lo ocurrido desde esa copia.** De `V19` a `V18` y de `V18` a `V14` o `V16` se puede volver sin restaurar: probado en x86 con
+MySQL 8 y una estrategia en papel, que se reanudó.
 ```bash
 docker compose stop app
 git checkout <commit apuntado>
 # aquí, restaura la copia: las órdenes de «Restaurar», SIN arrancar la app
-docker compose up -d --build                # construye la versión anterior y la arranca
+docker compose build                        # construye la versión anterior
+docker compose up -d
 ```
-No uses `docker compose start app` antes del `up --build`: arrancaría la versión nueva sobre la base restaurada, que volvería a
+No uses `docker compose start app` antes del `build`: arrancaría la versión nueva sobre la base restaurada, que volvería a
 cambiar el esquema y a reanudar las estrategias.
 Para volver a actualizar más adelante: `git checkout prod`.
 
@@ -101,7 +104,7 @@ Cada copia correcta actualiza `data/logs/ultima-copia`. `/api/v1/status` (y la h
 ```bash
 sql() { docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot "$@"' mysql "$@"; }
 sql -e 'CREATE DATABASE prueba'
-zcat /mnt/data/Copias/cryptoapp/bottradingdb-AAAA-MM-DD.sql.gz | sql prueba
+zcat /mnt/data/Copias/cryptoapp/bottradingdb-AAAA-MM-DD_HHMMSS.sql.gz | sql prueba
 sql prueba -e 'SELECT MAX(installed_rank) AS migraciones FROM flyway_schema_history; SELECT COUNT(*) AS posiciones FROM posicion'
 sql -e 'DROP DATABASE prueba'
 ```
@@ -110,7 +113,7 @@ sql -e 'DROP DATABASE prueba'
 docker compose stop app
 sql() { docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot "$@"' mysql "$@"; }
 sql -e 'DROP DATABASE bottradingdb; CREATE DATABASE bottradingdb'
-zcat /mnt/data/Copias/cryptoapp/bottradingdb-AAAA-MM-DD.sql.gz | sql bottradingdb
+zcat /mnt/data/Copias/cryptoapp/bottradingdb-AAAA-MM-DD_HHMMSS.sql.gz | sql bottradingdb
 ```
 Si solo restauras, sin cambiar de versión, arranca después la app con `docker compose start app`. Si estás volviendo a la versión
 anterior, sigue con [sus pasos](#volver-a-la-versión-anterior).

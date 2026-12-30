@@ -81,6 +81,21 @@ def strategy_candle_start(buffer: Any, open_time: int, timestamp: int) -> int:
     return max((start for start in starts if start <= timestamp), default=timestamp)
 
 
+def apply_position_update(
+    symbol: str, tracker: Any, updates: dict[str, dict] | None, buffer: Any, open_time: int,
+) -> None:
+    """Pasa al tracker el último aviso de Java sobre `symbol`, si ha llegado alguno."""
+    update = updates.pop(symbol, None) if updates is not None else None
+    if update is None:
+        return
+    was_open = tracker.is_open
+    stopped_at = update.get("stopped_at")
+    candle = None if stopped_at is None else strategy_candle_start(buffer, open_time, stopped_at)
+    tracker.sync(update.get("position"), candle)
+    if was_open and not tracker.is_open:
+        logger.info("[%s] Java dice que no hay posición abierta; se da por cerrada", symbol)
+
+
 def _has_last_closed_candle(buffer: Any, timeframe: str, open_time: int) -> bool:
     """True si el buffer llega hasta la última vela cerrada antes de la del mensaje.
 

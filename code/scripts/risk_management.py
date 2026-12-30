@@ -120,11 +120,7 @@ class PositionTracker:
     stop y el objetivo para disparar la salida en cuanto el precio los toca (una plataforma real los deja
     como órdenes en el mercado; aquí se vigilan en cada mensaje del stream).
 
-    shortcut: si Java rechaza una apertura (límite de riesgo, fondos), el tracker la da por abierta hasta su
-    primera salida; la señal de cierre que emita Java la ignora por no haber posición. Subir a un canal
-    de confirmación Java -> Python si esos rechazos se vuelven frecuentes.
-    shortcut: la vela del último stop solo vive en memoria; si el proceso se reinicia dentro de esa misma vela
-    puede reentrar. Pasarla en open_positions si los reinicios a mitad de vela se vuelven habituales.
+    El motor da por hecha su propia señal; lo que de verdad hay abierto lo sabe Java, y se corrige con `sync`.
     """
 
     def __init__(self, positions: dict | None = None):
@@ -133,8 +129,7 @@ class PositionTracker:
         self._stopped_at: int | None = None  # vela de la última salida por stop u objetivo
         self._seen: tuple[int, float, float] | None = None  # (vela, máximo, mínimo) del último mensaje
         if positions:
-            self.open(float(positions["stop"]), float(positions["take_profit"]),
-                      "short" if positions.get("side") == "SHORT" else "long")
+            self.sync(positions, None)
 
     @property
     def is_open(self) -> bool:
@@ -155,6 +150,21 @@ class PositionTracker:
         self._side = None
         if stopped_at is not None:
             self._stopped_at = stopped_at
+
+    def sync(self, position: dict | None, stopped_at_candle: int | None) -> None:
+        """Queda como dice Java: con `position` (stop, take_profit y side) abierta; con None, cerrada.
+
+        stopped_at_candle: vela del último stop u objetivo según Java.
+        """
+        was_open = self.is_open
+        if position:
+            self.open(float(position["stop"]), float(position["take_profit"]),
+                      "short" if position.get("side") == "SHORT" else "long")
+        else:
+            self.close()
+        # Si la salida la emitió el propio motor, su vela es más exacta que la hora de Java: no se pisa.
+        if stopped_at_candle is not None and (was_open or self._stopped_at is None):
+            self._stopped_at = stopped_at_candle
 
     def actions(self, candle_ts: int, buy: bool, sell: bool, short: bool = False, cover: bool = False) -> list[str]:
         """signal_actions para la posición abierta. Tras un stop u objetivo no se reentra en esa vela, como en el backtest."""

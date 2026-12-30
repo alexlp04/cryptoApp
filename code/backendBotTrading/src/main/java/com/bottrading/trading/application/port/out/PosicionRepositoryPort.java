@@ -17,6 +17,9 @@ public interface PosicionRepositoryPort {
 
     boolean existsByInstanciaAndSimboloAndAbiertaTrue(InstanciaEstrategia instancia, String simbolo);
 
+    /** La posición cerrada más reciente de esa moneda que salió por stop u objetivo. */
+    Optional<Posicion> ultimaSalidaProtectora(InstanciaEstrategia instancia, String simbolo);
+
     List<Posicion> findByInstanciaAndAbiertaTrue(InstanciaEstrategia instancia);
 
     List<Posicion> findByInstanciaEsRealTrueAndAbiertaTrue();

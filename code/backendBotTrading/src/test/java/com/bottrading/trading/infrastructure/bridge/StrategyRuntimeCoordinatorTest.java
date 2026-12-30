@@ -1,9 +1,11 @@
 package com.bottrading.trading.infrastructure.bridge;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -14,11 +16,17 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -27,10 +35,18 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 
+import com.bottrading.shared.exceptions.PythonProcessException;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
+import com.bottrading.trading.application.PosicionCambiada;
 import com.bottrading.trading.application.port.in.ProcessSignalUseCase;
 import com.bottrading.trading.application.port.out.PosicionRepositoryPort;
+import com.bottrading.trading.domain.MotivoCierre;
+import com.bottrading.trading.domain.Posicion;
 
 class StrategyRuntimeCoordinatorTest {
 
@@ -176,7 +192,7 @@ class StrategyRuntimeCoordinatorTest {
 
             verify(supervisor, timeout(2000).atLeastOnce()).destroyProcessForcibly(proceso.process);
             verify(colaReintentos, timeout(2000)).cleanup(7L);
-            verify(supervisor, never()).enviarPayload(any(), any(), any(), any(), any());
+            verify(supervisor, never()).enviarPayload(any(), any(), any(), any(), any(), any());
             assertTrue(coordinator.getIdsEstrategiasActivas().isEmpty());
         } finally {
             arrancado.countDown();
@@ -291,7 +307,7 @@ class StrategyRuntimeCoordinatorTest {
             verify(registro, timeout(2000)).anotarSenal(7L, "BTCUSDT");
             verify(registro).iniciar(7L, List.of("BTCUSDT"));
             verify(registro).anotar(7L, Map.of("BTCUSDT", 5L));
-            verify(supervisor).enviarPayload(any(), any(), any(), any(), eq(Map.of("BTCUSDT", 3L)));
+            verify(supervisor).enviarPayload(any(), any(), any(), any(), eq(Map.of("BTCUSDT", 3L)), any());
 
             coordinator.detenerEstrategia(7L);
             verify(registro).olvidar(7L);
@@ -335,6 +351,283 @@ class StrategyRuntimeCoordinatorTest {
 
             verify(colaReintentos, timeout(2000)).enqueueFailedSignal(any(), any());
             verify(registro, never()).anotarSenal(any(), any());
+        } finally {
+            coordinator.apagarSistema();
+        }
+    }
+
+    private final PosicionRepositoryPort posiciones = mock(PosicionRepositoryPort.class);
+    private static final PosicionCambiada AVISO = new PosicionCambiada(7L, "BTCUSDT");
+    private static final Map<String, Object> ABIERTA = Map.of("stop", 95.0, "take_profit", 110.0, "side", "LONG");
+
+    private StrategyRuntimeCoordinator coordinadorConPosiciones() {
+        return new StrategyRuntimeCoordinator(supervisor, mock(SignalProtocolParser.class), colaReintentos,
+                paperTrading, mock(PythonBridgeFacade.class), posiciones, registro);
+    }
+
+    private static Posicion posicion() {
+        Posicion p = new Posicion();
+        p.setSimbolo("BTCUSDT");
+        p.setStopLoss(new BigDecimal("95"));
+        p.setTakeProfit(new BigDecimal("110"));
+        return p;
+    }
+
+    /** Lanza la estrategia y espera a que el motor esté configurado y escribiendo. */
+    private ProcesoFalso enMarcha(StrategyRuntimeCoordinator coordinator) throws Exception {
+        ProcesoFalso proceso = new ProcesoFalso();
+        when(supervisor.iniciarProcesoPython(any())).thenReturn(proceso.process);
+        coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
+        esperar(proceso.leyendo);
+        return proceso;
+    }
+
+    @Test
+    @DisplayName("El evento manda al motor lo que hay abierto; nada si no hay o ya se está vendiendo (#187)")
+    void el_evento_avisa_al_motor() throws Exception {
+        Posicion abierta = posicion();
+        Posicion vendiendose = posicion();
+        vendiendose.setOrdenSalida("orden");
+        Posicion parada = posicion();
+        parada.setFechaCierre(Instant.ofEpochMilli(1_800_000_000_000L));
+        when(posiciones.findByInstanciaAndAbiertaTrue(any()))
+                .thenReturn(List.of(abierta), List.of(abierta), List.of(), List.of(vendiendose));
+        StrategyRuntimeCoordinator coordinator = coordinadorConPosiciones();
+
+        try (AnnotationConfigApplicationContext contexto = new AnnotationConfigApplicationContext()) {
+            contexto.registerBean(StrategyRuntimeCoordinator.class, () -> coordinator);
+            contexto.refresh();
+            ProcesoFalso proceso = enMarcha(coordinator);
+            try {
+                contexto.publishEvent(AVISO);
+                verify(supervisor).enviarPosicion(proceso.process, "BTCUSDT", ABIERTA, null);
+
+                when(posiciones.ultimaSalidaProtectora(any(), eq("BTCUSDT"))).thenReturn(Optional.of(parada));
+                contexto.publishEvent(AVISO);
+                contexto.publishEvent(AVISO);
+                verify(supervisor, times(2)).enviarPosicion(proceso.process, "BTCUSDT", null, 1_800_000_000_000L);
+            } finally {
+                proceso.cerrar.countDown();
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("La configuración lleva las posiciones que no se están vendiendo y la última salida (#187)")
+    void la_configuracion_lleva_las_ultimas_salidas() throws Exception {
+        Posicion vendiendose = posicion();
+        vendiendose.setOrdenSalida("orden");
+        Posicion parada = posicion();
+        parada.setFechaCierre(Instant.ofEpochMilli(1_800_000_000_000L));
+        when(posiciones.findByInstanciaAndAbiertaTrue(any())).thenReturn(List.of(vendiendose));
+        when(posiciones.ultimaSalidaProtectora(any(), eq("BTCUSDT"))).thenReturn(Optional.of(parada));
+        StrategyRuntimeCoordinator coordinator = coordinadorConPosiciones();
+
+        try {
+            ProcesoFalso proceso = enMarcha(coordinator);
+            verify(supervisor).enviarPayload(any(), any(), any(), eq(Map.of()), any(),
+                    eq(Map.of("BTCUSDT", 1_800_000_000_000L)));
+            proceso.cerrar.countDown();
+        } finally {
+            coordinator.apagarSistema();
+        }
+    }
+
+    @Test
+    @DisplayName("Antes de la configuración no se avisa: ya la llevará (#187)")
+    void sin_configurar_no_avisa() throws Exception {
+        CountDownLatch arrancando = new CountDownLatch(1);
+        CountDownLatch arrancado = new CountDownLatch(1);
+        when(supervisor.iniciarProcesoPython(any())).thenAnswer(inv -> {
+            arrancando.countDown();
+            esperarSinInterrupciones(arrancado);
+            throw new IllegalStateException("fin");
+        });
+        StrategyRuntimeCoordinator coordinator = coordinadorConPosiciones();
+
+        try {
+            coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
+            esperar(arrancando);
+            coordinator.avisarAlMotor(AVISO);
+
+            verify(supervisor, never()).enviarPosicion(any(), any(), any(), any());
+        } finally {
+            arrancado.countDown();
+            coordinator.apagarSistema();
+        }
+    }
+
+    @Test
+    @DisplayName("Un evento que llega mientras se envía la configuración se manda después (#187)")
+    void aviso_durante_la_configuracion_no_se_pierde() throws Exception {
+        CountDownLatch enviando = new CountDownLatch(1);
+        CountDownLatch enviar = new CountDownLatch(1);
+        doAnswer(inv -> {
+            enviando.countDown();
+            esperarSinInterrupciones(enviar);
+            return null;
+        }).when(supervisor).enviarPayload(any(), any(), any(), any(), any(), any());
+        ProcesoFalso proceso = new ProcesoFalso();
+        when(supervisor.iniciarProcesoPython(any())).thenReturn(proceso.process);
+        StrategyRuntimeCoordinator coordinator = coordinadorConPosiciones();
+
+        try {
+            coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
+            esperar(enviando);
+            Thread aviso = Thread.ofPlatform().start(() -> coordinator.avisarAlMotor(AVISO));
+            aviso.join(java.time.Duration.ofMillis(200));
+            verify(supervisor, never()).enviarPosicion(any(), any(), any(), any());
+
+            enviar.countDown();
+            assertTrue(aviso.join(java.time.Duration.ofSeconds(5)), "el aviso no termina");
+
+            verify(supervisor).enviarPosicion(proceso.process, "BTCUSDT", null, null);
+        } finally {
+            enviar.countDown();
+            proceso.cerrar.countDown();
+            coordinator.apagarSistema();
+        }
+    }
+
+    @Test
+    @DisplayName("Si la base o el envío fallan el aviso no lanza, y a una estrategia parada no se le manda (#187)")
+    void un_aviso_fallido_no_lanza() throws Exception {
+        StrategyRuntimeCoordinator coordinator = coordinadorConPosiciones();
+
+        try {
+            ProcesoFalso proceso = enMarcha(coordinator);
+            doThrow(new PythonProcessException("tubería rota")).when(supervisor)
+                    .enviarPosicion(any(), any(), any(), any());
+            assertDoesNotThrow(() -> coordinator.avisarAlMotor(AVISO));
+            verify(supervisor).enviarPosicion(any(), any(), any(), any());
+
+            when(posiciones.findByInstanciaAndAbiertaTrue(any())).thenThrow(new IllegalStateException("sin base"));
+            assertDoesNotThrow(() -> coordinator.avisarAlMotor(AVISO));
+
+            coordinator.detenerEstrategia(7L);
+            coordinator.avisarAlMotor(AVISO);
+            verify(supervisor).enviarPosicion(any(), any(), any(), any());
+            proceso.cerrar.countDown();
+        } finally {
+            coordinator.apagarSistema();
+        }
+    }
+
+    /** Un motor en marcha al que el test va dictando lo que escribe. */
+    private final class MotorDictado implements AutoCloseable {
+        private final PipedOutputStream salida = new PipedOutputStream();
+        private final Process process = mock(Process.class);
+        private final StrategyRuntimeCoordinator coordinator;
+        private int latidos;
+
+        private MotorDictado() throws Exception {
+            when(process.getInputStream()).thenReturn(new PipedInputStream(salida));
+            when(supervisor.iniciarProcesoPython(any())).thenReturn(process);
+            coordinator = new StrategyRuntimeCoordinator(supervisor, new SignalProtocolParser(), colaReintentos,
+                    paperTrading, mock(PythonBridgeFacade.class), posiciones, registro);
+            coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
+            latido(); // ya está configurado y escuchando
+        }
+
+        private void escribir(String linea) throws IOException {
+            salida.write(linea.getBytes(StandardCharsets.UTF_8));
+            salida.flush();
+        }
+
+        /** Escribe un latido y espera a que se haya leído; lo anterior ya está entonces atendido del todo. */
+        private void latido() throws IOException {
+            escribir(LATIDO);
+            verify(registro, timeout(5000).times(++latidos)).anotar(7L, Map.of("BTCUSDT", 5L));
+        }
+
+        /** Dos latidos: al leer el segundo, lo que provoca el primero ha terminado. */
+        private void latidoAtendido() throws IOException {
+            latido();
+            latido();
+        }
+
+        @Override
+        public void close() throws IOException {
+            coordinator.detenerEstrategia(7L);
+            salida.close();
+            coordinator.apagarSistema();
+        }
+    }
+
+    @Test
+    @DisplayName("Una compra que falla se avisa en el siguiente latido con lo que diga la base (#187)")
+    void una_compra_fallida_se_avisa_en_el_latido() throws Exception {
+        doThrow(new IllegalStateException("sin base")).when(paperTrading).onSignal(any(), any());
+        when(posiciones.findByInstanciaAndAbiertaTrue(any())).thenReturn(List.of(posicion()));
+
+        try (MotorDictado motor = new MotorDictado()) {
+            motor.escribir(SENAL);
+            motor.latidoAtendido();
+
+            verify(supervisor).enviarPosicion(motor.process, "BTCUSDT", ABIERTA, null);
+        }
+    }
+
+    @Test
+    @DisplayName("Si la base no responde, el aviso se reintenta en cada latido hasta que sale, una vez (#187)")
+    void un_aviso_sin_base_se_reintenta() throws Exception {
+        try (MotorDictado motor = new MotorDictado()) {
+            when(posiciones.findByInstanciaAndAbiertaTrue(any()))
+                    .thenThrow(new IllegalStateException("sin base"))
+                    .thenThrow(new IllegalStateException("sigue sin base"))
+                    .thenReturn(List.of());
+            motor.coordinator.avisarAlMotor(AVISO);
+            motor.latidoAtendido(); // el primer reintento falla y la lectura de la salida sigue
+
+            verify(supervisor).enviarPosicion(motor.process, "BTCUSDT", null, null);
+            motor.latidoAtendido();
+            verify(supervisor).enviarPosicion(any(), any(), any(), any());
+        }
+    }
+
+    @Test
+    @DisplayName("Una venta que falla no se avisa: sigue en la cola y avisará al salir (#187)")
+    void una_venta_fallida_no_se_avisa() throws Exception {
+        doThrow(new IllegalStateException("sin base")).when(paperTrading).onSignal(any(), any());
+
+        try (MotorDictado motor = new MotorDictado()) {
+            motor.escribir(SENAL.replace("BUY", "SELL"));
+            motor.latidoAtendido();
+
+            verify(colaReintentos).enqueueFailedSignal(any(), any());
+            verify(supervisor, never()).enviarPosicion(any(), any(), any(), any());
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MotivoCierre.class, names = {"STOP", "TARGET", "SIGNAL"})
+    @DisplayName("Si se está vendiendo por stop u objetivo, la salida que se avisa es la de ahora (#187)")
+    void una_salida_protectora_sin_vender_ya_ha_saltado(MotivoCierre motivo) throws Exception {
+        Instant anterior = Instant.now().minus(3, ChronoUnit.DAYS).truncatedTo(ChronoUnit.MILLIS);
+        Posicion antigua = posicion();
+        antigua.setFechaCierre(anterior);
+        Posicion vendiendose = posicion();
+        vendiendose.setOrdenSalida("orden");
+        vendiendose.setMotivoCierre(motivo);
+        when(posiciones.ultimaSalidaProtectora(any(), eq("BTCUSDT"))).thenReturn(Optional.of(antigua));
+        when(posiciones.findByInstanciaAndAbiertaTrue(any())).thenReturn(List.of(vendiendose));
+        when(posiciones.findByInstanciaAndSimboloAndAbiertaTrue(any(), eq("BTCUSDT")))
+                .thenReturn(Optional.of(vendiendose));
+        StrategyRuntimeCoordinator coordinator = coordinadorConPosiciones();
+
+        try {
+            ProcesoFalso proceso = enMarcha(coordinator);
+            coordinator.avisarAlMotor(AVISO);
+            ArgumentCaptor<Long> pararonEn = ArgumentCaptor.forClass(Long.class);
+            verify(supervisor).enviarPosicion(eq(proceso.process), eq("BTCUSDT"), isNull(), pararonEn.capture());
+            proceso.cerrar.countDown();
+
+            if (motivo == MotivoCierre.SIGNAL) {
+                assertEquals(anterior.toEpochMilli(), pararonEn.getValue());
+            } else {
+                assertTrue(pararonEn.getValue() > Instant.now().minusSeconds(60).toEpochMilli(),
+                        "no es la hora de ahora");
+            }
         } finally {
             coordinator.apagarSistema();
         }

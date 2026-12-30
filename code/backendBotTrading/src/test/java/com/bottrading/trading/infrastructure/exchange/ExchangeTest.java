@@ -3,6 +3,7 @@ package com.bottrading.trading.infrastructure.exchange;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -13,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -51,11 +53,14 @@ class ExchangeTest {
     private boolean existe;
     private String estadoOrden;
     private int falloAlEnviar;
+    /** Campos de más en la orden que devuelve el servidor, con la coma delante. */
+    private String campoHora;
 
     @BeforeEach
     void arrancar() throws IOException {
         existe = true;
         falloAlEnviar = 0;
+        campoHora = "";
         servidor = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         servidor.createContext("/", intercambio -> {
             String cuerpo = new String(intercambio.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
@@ -103,7 +108,7 @@ class ExchangeTest {
                 return "[{\"symbol\":\"EUR\",\"available\":\"37.5\",\"inOrder\":\"12.5\"}]";
             }
             return "{\"orderId\":\"abc\",\"status\":\"" + estadoOrden + "\",\"filledAmount\":\"0.0002\","
-                    + "\"filledAmountQuote\":\"9.02\",\"feePaid\":\"0.0225\",\"feeCurrency\":\"EUR\"}";
+                    + "\"filledAmountQuote\":\"9.02\",\"feePaid\":\"0.0225\",\"feeCurrency\":\"EUR\"" + campoHora + "}";
         }
         if (ruta.contains("/market-config")) {
             return "[{\"minAmount\":0.0001,\"minOrderSize\":5,\"amountPrecision\":8,\"tickSize\":0.1}]";
@@ -115,7 +120,7 @@ class ExchangeTest {
             return "[{\"currency\":\"EUR\",\"balance\":37.5,\"blockedBalance\":12.5}]";
         }
         String orden = "{\"id\":\"abc\",\"status\":\"" + estadoOrden + "\",\"filledAmount\":0.0002,\"cost\":9.02,"
-                + "\"feeAmount\":0.0225,\"feeCurrency\":\"EUR\"}";
+                + "\"feeAmount\":0.0225,\"feeCurrency\":\"EUR\"" + campoHora + "}";
         if (ruta.contains("?clientOrderId=")) {
             return existe ? "[" + orden + "]" : "[]";
         }
@@ -217,6 +222,20 @@ class ExchangeTest {
         ExchangeException e = assertThrows(ExchangeException.class, () -> exchange.comprar("BTC", BigDecimal.TEN, ID));
         assertFalse(e.isIncierta());
         assertTrue(e.getMessage().contains(bitvavo ? "216" : "NOT_ENOUGH_BALANCE"), e.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {BITVAVO, "bit2me"})
+    @DisplayName("La orden trae la hora de su última actualización; si falta o no se entiende, queda sin ella")
+    void hora(String nombre) {
+        ExchangePort exchange = conectar(nombre);
+        assertNull(exchange.buscar("BTC", ID).orElseThrow().hora());
+
+        campoHora = bitvavo ? ",\"updated\":1714986723402" : ",\"updatedAt\":\"2024-05-06T09:12:03.402Z\"";
+        assertEquals(Instant.parse("2024-05-06T09:12:03.402Z"), exchange.buscar("BTC", ID).orElseThrow().hora());
+
+        campoHora = bitvavo ? ",\"updated\":\"ayer\"" : ",\"updatedAt\":\"ayer\"";
+        assertNull(exchange.buscar("BTC", ID).orElseThrow().hora());
     }
 
     @Test

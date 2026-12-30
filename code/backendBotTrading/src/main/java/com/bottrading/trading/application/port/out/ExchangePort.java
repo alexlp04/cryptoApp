@@ -1,6 +1,7 @@
 package com.bottrading.trading.application.port.out;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -53,8 +54,11 @@ public interface ExchangePort {
         ABIERTA, EJECUTADA, CANCELADA
     }
 
-    /** {@code unidades} y {@code euros} son lo ejecutado de verdad, también si se quedó a medias. */
+    /**
+     * {@code unidades} y {@code euros} son lo ejecutado de verdad, también si se quedó a medias. {@code hora} es la
+     * última actualización de la orden, o nula si el exchange no la da.
+     */
     record Orden(UUID id, Estado estado, BigDecimal unidades, BigDecimal euros, BigDecimal comision,
-            String monedaComision) {
+            String monedaComision, Instant hora) {
     }
 }

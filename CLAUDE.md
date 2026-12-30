@@ -75,11 +75,11 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (773 tests)
+mvn test          # JUnit + H2 (816 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 634 tests
+pytest code/scripts/tests -q   # 664 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
 
@@ -115,7 +115,7 @@ siga a `requirements.txt`). TensorFlow no va en la imagen (no hay rueda de la ve
   `data/logs/ultima-copia`; `/status` da `ultimaCopia` y `copiaAtrasada` (más de 48 h), sin cambiar `status`.
 - Todo tiene tope: la consola (Docker, 3×10 MB) y los ficheros de `logs/`. Sin memoria, la JVM sale y Docker la reinicia.
 
-Probado en x86 con la pila completa (registro, login, `fetch` por el motor Python, parada y reinicio con datos; Flyway V18, los
+Probado en x86 con la pila completa (registro, login, `fetch` por el motor Python, parada y reinicio con datos; Flyway V19, los
 datos externos, y la copia y su restauración);
 arm64 no se ha podido ejecutar todavía.
 
@@ -198,6 +198,16 @@ Python: `ipc_protocol.py` (`read_request_payload`, `write_response`, `write_erro
 
 Parser: `SignalProtocolParser.java`. JSON malformado se ignora, no aborta la sesión.
 
+**Avisos al motor (`RT_POSITION`).** La configuración llega a los motores RT por stdin con el framing del protocolo 1, y ese
+stdin **queda abierto**: por él Java manda `{"symbol", "position": {"stop","take_profit","side"} | null, "stopped_at": <ms> | null}`.
+El motor apunta su señal al emitirla y se corrige con el aviso (`PositionTracker.sync`). Lo que no debe deshacerse:
+- `SignalRouter` avisa tras cada señal procesada, también rechazada o ignorada, y `RealTradingService.vigilar` cuando el repaso cierra
+  una posición o pide su salida, siempre fuera de su cerrojo. Publican `PosicionCambiada`; escribe solo `StrategyRuntimeCoordinator`.
+- La configuración y los avisos comparten el bloqueo de la ejecución: ninguno se adelanta ni se pierde al arrancar.
+- Una compra que falla no se reintenta, pero su aviso sí, en cada latido hasta que la base responda.
+- Una posición real que ya se está vendiendo cuenta como cerrada para el motor.
+- Los motores leen stdin sin buffer (`open_raw_stdin`): con el normal, un hilo bloqueado leyendo aborta Python al salir.
+
 Reglas: **siempre** `flush=True` al emitir; nunca escribir texto suelto en stdout dentro de
 un engine con framing (corrompe el frame); los logs van a stderr vía `setup_engine_logging()`.
 
@@ -244,7 +254,8 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
   límite (sin slippage). El PnL es neto de ambos.
 - Stop y objetivo se ejecutan con el rango de la vela (`low`/`high`), no solo con el cierre; si una vela toca los dos
   gana el stop. En vivo los vigila el motor Python en cada mensaje del stream (`PositionTracker`) y emite un `SELL`
-  con `reason` `STOP` u `TARGET`. Java le pasa las posiciones abiertas (`open_positions`) al (re)arrancar.
+  con `reason` `STOP` u `TARGET`. Java le pasa las posiciones abiertas (`open_positions`) y la
+  hora del último stop u objetivo de cada moneda (`last_stops`) al (re)arrancar.
   El stop salta también por un pico nuevo del `high`/`low` entre dos mensajes (sale al precio del stop); el objetivo, solo con
   el precio actual. En real los picos no se miran.
 - La estrategia se evalúa solo al cierre de la vela. `trade` no tiene `-signal`; la columna `signal_mode` queda sin uso para
@@ -253,7 +264,10 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
   comprueba en el alta, en `READ_COMMITTED` y tras bloquear la wallet; no añadas ahí `@Lock` sobre otras instancias. Un `stop` o
   `term` durante el arranque deja la estrategia sin proceso.
 - Tras un stop o un objetivo no se vuelve a entrar en esa misma vela: `stopped` en `_simulate` (backtest) y
-  `PositionTracker.actions` (los dos motores RT), también si la salida se detecta al reconectar.
+  `PositionTracker.actions` (los dos motores RT), también si la salida se detecta al reconectar, la hizo el exchange o la app se
+  reinició en esa vela. En la siguiente sí. Una compra rechazada o anulada se vuelve a valorar al cerrar la vela siguiente.
+- `posicion.motivo_cierre` (`MotivoCierre`: SIGNAL, STOP, TARGET, TERMINATED, CANCELLED; nulo en las anteriores a la V19). En real se
+  apunta al pedir la salida, y `fecha_cierre` es la hora que da el exchange.
 - Ejecución en backtest: `execution` `market` (por defecto) o `limit` (orden pasiva al cierre, vive una vela, se llena solo si el precio la atraviesa; sin slippage). Medido en BTC/ETH/SOL con tendencia long-only: en 4h la orden límite rinde menos que mercado (se pierden las entradas que se escapan). No hay modo límite en vivo.
 - Un fallo técnico nunca vende ni termina una estrategia: si el motor se cae o se cierra solo, se reinicia sin límite (espera de
   5 s, doblando hasta 5 min). Solo la termina el usuario.
@@ -273,9 +287,7 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
   el corto y la 1 lo cubre.
 - **Modo real: escrito, apagado y sin probar con dinero.** `cryptoapp.real.max-euros` (`CRYPTOAPP_REAL_MAX_EUROS`) vale 0 y así ninguna
   estrategia real se crea ni arranca; encendido es el tope entre todas. Ni `trade -r` ni la API permiten lanzarla todavía. Falta una
-  orden real mínima, hecha por el usuario, y avisos. Tampoco se entera el motor Python de lo que cierra el exchange (stop) ni de
-  las compras que Java rechaza: `PositionTracker` sigue creyendo que está dentro y no vuelve a entrar hasta la siguiente señal de
-  venta.
+  orden real mínima, hecha por el usuario, y avisos.
 - `SignalRouter` manda las señales de una estrategia `esReal` a `RealTradingService` y el resto a `PaperTradingService`; las reglas de
   tamaño son las mismas (`PaperTradingService.dimensionar`). Solo largos y pares `*EUR`. En real, precio, unidades y comisión son los del
   exchange. Lo que no debe deshacerse (`RealTradingServiceTest` lo comprueba con un exchange falso):

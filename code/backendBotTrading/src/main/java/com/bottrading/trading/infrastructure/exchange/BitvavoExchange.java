@@ -2,6 +2,7 @@ package com.bottrading.trading.infrastructure.exchange;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
@@ -115,6 +116,11 @@ final class BitvavoExchange extends ExchangeRest {
                 : estado.startsWith("canceled") || "expired".equals(estado) || "rejected".equals(estado)
                         ? Estado.CANCELADA : Estado.ABIERTA;
         return new Orden(id, e, numero(o.path("filledAmount")), numero(o.path("filledAmountQuote")),
-                numero(o.path("feePaid")), o.path("feeCurrency").asText());
+                numero(o.path("feePaid")), o.path("feeCurrency").asText(), hora(o.path("updated")));
+    }
+
+    /** Milisegundos desde 1970. Es un dato secundario: si falta o no es un número, no se rompe la venta. */
+    private static Instant hora(JsonNode nodo) {
+        return nodo.canConvertToLong() ? Instant.ofEpochMilli(nodo.asLong()) : null;
     }
 }

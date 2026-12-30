@@ -625,3 +625,51 @@ def test_la_ia_en_real_no_mira_los_picos(monkeypatch, capsys):
                                             open_position={"stop": 95.0, "take_profit": 110.0}))
 
     assert "SIGNAL" not in capsys.readouterr().out
+
+
+# ── Avisos de Java (#187) ────────────────────────────────────────────────────
+
+def test_run_all_deja_un_aviso_inicial_por_cada_ultimo_stop(monkeypatch):
+    recibido: dict = {}
+
+    async def fake_run_symbol(symbol, *args, updates=None, **kwargs):
+        recibido[symbol] = dict(updates)
+
+    async def sin_latido(watched):
+        return None
+
+    monkeypatch.setattr(engine_ai_rt, "run_symbol", fake_run_symbol)
+    monkeypatch.setattr(engine_ai_rt, "emit_heartbeats", sin_latido)
+    posicion = {"stop": 95.0, "take_profit": 110.0, "side": "LONG"}
+    nuevo = {"symbol": "SOLUSDT", "position": None, "stopped_at": 9}  # llegado por stdin antes de arrancar
+
+    asyncio.run(engine_ai_rt.run_all(
+        ["BTCUSDT", "ETHUSDT", "SOLUSDT"], "1m", "x.py", "xgb", 1000.0, 0.02, False, open_positions={"BTCUSDT": posicion},
+        last_stops={"BTCUSDT": 1, "ETHUSDT": 2, "SOLUSDT": 3}, updates={"SOLUSDT": nuevo}))
+
+    assert recibido["BTCUSDT"] == {
+        "BTCUSDT": {"symbol": "BTCUSDT", "position": posicion, "stopped_at": 1},
+        "ETHUSDT": {"symbol": "ETHUSDT", "position": None, "stopped_at": 2},
+        "SOLUSDT": nuevo,
+    }
+
+
+def test_main_escucha_stdin_despues_de_la_configuracion(monkeypatch):
+    payload = {"symbols": ["BTCUSDT"], "timeframe": "1m", "strategy_path": "x.py",
+               "last_stops": {"BTCUSDT": 5}, "model_name": "xgb"}
+    canal = object()
+    escucha: list = []
+    recibido: dict = {}
+
+    async def fake_run_all(**kwargs):
+        recibido.update(kwargs)
+
+    monkeypatch.setattr(engine_ai_rt, "open_raw_stdin", lambda: canal)
+    monkeypatch.setattr(engine_ai_rt, "read_request_payload", lambda stream: payload if stream is canal else None)
+    monkeypatch.setattr(engine_ai_rt, "listen_position_updates", lambda s, u: escucha.append((s, u)))
+    monkeypatch.setattr(engine_ai_rt, "run_all", fake_run_all)
+    engine_ai_rt.main()
+
+    assert recibido["last_stops"] == {"BTCUSDT": 5}
+    assert escucha[0][0] is canal
+    assert escucha[0][1] is recibido["updates"]

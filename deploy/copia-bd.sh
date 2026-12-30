@@ -22,7 +22,7 @@ while [ ! -e "$existente" ]; do existente="$(dirname "$existente")"; done
     fallo "$destino está en el mismo disco que deploy/ (¿disco sin montar?); no se copia"
 mkdir -p "$destino" || fallo "no se puede crear $destino"
 
-copia="$destino/bottradingdb-$(date +%F).sql.gz"
+copia="$destino/bottradingdb-$(date +%F_%H%M%S).sql.gz"
 trap 'rm -f "$copia.parcial"' EXIT
 
 # shellcheck disable=SC2016  # las variables son las del contenedor: la contraseña no sale de él
@@ -33,7 +33,8 @@ zcat "$copia.parcial" | tail -n 1 | grep -q '^-- Dump completed' || fallo "copia
 mv "$copia.parcial" "$copia"
 
 # Por número y no por antigüedad: si la copia falla semanas, las que hay no se borran.
-find "$destino" -name 'bottradingdb-*.sql.gz' | sort | head -n -30 | xargs -r -d '\n' rm --
+# En orden C, la del nombre antiguo (sin hora) queda como la más vieja de su día.
+find "$destino" -name 'bottradingdb-*.sql.gz' | LC_ALL=C sort | head -n -30 | xargs -r -d '\n' rm --
 
 # La app mira la fecha de este fichero para avisar si la copia se atrasa.
 mkdir -p data/logs
