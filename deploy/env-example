@@ -2,3 +2,5 @@
 DB_USER=cryptoapp
 DB_PASSWORD=cambia-esta-contrasena
 MYSQL_ROOT_PASSWORD=cambia-esta-otra
+# Modo real: máximo en euros entre todas las estrategias reales. 0 = apagado.
+CRYPTOAPP_REAL_MAX_EUROS=0
