@@ -611,4 +611,51 @@ class BacktestingServiceTest {
                     is(true));
         }
     }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // RESPUESTA DEL MOTOR
+    // ─────────────────────────────────────────────────────────────────────────
+    @Nested
+    @DisplayName("ejecutarBacktest() — Respuesta del motor (#185)")
+    class RespuestaDelMotorTests {
+
+        /** Lanza un backtest en el que solo BTCUSDT y ETHUSDT tienen velas y el motor contesta 'respuesta'. */
+        private String ejecutar(String respuesta, List<String> coins) throws PythonBridgeExecutionException {
+            when(velaRepository.cargarColumnas(anyString(), anyString())).thenReturn(SIN_VELAS);
+            when(velaRepository.cargarColumnas("BTCUSDT", TIMEFRAME)).thenReturn(crearVelaTest("BTCUSDT"));
+            when(velaRepository.cargarColumnas("ETHUSDT", TIMEFRAME)).thenReturn(crearVelaTest("ETHUSDT"));
+            ConsoleLoader consoleMock = mock(ConsoleLoader.class);
+            try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
+                 MockedStatic<PathConfig> pathStatic = mockStatic(PathConfig.class)) {
+                consoleStatic.when(ConsoleLoader::getInstance).thenReturn(consoleMock);
+                pathStatic.when(() -> PathConfig.getValidStrategyPath(ESTRATEGIA)).thenReturn(FAKE_STRATEGY_PATH);
+                doReturn(respuesta).when(pythonBridgeFacade).execute(any());
+
+                return backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME, coins, CAPITAL, RISK,
+                        false, false);
+            }
+        }
+
+        @Test
+        @DisplayName("✓ Las monedas sin velas se añaden a las que el motor no ha podido probar")
+        void las_monedas_sin_velas_salen_en_skipped_symbols() throws PythonBridgeExecutionException {
+            String json = ejecutar("{\"status\":\"success\",\"total_trades\":0,\"stats\":[{\"symbol\":\"BTCUSDT\"}],"
+                    + "\"skipped_symbols\":[\"ETHUSDT\"]}", List.of("BTCUSDT", "ETHUSDT", "SOLUSDT"));
+
+            assertThat(json, is("{\"status\":\"success\",\"total_trades\":0,\"stats\":[{\"symbol\":\"BTCUSDT\"}],"
+                    + "\"skipped_symbols\":[\"ETHUSDT\",\"SOLUSDT\"]}"));
+        }
+
+        @Test
+        @DisplayName("✓ Si no se prueba ninguna moneda falla, las nombra y no guarda resultados")
+        void si_no_se_prueba_ninguna_falla_nombrandolas() {
+            StrategyExecutionException e = assertThrows(StrategyExecutionException.class, () -> ejecutar(
+                    "{\"status\":\"success\",\"stats\":[],\"skipped_symbols\":[\"BTCUSDT\"]}",
+                    List.of("BTCUSDT", "SOLUSDT")));
+
+            assertThat(e.getMessage(), is("No se ha podido probar ninguna moneda por falta de datos o de modelo: "
+                    + "BTCUSDT, SOLUSDT"));
+            verifyNoInteractions(statsCsvRepository);
+        }
+    }
 }

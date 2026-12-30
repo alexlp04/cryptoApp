@@ -187,3 +187,47 @@ def test_un_modelo_de_tres_clases_mantiene_la_posicion_con_la_prediccion_neutral
 
     assert _holds_on_neutral(_Tres(), None) and _holds_on_neutral(object(), [-1, 0, 1])
     assert not _holds_on_neutral(_Binario(), None) and not _holds_on_neutral(object(), [0, 1])
+
+
+# ── Toda moneda que no se prueba se dice (#185) ──────────────────────────────
+
+class _NoTrades(_Strategy):
+    def should_buy(self, row):
+        return False
+
+    def should_sell(self, row):
+        return False
+
+
+def _velas(n=10, close=100):
+    return [{"timestamp": i * 1000, "open": 1, "high": 1, "low": 1, "close": close, "volume": 1} for i in range(n)]
+
+
+def _ejecutar(monkeypatch, tmp_path, velas, **extra):
+    """engine_backtest.main() con una petición en memoria; devuelve la respuesta."""
+    payload = {"strategy_path": "x.py", "strategy_name": "S", "timeframe": "1h", "velas": velas, **extra}
+    responses: list = []
+    monkeypatch.setattr(engine_backtest, "read_request_payload", lambda: payload)
+    monkeypatch.setattr(engine_backtest, "load_strategy_by_path", lambda *a, **k: extra.get("estrategia", _NoTrades()))
+    monkeypatch.setattr(engine_backtest, "crear_carpeta_estrategia", lambda name: str(tmp_path))
+    monkeypatch.setattr(engine_backtest, "write_response", lambda t, body: responses.append(body))
+    engine_backtest.main()
+    return responses[0]
+
+
+def test_una_moneda_sin_velas_utiles_sale_en_skipped_symbols(monkeypatch, tmp_path):
+    velas = {"BTCUSDT": _velas(), "ETHUSDT": [], "SOLUSDT": _velas(close=0)}
+
+    respuesta = _ejecutar(monkeypatch, tmp_path, velas)
+
+    assert respuesta["skipped_symbols"] == ["ETHUSDT", "SOLUSDT"]
+    assert [s["symbol"] for s in respuesta["stats"]] == ["BTCUSDT"]
+
+
+def test_una_moneda_sin_velas_que_evaluar_tras_el_entrenamiento_sale_en_skipped_symbols(monkeypatch, tmp_path):
+    monkeypatch.setattr(engine_backtest, "load_model",
+                        lambda *a, **k: (_Model(warmup=1, train_end_ts=10**9), "ml_standard", None))
+
+    respuesta = _ejecutar(monkeypatch, tmp_path, {"BTCUSDT": _velas()}, model_name="xgb")
+
+    assert respuesta["skipped_symbols"] == ["BTCUSDT"] and respuesta["stats"] == []

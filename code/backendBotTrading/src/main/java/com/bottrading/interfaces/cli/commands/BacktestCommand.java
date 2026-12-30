@@ -1,10 +1,13 @@
 package com.bottrading.interfaces.cli.commands;
 
 import java.math.BigDecimal;
+import java.util.stream.Collectors;
 
 import com.bottrading.interfaces.cli.CliCommandContext;
 import com.bottrading.interfaces.cli.CliInputValidator;
 import com.bottrading.shared.utils.CommandParser;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 
 /**
  * Handles backtest command.
@@ -54,7 +57,7 @@ public final class BacktestCommand implements CliCommand {
                 : "Iniciando Backtest clásico...";
         context.println().accept(modoMsg);
 
-        context.executeBacktestUseCase().ejecutarBacktest(
+        String resultado = context.executeBacktestUseCase().ejecutarBacktest(
                 args.getEstrategia(),
                 args.getModelo(),
                 args.getTimeframe(),
@@ -63,7 +66,19 @@ public final class BacktestCommand implements CliCommand {
                 risk,
                 limpiarBacktestsPrevios,
                 guardarTrades);
+        avisarSinProbar(resultado, context);
         context.println().accept("Backtest finalizado. Resultados guardados en CSV.");
+    }
+
+    private void avisarSinProbar(String resultado, CliCommandContext context) {
+        if (resultado == null) {
+            return;
+        }
+        JsonElement sinProbar = JsonParser.parseString(resultado).getAsJsonObject().get("skipped_symbols");
+        if (sinProbar != null && !sinProbar.getAsJsonArray().isEmpty()) {
+            context.println().accept("Sin probar por falta de datos o de modelo: " + sinProbar.getAsJsonArray()
+                    .asList().stream().map(JsonElement::getAsString).collect(Collectors.joining(", ")));
+        }
     }
 
     private boolean validarModelo(CommandParser args, CliCommandContext context) {

@@ -164,6 +164,7 @@ def main() -> None:
         for symbol, candles in velas.items():
             require_symbol(symbol)  # acaba en el nombre del CSV de trades y en el del modelo
             if candles is None or len(candles) == 0:
+                skipped_symbols.append(symbol)
                 continue
             df = pd.DataFrame(candles)
             for col in ("open", "high", "low", "close", "volume"):
@@ -175,6 +176,8 @@ def main() -> None:
             # Mismo orden que en entrenamiento: pct_change/ewm/rolling dependen de él.
             df = df.sort_values("timestamp").drop_duplicates("timestamp").reset_index(drop=True)
             if df.empty:
+                logger.warning("Sin velas válidas para %s, se omite", symbol)
+                skipped_symbols.append(symbol)
                 continue
 
             if model_name:
@@ -190,6 +193,7 @@ def main() -> None:
                     strategy.populate_indicators(df.copy()), model, strategy, include_train, symbol)
                 if df_con_indicadores.empty:
                     logger.warning("Sin velas que evaluar para %s tras descartar warmup/entrenamiento", symbol)
+                    skipped_symbols.append(symbol)
                     continue
                 predictions = _generar_predicciones(model, model_type, strategy, df_con_indicadores, label_classes)
                 stats = run_backtest_with_predictions(

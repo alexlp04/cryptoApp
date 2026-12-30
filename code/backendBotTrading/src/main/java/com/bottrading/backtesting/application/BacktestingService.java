@@ -8,6 +8,8 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
 
@@ -26,6 +28,10 @@ import com.bottrading.trading.infrastructure.bridge.PythonBridgeRequest;
 import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessagePackCodec;
 import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessageType;
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -80,6 +86,7 @@ public class BacktestingService implements ExecuteBacktestUseCase {
                 capitalAsignado, risk, guardarTrades);
 
         if (jsonResultado != null && !jsonResultado.isEmpty()) {
+            jsonResultado = anotarSinProbar(jsonResultado, coins, velasPorSimbolo.keySet());
             statsCsvRepository.guardarEstadisticasDelBacktest(nombreEstra, tf, modelName, jsonResultado);
             ConsoleLoader.getInstance().stopClear();
             log.info("Resultados guardados en: {}{}{}", PathConfig.RESULTS_DIR, File.separator, nombreEstra);
@@ -87,6 +94,29 @@ public class BacktestingService implements ExecuteBacktestUseCase {
         } else {
             throw new StrategyExecutionException("El motor de backtesting no retornó resultados.");
         }
+    }
+
+    /**
+     * Añade a skipped_symbols las monedas sin velas, que no llegan al motor. Si no se ha probado ninguna, el backtest
+     * falla en vez de acabar en un "success" vacío.
+     */
+    private String anotarSinProbar(String json, List<String> coins, Set<String> conVelas) {
+        JsonObject resultado = JsonParser.parseString(json).getAsJsonObject();
+        JsonArray sinProbar = resultado.has("skipped_symbols") ? resultado.getAsJsonArray("skipped_symbols")
+                : new JsonArray();
+        List<String> sinVelas = coins.stream().filter(c -> !conVelas.contains(c)).distinct().toList();
+        sinVelas.forEach(sinProbar::add);
+
+        if (resultado.has("stats") && resultado.getAsJsonArray("stats").isEmpty()) {
+            String nombres = sinProbar.asList().stream().map(JsonElement::getAsString).collect(Collectors.joining(", "));
+            throw new StrategyExecutionException(
+                    "No se ha podido probar ninguna moneda por falta de datos o de modelo: " + nombres);
+        }
+        if (sinVelas.isEmpty()) {
+            return json;
+        }
+        resultado.add("skipped_symbols", sinProbar);
+        return resultado.toString();
     }
 
     private Map<String, ColumnasDeVelas> cargarDatosHistoricos(List<String> coins, String tf) {
