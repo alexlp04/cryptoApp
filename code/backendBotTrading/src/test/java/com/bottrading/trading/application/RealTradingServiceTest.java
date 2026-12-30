@@ -11,12 +11,18 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -86,6 +92,7 @@ class RealTradingServiceTest {
     private JdbcTemplate jdbc;
 
     private final Falso exchange = new Falso();
+    private final List<Object> avisos = new ArrayList<>();
     private RealTradingService service;
     private Long walletId;
     private Long id;
@@ -117,7 +124,7 @@ class RealTradingServiceTest {
     /** Un servicio nuevo es también una aplicación recién arrancada: solo sabe lo que está en la base de datos. */
     private RealTradingService servicio(String maxEuros, String maxPerdida) {
         return new RealTradingService(cuentas, instancias, posiciones, new ProcessedSignalRegistry(), () -> exchange,
-                new TransactionTemplate(transacciones), new BigDecimal(maxEuros), new BigDecimal(maxPerdida));
+                new TransactionTemplate(transacciones), avisos::add, new BigDecimal(maxEuros), new BigDecimal(maxPerdida));
     }
 
     private void senal(String accion, String precio) {
@@ -643,6 +650,95 @@ class RealTradingServiceTest {
 
         assertFalse(unica().isAbierta());
         assertEquals(MotivoCierre.SIGNAL, unica().getMotivoCierre());
+    }
+
+    /** Los avisos al motor que ha dado el repaso desde la última vez que se miró. */
+    private void avisados(int veces) {
+        assertEquals(Collections.nCopies(veces, new PosicionCambiada(id, PAR)), avisos);
+        avisos.clear();
+    }
+
+    @Test
+    @DisplayName("Cuando el repaso cierra por el stop avisa una vez; un repaso sin cambios, no (#187)")
+    void announces_a_stop_once() {
+        senal("BUY", "50000");
+        service.vigilar();
+        avisados(0);
+
+        exchange.saltaElStop("1");
+        service.vigilar();
+        avisados(1);
+        service.vigilar();
+        avisados(0);
+    }
+
+    @Test
+    @DisplayName("Al anular una compra perdida avisa, y antes de anularla no (#187)")
+    void announces_a_cancelled_buy() {
+        exchange.noLlega = true;
+        senal("BUY", "50000");
+        service.vigilar();
+        avisados(0);
+
+        Posicion p = unica();
+        p.setFechaCreacion(Instant.now().minusSeconds(90));
+        repo.save(p);
+        service.vigilar();
+
+        avisados(1);
+    }
+
+    @Test
+    @DisplayName("Una venta ya pedida que sigue fallando no avisa; cuando sale, sí (#187)")
+    void announces_a_retried_sell_when_it_closes() {
+        senal("BUY", "50000");
+        exchange.rechaza = true;
+        senal("SELL", "50000");
+        service.vigilar();
+        avisados(0);
+
+        exchange.rechaza = false;
+        service.vigilar();
+
+        avisados(1);
+    }
+
+    @Test
+    @DisplayName("Pedir la salida avisa aunque la venta aún no salga (#187)")
+    void announces_a_requested_exit() {
+        exchange.rechazaStop = true;
+        senal("BUY", "50000");
+        exchange.precio = new BigDecimal("44000");
+        exchange.rechaza = true;
+
+        service.vigilar();
+
+        assertTrue(unica().isAbierta());
+        avisados(1);
+    }
+
+    @Test
+    @DisplayName("El repaso avisa sin tener cogida la estrategia: quien escucha puede esperar a otro hilo (#187)")
+    void announces_outside_the_lock() {
+        List<Boolean> libre = new ArrayList<>();
+        service = new RealTradingService(cuentas, instancias, posiciones, new ProcessedSignalRegistry(), () -> exchange,
+                new TransactionTemplate(transacciones),
+                aviso -> libre.add(otroHiloPuedeOperar()), new BigDecimal("50"), new BigDecimal("10"));
+        senal("BUY", "50000");
+        exchange.saltaElStop("1");
+
+        service.vigilar();
+
+        assertEquals(List.of(true), libre);
+    }
+
+    private boolean otroHiloPuedeOperar() {
+        try {
+            CompletableFuture.runAsync(() -> senal("SELL", "45000")).get(3, TimeUnit.SECONDS);
+            return true;
+        } catch (InterruptedException | ExecutionException | TimeoutException e) {
+            return false;
+        }
     }
 
     /** Exchange en memoria: ejecuta a {@code precio}, cobra un 0,25 % en euros y retiene lo que hay en el stop. */

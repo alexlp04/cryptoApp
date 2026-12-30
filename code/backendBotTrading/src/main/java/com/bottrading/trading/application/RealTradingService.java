@@ -9,9 +9,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -65,6 +67,7 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
     private final ProcessedSignalRegistry signalRegistry;
     private final ExchangePort.Conexion conexion;
     private final TransactionTemplate tx;
+    private final ApplicationEventPublisher eventos;
     private final BigDecimal maxEuros;
     private final BigDecimal maxPerdida;
 
@@ -78,6 +81,7 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
             ProcessedSignalRegistry signalRegistry,
             ExchangePort.Conexion conexion,
             TransactionTemplate tx,
+            ApplicationEventPublisher eventos,
             @Value("${cryptoapp.real.max-euros:0}") BigDecimal maxEuros,
             @Value("${cryptoapp.real.max-perdida:10}") BigDecimal maxPerdida) {
         this.accountingService = accountingService;
@@ -86,6 +90,7 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
         this.signalRegistry = signalRegistry;
         this.conexion = conexion;
         this.tx = tx;
+        this.eventos = eventos;
         this.maxEuros = maxEuros;
         this.maxPerdida = maxPerdida;
     }
@@ -231,9 +236,20 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
             log.error("Hay {} posiciones reales abiertas y no se puede conectar con el exchange", abiertas.size(), ex);
             return;
         }
-        for (Posicion p : abiertas) {
-            enExclusiva(p.getInstancia().getId(), () -> posicionRepo.findById(p.getId())
-                    .filter(Posicion::isAbierta).ifPresent(actual -> intentar(actual, exchange)));
+        abiertas.forEach(p -> repasar(p, exchange));
+    }
+
+    /** Avisa si el repaso ha cerrado la posición o pedido su salida, ya fuera del cerrojo. */
+    private void repasar(Posicion p, ExchangePort exchange) {
+        Long instanciaId = p.getInstancia().getId();
+        AtomicBoolean cambiada = new AtomicBoolean();
+        enExclusiva(instanciaId, () -> posicionRepo.findById(p.getId()).filter(Posicion::isAbierta).ifPresent(actual -> {
+            boolean sinSalidaPedida = actual.getOrdenSalida() == null;
+            intentar(actual, exchange);
+            cambiada.set(!actual.isAbierta() || sinSalidaPedida && actual.getOrdenSalida() != null);
+        }));
+        if (cambiada.get()) {
+            eventos.publishEvent(new PosicionCambiada(instanciaId, p.getSimbolo()));
         }
     }
 
