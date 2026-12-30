@@ -1,9 +1,13 @@
 package com.bottrading.shared.utils;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+
+import com.bottrading.shared.domain.FechasBacktest;
+import com.bottrading.shared.exceptions.ValidationException;
 
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -21,6 +25,8 @@ public class CommandParser {
     private String estrategia = null;
     private String modelo = null;
     private String exchange = null;
+    private LocalDate desde = null;
+    private LocalDate hasta = null;
     @Setter
     private String timeframe = null;
     private Integer days = null;
@@ -73,6 +79,14 @@ public class CommandParser {
                     exchange = requireValue(parts, index);
                     index += 2;
                 }
+                case "-desde" -> {
+                    desde = parseFecha(requireValue(parts, index));
+                    index += 2;
+                }
+                case "-hasta" -> {
+                    hasta = parseFecha(requireValue(parts, index));
+                    index += 2;
+                }
                 case "-tf", "-t" -> {
                     timeframe = requireValue(parts, index);
                     index += 2;
@@ -116,6 +130,25 @@ public class CommandParser {
                     index++;
                 }
             }
+        }
+        if (!errorSintaxis) {
+            try {
+                FechasBacktest.exigirOrden(desde, hasta);
+            } catch (ValidationException e) {
+                fallo("Error de sintaxis: " + e.getMessage());
+            }
+        }
+    }
+
+    private LocalDate parseFecha(String value) {
+        if (errorSintaxis) { // falta el valor: ese es el mensaje que hay que dar
+            return null;
+        }
+        try {
+            return FechasBacktest.leer(value);
+        } catch (ValidationException e) {
+            fallo("Error de sintaxis: " + e.getMessage());
+            return null;
         }
     }
 
