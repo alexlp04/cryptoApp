@@ -77,8 +77,8 @@ docker compose restart app
 
 ### Volver a la versión anterior
 Lo seguro es restaurar la copia hecha antes de actualizar, porque el esquema nuevo puede no servirle a la versión anterior.
-**Se pierde lo ocurrido desde esa copia.** De `V18` a `V14` o `V16` se puede volver sin restaurar: probado en x86 con MySQL 8 y una
-estrategia en papel, que se reanudó.
+**Se pierde lo ocurrido desde esa copia.** De `V19` a `V18` y de `V18` a `V14` o `V16` se puede volver sin restaurar: probado en x86 con
+MySQL 8 y una estrategia en papel, que se reanudó.
 ```bash
 docker compose stop app
 git checkout <commit apuntado>

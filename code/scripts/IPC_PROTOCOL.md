@@ -27,11 +27,25 @@ El envelope es un objeto con:
 - **Java escribe** con `IpcMessagePackCodec.writeEnvelope(...)`.
 - **Python lee** con `ipc_protocol.read_request_payload()` y **responde** con
   `ipc_protocol.write_response(...)` / `write_error(...)`.
+- `read_request_payload()` lee **un solo frame**. En los engines RT, stdin queda abierto tras la configuración para los avisos.
 
 **Contrato estricto (v1):** `read_request_payload()` acepta **únicamente** frames
 MessagePack válidos. Rechaza con `ValueError` cualquier otra forma (JSON plano,
 msgpack sin frame, frame truncado, longitud inválida, envelope sin `payload`,
 versión no soportada). No hay rutas legacy.
+
+### Avisos a los engines RT (`RT_POSITION`)
+
+Java los manda por el stdin del motor en marcha para decirle lo que de verdad hay abierto en una moneda. No tienen respuesta.
+
+```
+{"symbol": "BTCUSDT",
+ "position": {"stop": 95.0, "take_profit": 110.0, "side": "LONG"} | null,
+ "stopped_at": ms UTC del último stop u objetivo | null}
+```
+
+Los lee un hilo (`listen_position_updates`), que guarda el último de cada moneda; el motor lo aplica al llegar el siguiente mensaje
+de Binance. La configuración inicial lleva lo mismo en `open_positions` y `last_stops` (`{moneda: ms UTC}`).
 
 ### Datos externos (`engine_external.py`)
 
@@ -75,4 +89,4 @@ Decisión deliberada: el canal RT es un flujo continuo orientado a líneas donde
 el salto de línea ya actúa como framing natural, es trivial de depurar (legible)
 y de parsear incrementalmente. Mantenerlo en NDJSON es más simple que framear
 MessagePack sobre un stream de larga duración. La configuración inicial del
-engine RT sí llega por el Canal 1 (framed MessagePack).
+engine RT y los avisos de posición sí llegan por el Canal 1 (framed MessagePack).
