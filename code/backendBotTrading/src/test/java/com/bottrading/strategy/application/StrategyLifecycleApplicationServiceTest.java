@@ -578,6 +578,25 @@ class StrategyLifecycleApplicationServiceTest {
         }
     }
 
+    @Test
+    @DisplayName("Un stop que llega mientras se prepara el arranque deja la estrategia parada y sin proceso")
+    void stop_during_start_leaves_no_process() {
+        InstanciaEstrategia inst = crearInstanciaTest(10L, EstadoEstrategia.DETENIDA);
+        doReturn(Optional.of(inst)).when(instanciaRepo).findByIdWithLock(10L);
+        doReturn(Optional.of(inst)).when(instanciaRepo).findById(10L);
+        org.mockito.Mockito.doAnswer(inv -> {
+            lifecycleService.detenerEstrategia(10L);
+            return null;
+        }).when(modoReal).prepararArranque(10L);
+
+        lifecycleService.iniciarEstrategiaDetenida(10L);
+
+        assertThat(inst.getEstado(), is(EstadoEstrategia.DETENIDA));
+        org.mockito.InOrder orden = org.mockito.Mockito.inOrder(runtimeCoordinator);
+        orden.verify(runtimeCoordinator).ejecutarTradeEnTiempoReal(eq(inst), any());
+        orden.verify(runtimeCoordinator).detenerEstrategia(10L);
+    }
+
     @Nested
     @DisplayName("Modo de señal (#85)")
     class SignalModeTests {

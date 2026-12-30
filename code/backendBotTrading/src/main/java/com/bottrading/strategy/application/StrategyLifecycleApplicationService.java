@@ -131,6 +131,14 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
             cambiarEstado(instancia.getId(), EstadoEstrategia.ACTIVA, EstadoEstrategia.DETENIDA);
             throw e;
         }
+        // Un 'stop' o 'term' que llegó mientras se preparaba el arranque no encontró proceso que parar.
+        boolean sigueActiva = instanciaRepo.findById(instancia.getId())
+                .map(e -> EstadoEstrategia.ACTIVA == e.getEstado())
+                .orElse(false);
+        if (!sigueActiva) {
+            log.info("La estrategia {} dejó de estar ACTIVA mientras arrancaba: se para el proceso", instancia.getId());
+            runtimeCoordinator.detenerEstrategia(instancia.getId());
+        }
     }
 
     /** Cambia el estado bajo lock pesimista solo si sigue en el estado esperado. */
