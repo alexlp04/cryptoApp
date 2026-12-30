@@ -156,12 +156,20 @@ public class ApiJobService {
         actualizar(id, JobState.EN_MARCHA, null);
         try {
             String resultado = tarea.call();
-            boolean sinDatos = resultado != null && resultado.startsWith("Error:"); // así avisan train y optimize
-            actualizar(id, sinDatos ? JobState.FALLIDO : JobState.TERMINADO, resultado);
-        } catch (Exception e) { // cualquier fallo es el resultado del trabajo, no del servidor
-            log.warn("Trabajo {} fallido: {}", id, e.getMessage());
-            actualizar(id, JobState.FALLIDO, String.valueOf(e.getMessage()));
+            if (resultado != null && resultado.startsWith("Error:")) { // así avisan train y optimize
+                fallar(id, resultado, null);
+            } else {
+                actualizar(id, JobState.TERMINADO, resultado);
+            }
+        } catch (Exception | Error e) { // un Error sin recoger dejaba el trabajo en marcha para siempre
+            fallar(id, e.getMessage(), e);
         }
+    }
+
+    /** Quien consulta el trabajo lee el motivo, sin rutas, SQL ni clases: el detalle queda en el log. */
+    private void fallar(long id, String motivo, Throwable causa) {
+        log.warn("Trabajo {} fallido: {}", id, motivo, causa);
+        actualizar(id, JobState.FALLIDO, ApiErrorHandler.publico(motivo, ApiErrorHandler.INTERNO));
     }
 
     /** Un trabajo acabado ya no cambia: así la cancelación gana al error que provoca la propia interrupción. */
