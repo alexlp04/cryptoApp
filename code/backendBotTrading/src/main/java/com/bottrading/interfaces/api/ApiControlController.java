@@ -6,7 +6,6 @@ import java.util.Map;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.http.HttpStatus;
-import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -16,17 +15,13 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.bottrading.interfaces.api.ApiViews.Job;
 import com.bottrading.interfaces.api.ApiViews.Strategy;
-import com.bottrading.shared.exceptions.DataFetchException;
-import com.bottrading.shared.exceptions.ValidationException;
 
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 
 /**
  * Operaciones de paper trading y trabajos largos (se encolan: ver {@link ApiJobService}). {@link ApiTokenFilter} exige el token de control para cualquier cosa que no sea GET.
- * Fuera a propósito: el modo real, que no existe.
+ * Fuera a propósito: el modo real, que está apagado.
  */
-@Slf4j
 @RestController
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 @RequestMapping("/api/v1")
@@ -126,21 +121,5 @@ public class ApiControlController {
     @PostMapping("/jobs/{id}/cancel")
     public Job cancel(@PathVariable Long id) {
         return jobs.cancelar(id);
-    }
-
-    /** Un dato inválido se explica: quien llama ya está autenticado. */
-    @ExceptionHandler({ValidationException.class, IllegalArgumentException.class})
-    @ResponseStatus(HttpStatus.BAD_REQUEST)
-    public Map<String, String> invalid(RuntimeException e) {
-        log.warn("Operación rechazada por la API: {}", e.getMessage());
-        return Map.of("error", String.valueOf(e.getMessage()));
-    }
-
-    /** Binance no responde: no se ha cambiado nada y se puede reintentar. */
-    @ExceptionHandler(DataFetchException.class)
-    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
-    public Map<String, String> unavailable(DataFetchException e) {
-        log.warn("Operación no realizada: {}", e.getMessage());
-        return Map.of("error", String.valueOf(e.getMessage()));
     }
 }

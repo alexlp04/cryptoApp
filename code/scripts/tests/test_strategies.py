@@ -6,6 +6,7 @@ from typing import ClassVar
 import numpy as np
 import pandas as pd
 import pytest
+from strategies.BaseStrategy import BaseStrategy
 from strategies.StressTestStrategy import StressTestStrategy
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -275,3 +276,18 @@ class TestGetFeatureColumns:
         cols = strategy.get_feature_columns(df_with_indicators)
         for col in cols:
             assert col in df_with_indicators.columns
+
+
+# ─── Calentamiento: el mayor entre los periodos y WARMUP_PERIOD (#185) ───────
+
+@pytest.mark.parametrize(("atributos", "esperado"), [
+    ({"WARMUP_PERIOD": 600, "EMA_PERIOD": 50}, 600),
+    ({"EMA_PERIOD": 400}, 400),  # sin WARMUP_PERIOD propio
+    ({"EMA_PERIOD": 50}, 300),  # el heredado también cuenta
+])
+def test_el_calentamiento_es_el_mayor_entre_los_periodos_y_warmup_period(atributos, esperado):
+    estrategia = type("Lenta", (BaseStrategy,), {
+        **dict.fromkeys(("populate_indicators", "should_buy", "should_sell", "get_stop_loss",
+                         "get_take_profit"), lambda *a: None), **atributos})
+
+    assert estrategia().get_warmup_period() == esperado

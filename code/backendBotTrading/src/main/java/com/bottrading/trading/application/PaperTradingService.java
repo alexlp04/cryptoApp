@@ -147,7 +147,7 @@ public class PaperTradingService implements ProcessSignalUseCase {
      * Descarta con aviso (en vez de en silencio) las señales que no son operables: acción
      * desconocida, precio no positivo, o símbolo/timeframe que la instancia no tiene configurados.
      */
-    private boolean senalCorrespondeALaInstancia(InstanciaEstrategia instancia, SignalDTO signal) {
+    static boolean senalCorrespondeALaInstancia(InstanciaEstrategia instancia, SignalDTO signal) {
         String action = signal.getAction();
         if (!Set.of("BUY", "SELL", "SHORT", "COVER").contains(String.valueOf(action))) {
             log.warn("[{}] Señal descartada: acción desconocida '{}'", instancia.getId(), action);
@@ -186,27 +186,9 @@ public class PaperTradingService implements ProcessSignalUseCase {
             return;
         }
 
-        BigDecimal entrada = lado == Lado.LONG
-                ? ExecutionCosts.precioCompra(signal.getPrice())
-                : ExecutionCosts.precioVenta(signal.getPrice(), false);
-        if (!RiskRules.stopValido(entrada, signal.getStopLoss(), lado)) {
-            log.warn("[{}] {} {} rechazado: la señal no trae un stop válido al otro lado de la entrada ({} / {})",
-                    e.getId(), signal.getAction(), signal.getSymbol(), entrada, signal.getStopLoss());
-            return;
-        }
-
-        BigDecimal equity = e.getCapitalReservado().add(e.getCapitalComprometido());
-        RiskRules.Sizing tamano = RiskRules.dimensionar(
-                equity, e.getRiskPerTrade(), entrada, signal.getStopLoss(), e.getCapitalReservado(), lado);
+        BigDecimal entrada = precioDeEntrada(signal, lado);
+        RiskRules.Sizing tamano = dimensionar(e, signal, lado);
         if (tamano == null) {
-            log.warn("[{}] {} {} rechazado: sin capital para una posición con ese stop (equity {}, reservado {})",
-                    e.getId(), signal.getAction(), signal.getSymbol(), equity, e.getCapitalReservado());
-            return;
-        }
-        if (RiskRules.superaRiesgoAbierto(equity, e.getRiesgoAbierto(), tamano.riesgo())) {
-            log.warn("[{}] {} {} rechazado: el riesgo abierto ({} + {}) superaría el {} % del equity",
-                    e.getId(), signal.getAction(), signal.getSymbol(), e.getRiesgoAbierto(), tamano.riesgo(),
-                    RiskRules.MAX_OPEN_RISK_FRACTION.movePointRight(2).stripTrailingZeros().toPlainString());
             return;
         }
 
@@ -228,6 +210,39 @@ public class PaperTradingService implements ProcessSignalUseCase {
                 "posicion:" + pos.getId() + ":open");
         log.info("[{}] {} {} {} u. @ {} (margen {}, riesgo {}, stop {})", e.getId(), signal.getAction(), signal.getSymbol(),
                 tamano.unidades(), entrada, tamano.nocional(), tamano.riesgo(), signal.getStopLoss());
+    }
+
+    static BigDecimal precioDeEntrada(SignalDTO signal, Lado lado) {
+        return lado == Lado.LONG
+                ? ExecutionCosts.precioCompra(signal.getPrice())
+                : ExecutionCosts.precioVenta(signal.getPrice(), false);
+    }
+
+    /** Tamaño de la posición, o null (con el motivo en el log) si las reglas de riesgo no dejan abrirla. */
+    static RiskRules.Sizing dimensionar(InstanciaEstrategia e, SignalDTO signal, Lado lado) {
+        BigDecimal entrada = precioDeEntrada(signal, lado);
+        if (!RiskRules.stopValido(entrada, signal.getStopLoss(), lado)) {
+            log.warn("[{}] {} {} rechazado: la señal no trae un stop válido al otro lado de la entrada ({} / {})",
+                    e.getId(), signal.getAction(), signal.getSymbol(), entrada, signal.getStopLoss());
+            return null;
+        }
+
+        BigDecimal equity = e.getCapitalReservado().add(e.getCapitalComprometido());
+        RiskRules.Sizing tamano = RiskRules.dimensionar(
+                equity, e.getRiskPerTrade(), entrada, signal.getStopLoss(), e.getCapitalReservado(), lado);
+        if (tamano == null) {
+            log.warn("[{}] {} {} rechazado: sin capital para una posición con ese stop (equity {}, reservado {})",
+                    e.getId(), signal.getAction(), signal.getSymbol(), equity, e.getCapitalReservado());
+            return null;
+        }
+        if (RiskRules.superaRiesgoAbierto(equity, e.getRiesgoAbierto(), tamano.riesgo())) {
+            log.warn("[{}] {} {} rechazado: el riesgo abierto ({} + {}) superaría el {} % del equity",
+                    e.getId(), signal.getAction(), signal.getSymbol(), e.getRiesgoAbierto(), tamano.riesgo(),
+                    RiskRules.MAX_OPEN_RISK_FRACTION.movePointRight(2).stripTrailingZeros().toPlainString());
+            return null;
+        }
+
+        return tamano;
     }
 
     /**

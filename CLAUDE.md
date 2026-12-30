@@ -9,6 +9,25 @@ contra el código real de `main`.
 > `poblar_indicadores`, `engine_paper_trade.py`) se eliminaron y sus equivalentes correctos
 > viven en `.claude/agents/`.
 
+## Forma de trabajar (obligatoria para cualquier cambio)
+
+El usuario decide; la sesión principal analiza, organiza y revisa; los agentes escriben el código. En este orden, sin saltarse
+pasos (en un cambio pequeño, el spec y el plan son de pocas líneas):
+
+1. **Analizar** la petición o el fallo en el código real. Un fallo se reproduce o se confirma leyendo antes de darlo por cierto.
+2. **Preguntar.** Toda decisión de comportamiento, alcance o riesgo la toma el usuario: opciones concretas, qué implica cada una
+   y cuál se recomienda. No se pregunta lo que ya está decidido en este documento o se puede comprobar en el código.
+3. **Spec** con superpowers (`brainstorming`), con las decisiones tomadas. No se sigue hasta que el usuario lo aprueba.
+4. **Plan** con superpowers (`writing-plans`): tareas independientes, cada una con sus ficheros, el test que debe fallar antes y
+   cuándo está terminada.
+5. **Agentes** que ejecutan las tareas (`subagent-driven-development`), con Sonnet y no con Opus. Dos agentes no tocan a la vez los
+   mismos ficheros. Código legible antes que corto.
+6. **Revisión** de cada cambio por la sesión principal con ponytail (`ponytail-review`): errores y formas de optimizar y simplificar.
+   Lo que no pasa vuelve al agente. El informe de un agente no es una prueba: se lee el diff y se pasan los tests.
+7. **Integrar** en la épica con todo en verde y contar qué cambió y qué no se ha comprobado. PR, fusión y despliegue, solo si los pide.
+
+Las consultas que no cambian nada no pasan por aquí. Specs y planes van en `docs/superpowers/` y no se versionan.
+
 ## Qué es el proyecto
 
 Plataforma de trading algorítmico sobre cripto (TFG, Universidad de Murcia). Java orquesta
@@ -56,11 +75,11 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (691 tests)
+mvn test          # JUnit + H2 (773 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 579 tests
+pytest code/scripts/tests -q   # 634 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
 
@@ -68,8 +87,8 @@ mypy code/scripts              # config en mypy.ini
 cd code/mcp && cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check
 ```
 
-Estas comprobaciones corren solas en cada PR y en cada push a `main`
-(`.github/workflows/ci.yml`), más un job extra que valida las migraciones contra MySQL 8 real.
+Estas comprobaciones corren solas en cada PR y en cada push a `main` y a `prod`
+(`.github/workflows/ci.yml`), más dos jobs: uno valida las migraciones contra MySQL 8 real y otro construye la imagen Docker.
 La auditoría de dependencias (Java contra OSV con `.github/scripts/osv_audit.py` + `pip-audit`) va aparte en
 `security-audit.yml`, semanal y bajo demanda: está fuera de `mvn verify` a propósito porque son APIs externas
 intermitentes y no deben tumbar un PR. Los avisos Java aceptados, con su motivo, viven en `.github/osv-ignore.txt`.
@@ -88,8 +107,16 @@ permisos solo sobre `bottradingdb`; la clave de firma de modelos entra como secr
 volumen (se entrenan en el PC) y las estrategias van dentro de la imagen; las dependencias Python se instalan de
 `deploy/requirements.lock` (con hashes, solo ruedas; se regenera con `deploy/lock-requirements.sh` y un test vigila que
 siga a `requirements.txt`). TensorFlow no va en la imagen (no hay rueda de la versión fijada para arm64) y
-`PythonEnvironmentValidator` solo avisa si falta. Probado en x86
-con la pila completa (registro, login, `fetch` por el motor Python, parada y reinicio con datos; Flyway V16 y los datos externos);
+`PythonEnvironmentValidator` solo avisa si falta. En la Pi se despliega `prod` (cómo actualizar y volver atrás, en la guía).
+
+- Los secretos (tokens, clave de modelos y `secrets/exchange.properties`) tienen que existir y ser del uid 1000, aunque estén
+  vacíos: si falta uno, Docker no crea el contenedor. El de claves vacío es "sin exchange", y el modo real va con tope 0.
+- `copia-bd.sh` guarda en `CRYPTOAPP_BACKUP_DIR` y se niega a escribir en el mismo disco que `deploy/`. Deja
+  `data/logs/ultima-copia`; `/status` da `ultimaCopia` y `copiaAtrasada` (más de 48 h), sin cambiar `status`.
+- Todo tiene tope: la consola (Docker, 3×10 MB) y los ficheros de `logs/`. Sin memoria, la JVM sale y Docker la reinicia.
+
+Probado en x86 con la pila completa (registro, login, `fetch` por el motor Python, parada y reinicio con datos; Flyway V18, los
+datos externos, y la copia y su restauración);
 arm64 no se ha podido ejecutar todavía.
 
 **Reanudación en el arranque** (`CRYPTOAPP_AUTORESUME`, apagada por defecto y activa en el compose): la columna
@@ -112,6 +139,8 @@ JSON, para la UI, el móvil y el MCP (tabla en `deploy/README.md`). Consultas (`
   Es DOWN si falla la base de datos, si una estrategia ACTIVA no tiene proceso o lleva más de 5 minutos sin datos de alguna
   moneda, o si una que debía reanudarse sola no ha arrancado; `/status` dice cuál (`sinProceso`, `sinDatos`, `sinArrancar`). Con cualquiera se ve todo, de todos los usuarios.
 - **Fuera de la API a propósito:** el modo real.
+- **Errores** (`ApiErrorHandler`): todos son `{"error": "..."}`. Validación 400, Binance o el exchange 503, ejecución 500 con su
+  texto y el resto 500 genérico; nunca rutas, SQL ni trazas. El motivo de un trabajo FALLIDO pasa por el mismo filtro.
 - **Trabajos largos** (`ApiJobService`): se encolan y van de uno en uno, para no quitarle la máquina a las estrategias en
   marcha. `fetch` usa `fetchIncremental`, que no borra velas (el `fetch` de la CLI sí borra antes de descargar).
 - La contraseña de un usuario creado por el MCP la genera el propio MCP en un fichero 0600: no debe pasar por el modelo.
@@ -120,7 +149,8 @@ JSON, para la UI, el móvil y el MCP (tabla en `deploy/README.md`). Consultas (`
 
 `code/mcp` es un servidor MCP (stdio, Rust, `rmcp`) que solo traduce herramientas a esa API. Lee el token de un fichero
 (`CRYPTOAPP_API_TOKEN_FILE` o `CRYPTOAPP_API_CONTROL_TOKEN_FILE`); sin el de control no ofrece las herramientas de operar. No
-des el de control a un agente que lea contenido de terceros. stdout es el protocolo: los avisos van a stderr.
+des el de control a un agente que lea contenido de terceros. Un `POST` sin respuesta puede haberse aplicado: consulta antes de
+repetirlo. stdout es el protocolo: los avisos van a stderr.
 
 ## Esquema de base de datos
 
@@ -215,6 +245,13 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
 - Stop y objetivo se ejecutan con el rango de la vela (`low`/`high`), no solo con el cierre; si una vela toca los dos
   gana el stop. En vivo los vigila el motor Python en cada mensaje del stream (`PositionTracker`) y emite un `SELL`
   con `reason` `STOP` u `TARGET`. Java le pasa las posiciones abiertas (`open_positions`) al (re)arrancar.
+  El stop salta también por un pico nuevo del `high`/`low` entre dos mensajes (sale al precio del stop); el objetivo, solo con
+  el precio actual. En real los picos no se miran.
+- La estrategia se evalúa solo al cierre de la vela. `trade` no tiene `-signal`; la columna `signal_mode` queda sin uso para
+  poder volver a la versión anterior.
+- No puede haber dos veces sin terminar la misma estrategia, modelo y temporalidad en una wallet con alguna moneda en común. Se
+  comprueba en el alta, en `READ_COMMITTED` y tras bloquear la wallet; no añadas ahí `@Lock` sobre otras instancias. Un `stop` o
+  `term` durante el arranque deja la estrategia sin proceso.
 - Tras un stop o un objetivo no se vuelve a entrar en esa misma vela: `stopped` en `_simulate` (backtest) y
   `PositionTracker.actions` (los dos motores RT), también si la salida se detecta al reconectar.
 - Ejecución en backtest: `execution` `market` (por defecto) o `limit` (orden pasiva al cierre, vive una vela, se llena solo si el precio la atraviesa; sin slippage). Medido en BTC/ETH/SOL con tendencia long-only: en 4h la orden límite rinde menos que mercado (se pierden las entradas que se escapan). No hay modo límite en vivo.
@@ -234,16 +271,41 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
   liquidación ni funding; vende a mercado con slippage en contra. Un giro (cerrar un largo y abrir un corto en la
   misma vela) son dos señales seguidas. No se admiten con `execution="limit"`. En el modo IA, la predicción -1 abre
   el corto y la 1 lo cubre.
-- No existe modo real: `trade -r` y `iniciarTradeRT(isReal=true)` se rechazan porque no hay adaptador de exchange.
-  Una orden «real» sin él sería una simulación con otro nombre. Cuando haya adaptador, va detrás de un puerto de
-  ejecución y `PaperTradingService` pasa a ser una de sus implementaciones.
+- **Modo real: escrito, apagado y sin probar con dinero.** `cryptoapp.real.max-euros` (`CRYPTOAPP_REAL_MAX_EUROS`) vale 0 y así ninguna
+  estrategia real se crea ni arranca; encendido es el tope entre todas. Ni `trade -r` ni la API permiten lanzarla todavía. Falta una
+  orden real mínima, hecha por el usuario, y avisos. Tampoco se entera el motor Python de lo que cierra el exchange (stop) ni de
+  las compras que Java rechaza: `PositionTracker` sigue creyendo que está dentro y no vuelve a entrar hasta la siguiente señal de
+  venta.
+- `SignalRouter` manda las señales de una estrategia `esReal` a `RealTradingService` y el resto a `PaperTradingService`; las reglas de
+  tamaño son las mismas (`PaperTradingService.dimensionar`). Solo largos y pares `*EUR`. En real, precio, unidades y comisión son los del
+  exchange. Lo que no debe deshacerse (`RealTradingServiceTest` lo comprueba con un exchange falso):
+  - El id de cada orden se confirma en la base de datos **antes** de enviarla y nunca se habla con el exchange dentro de una transacción.
+  - La compra se decide y se dimensiona con el precio del exchange en ese momento; si ya llegó al stop o al objetivo de la
+    señal, o no hay precio, no se compra.
+  - `avanzar` continúa una posición desde cualquier punto; `vigilar` lo repite cada 30 s, también con la estrategia en pausa.
+  - El stop vive en el exchange. Para vender se cancela antes, y se mira si ya había saltado.
+  - Una compra que falla se anula, no se reintenta a otro precio; una venta se reintenta hasta que sale. Solo se abandona
+    un resto que no llega al mínimo del exchange: cuenta como perdido y las monedas se quedan allí.
+  - Si el precio está por debajo del stop y no se ha vendido, `avanzar` vende a mercado (también en pausa).
+  - Terminar una estrategia real la pausa antes de vender, para que no compre mientras tanto.
+  - Al arrancar o reanudar se comparan euros, monedas y órdenes con el exchange; si no cuadran, la estrategia queda DETENIDA.
+    Se tolera 0,01 EUR de menos.
+  - Una comisión cobrada en una moneda que no es EUR ni la comprada (p. ej. B2M) no entra en el PnL; queda en el log.
+  - Con `cryptoapp.real.max-perdida` (10 €) perdidos, la estrategia no vuelve a comprar.
+- **El exchange lo decide el fichero de claves** (`CRYPTOAPP_EXCHANGE_FILE`, por defecto `~/.config/cryptoapp/exchange.properties`,
+  0600: `exchange`, `key`, `secret`). Los dos adaptadores deben comportarse igual (`ExchangeTest` pasa los mismos casos a
+  ambos). Una orden cuya respuesta se pierde se busca por su id, nunca se repite a ciegas. Diferencia que queda: el stop de
+  Bit2Me vende con un límite un 5 % por debajo, porque no tiene stop a mercado.
+- **Velas para operar en euros:** Binance en EUR (`BTCEUR`), no en USDT. Con la ruptura (2023-2026) las operaciones con
+  velas de Binance EUR coinciden en un 91 % con las de Bitvavo EUR; con USDT, en un 76 %. Importa la moneda, no el exchange.
 
 ## Seguridad (decisiones que no deben deshacerse)
 
 - **Modelos firmados.** `joblib.load` ejecuta código: `save_model` guarda un manifiesto con sha256, versiones de
   librerías y un HMAC; `load_model` rechaza lo que no esté firmado por esta instalación. La clave sale de
   `CRYPTOAPP_MODEL_KEY` o de `~/.config/cryptoapp/model.key` (0600, fuera de `models/`). Un modelo sin firma exige
-  reentrenar, o `CRYPTOAPP_ALLOW_UNSIGNED_MODELS=1` si confías en el fichero.
+  reentrenar, o `CRYPTOAPP_ALLOW_UNSIGNED_MODELS=1` si confías en el fichero. Un `.pkl` se comprueba y se carga de la misma
+  lectura en memoria; Keras sigue por ruta.
 - **Nombres a rutas.** Símbolo (`[A-Z0-9]{2,20}`), timeframe y nombre de modelo o estrategia se validan en la CLI
   (`CommandParser.esSimboloValido`) **y** en la frontera de cada engine (`require_symbol`, `require_timeframe`,
   `require_name`): acaban en nombres de fichero y URLs.
@@ -262,7 +324,8 @@ de velas) lo comprueban antes de confiar en una estrategia:
   con el prefijo (lookahead: usa el futuro) y con la ventana del buffer RT (un indicador que necesita más velas
   que el buffer sale NaN o distinto en vivo).
 - `replay_check.py estrategia.py velas.csv`: pasa velas por `engine_rt.run_symbol` (el código real, con
-  trayectoria de precios por vela) y compara las señales con las del backtest. Con un modelo (`ai_model`) hace lo
+  trayectoria de precios por vela) y compara las señales con las del backtest. Deduce el intervalo de la columna `timestamp`
+  (las copias de `results/banco` la llaman `t`). Con un modelo (`ai_model`) hace lo
   mismo con `engine_ai_rt` contra el backtest con predicciones.
 - `BacktestParityTest` (Java): seis operaciones (largo y corto; cierre por señal, stop y objetivo) dan en
   `PaperTradingService` el mismo PnL neto que `run_backtest`. Si cambian costes o dimensionado, regenera los
@@ -274,7 +337,8 @@ corto si la estrategia los permite) y la predicción neutral no hace nada (tambi
 predicción distinta de 1. Diferencias conocidas que quedan: el motor RT exige probabilidad >= 0,52 en modelos
 binarios de scikit-learn y el backtest usa el argmax; el RT omite la predicción si algún feature es NaN y el
 backtest los rellena con 0; el SVM final se guarda sin `predict_proba` (`probability=False`), así que en RT decide
-sin umbral de confianza, igual que el backtest. Los modelos Keras decodifican su salida con una sola función
+sin umbral de confianza, igual que el backtest. La banda neutra de la sigmoide no entra ni cierra, en backtest y en vivo.
+Los modelos Keras decodifican su salida con una sola función
 (`model_loader.decode_deep_learning`) en backtest y RT; los modelos se cargan desde `model_loader.py`.
 
 El SVM y la regresión logística se guardan como `Pipeline` con su `StandardScaler`, ajustado solo con el train, así que
@@ -285,14 +349,18 @@ Evaluación: con 3 clases el F1 es **macro** (con el ponderado ganaba predecir s
 enseñan el F1 de test, el de train (sobreajuste) y el del baseline sin modelo (`baseline_f1`). Si el modelo no supera el
 baseline, no se guarda: el anterior queda intacto y la respuesta dice por qué.
 En la validación cruzada los pesos de clase salen solo del train de cada fold.
+El SVM de `train` usa los mismos parámetros y el mismo tope de 12 000 filas que el de `optimize`. Si el motor de `train` u
+`optimize` falla, responde con el motivo y sale con 1; Java lee esa respuesta.
+El backtest carga las velas por columnas (`VelaRepositoryPort.cargarColumnas`, `JdbcTemplate` por páginas), no como entidades.
+Toda moneda no probada va en `skipped_symbols`; si no se prueba ninguna, el backtest falla.
 La nota de Optuna es 25 % F1 y 75 % Sharpe; con menos de 10 operaciones, la peor nota.
 La ruptura da al modelo proporciones (distancias a sus máximos y mínimos y ATR en porcentaje), no precios.
 
 Cada modelo entrenado deja en su `.metadata.json` un bloque `provenance` (git, momento, rango de datos, métricas).
 
-Hallazgo: el buffer RT es `max(100, WARMUP_PERIOD)`. Una estrategia sin `WARMUP_PERIOD` (como un cruce de EMA 20/50)
-con buffer 100 pierde entradas que el backtest sí hace; con 300 coincide. Fija siempre `WARMUP_PERIOD` al mayor
-periodo del indicador más lento (varias veces, para las medias exponenciales).
+El calentamiento (`get_warmup_period()`) es el mayor entre los atributos `*_PERIOD` y `WARMUP_PERIOD`, y el buffer RT es
+`max(100, get_warmup_period())`. Una media exponencial necesita varias veces su periodo para coincidir con el backtest (un cruce
+de EMA 20/50 con buffer 100 pierde entradas; con 300 no): pon `WARMUP_PERIOD` en consecuencia.
 
 ## Banco de pruebas
 
@@ -342,14 +410,16 @@ El stream de velas de los dos motores RT lo lleva `rt_stream.kline_events`; el R
   3. **Señal:** si cerró alguna vela sin verla (`lost_close`), se evalúa una vez con el precio actual; si no, se espera al cierre.
 
   Si el REST falla queda pendiente (`caught_up=False`): se reintenta cada 30 s, no se evalúa ni se sale por objetivo, la hora
-  vigilada no avanza y a los 5 minutos la salud es DOWN. Mientras el buffer tenga huecos la estrategia **no se evalúa** (los
-  indicadores saldrían distintos a los del backtest).
+  vigilada no avanza y a los 5 minutos la salud es DOWN.
+- **Huecos dentro de una conexión:** si falta el cierre de la vela anterior (mensaje perdido o roto, o velas saltadas), se hace
+  lo mismo sin reconectar: se resiembra el buffer por REST y se pone al día antes de evaluar.
 - **Velocidad:** el histórico se baja con 10 peticiones a la vez (un año de 1m, unos 20 s). `rewriteBatchedStatements`, en
   `application.properties`, hace que cada lote vaya a MySQL en un solo `INSERT`: sin él son 10 000, con un fsync cada uno.
 - **Java (`FetchService.fetchRange`, relleno de huecos de la base):** mismas reglas que el REST de Python — reintenta
   red caída, 429/418/5xx (con `Retry-After`, sin esperar más de 60 s) y cuerpos que no son la lista de velas; un 4xx
   falla a la primera con el `code`/`msg` de Binance; una fila rota es un `DataFetchException` y lo ya descargado se
-  guarda. La vela en curso no se guarda. La URL se puede cambiar con `-Dcryptoapp.binance.klines-url` (un espejo, o el servidor falso de los tests).
+  guarda. La vela en curso no se guarda. Si lo guardado acaba antes de lo que pide `fetch -d N` o `--detect-gaps`, la
+  descarga empieza en la última vela guardada, para no dejar un hueco. La URL se puede cambiar con `-Dcryptoapp.binance.klines-url` (un espejo, o el servidor falso de los tests).
 
 ## Reglas de código
 

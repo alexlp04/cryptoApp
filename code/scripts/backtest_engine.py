@@ -13,6 +13,7 @@ Funciones públicas:
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import logging
 import os
@@ -23,6 +24,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from model_loader import NEUTRAL
 from risk_management import (
     position_size,
     protective_exit_long,
@@ -80,9 +82,19 @@ def crear_carpeta_estrategia(nombre_estrategia: str) -> str:
     return estrategia_dir
 
 
+def _ruta_trades(carpeta_estrategia: str, symbol: str, timeframe: str) -> str:
+    return os.path.join(carpeta_estrategia, f"{symbol}-{timeframe}-trades_backtest.csv")
+
+
+def borrar_trades_csv(carpeta_estrategia: str, symbol: str, timeframe: str) -> None:
+    """Quita el CSV de un backtest anterior: guardar_trade_a_csv añade al final."""
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(_ruta_trades(carpeta_estrategia, symbol, timeframe))
+
+
 def guardar_trade_a_csv(carpeta_estrategia: str, symbol: str, timeframe: str, trade: dict) -> None:
     """Escribe un trade individual a CSV en streaming (sin acumular en memoria)."""
-    archivo = os.path.join(carpeta_estrategia, f"{symbol}-{timeframe}-trades_backtest.csv")
+    archivo = _ruta_trades(carpeta_estrategia, symbol, timeframe)
     archivo_existe = os.path.exists(archivo)
 
     try:
@@ -381,7 +393,7 @@ def run_backtest_with_predictions(
       - NO llama strategy.populate_indicators (df ya tiene los indicadores).
       - NO escribe trades a CSV.
       - Usa predictions[i] == 1 (etiqueta original) como señal de compra.
-      - Cierra posición si predictions[i] != 1 O si strategy.should_close() es True.
+      - Cierra posición si predictions[i] no es 1 ni NEUTRAL, O si strategy.should_close() es True.
         Con hold_on_neutral (modelos de 3 clases) la predicción neutral no cierra: solo -1, como en el motor RT
         con IA (engine_ai_rt: BUY con 1, SELL con -1, sin acción con 0). Los cortos son el espejo.
 
@@ -416,7 +428,8 @@ def run_backtest_with_predictions(
         df = df.iloc[:min_len].copy()
 
     preds = np.asarray(predictions).astype(int)
-    long_exit = (lambda i: preds[i] == -1) if hold_on_neutral else (lambda i: preds[i] != 1)
+    # NEUTRAL (la banda neutra de una sigmoide) no entra ni cierra, como en engine_ai_rt.
+    long_exit = (lambda i: preds[i] == -1) if hold_on_neutral else (lambda i: preds[i] not in (1, NEUTRAL))
     short_exit = (lambda i: preds[i] == 1) if hold_on_neutral else (lambda i: preds[i] != -1)
     _, stats = _simulate(
         strategy, df, symbol,

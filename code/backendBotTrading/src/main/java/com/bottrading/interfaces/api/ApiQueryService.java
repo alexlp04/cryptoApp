@@ -1,6 +1,12 @@
 package com.bottrading.interfaces.api;
 
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -8,6 +14,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -32,16 +39,18 @@ import com.bottrading.trading.domain.Posicion;
 import com.bottrading.trading.domain.PosicionRepository;
 import com.bottrading.wallet.infrastructure.persistence.WalletRepository;
 
-import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
 /** Consultas de solo lectura para la API: todo es lectura y se devuelve ya aplanado en {@link ApiViews}. */
+@Slf4j
 @Service
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
-@RequiredArgsConstructor
 @Transactional(readOnly = true)
 public class ApiQueryService {
 
     static final int MAX_LIMIT = 500;
+    /** La copia es diaria: pasados dos días se ha saltado al menos una. */
+    private static final Duration COPIA_ATRASADA = Duration.ofHours(48);
 
     private final InstanciaEstrategiaRepository instanciaRepo;
     private final PosicionRepository posicionRepo;
@@ -49,6 +58,22 @@ public class ApiQueryService {
     private final WalletRepository walletRepo;
     private final StrategyLifecycleUseCase lifecycle;
     private final StrategyLifecycleHooks hooks;
+    private final String carpetaCopias;
+    private final Path marcaCopia;
+
+    public ApiQueryService(InstanciaEstrategiaRepository instanciaRepo, PosicionRepository posicionRepo,
+            LedgerRepository ledgerRepo, WalletRepository walletRepo, StrategyLifecycleUseCase lifecycle,
+            StrategyLifecycleHooks hooks, @Value("${cryptoapp.backup.dir}") String carpetaCopias,
+            @Value("${cryptoapp.backup.marca}") Path marcaCopia) {
+        this.instanciaRepo = instanciaRepo;
+        this.posicionRepo = posicionRepo;
+        this.ledgerRepo = ledgerRepo;
+        this.walletRepo = walletRepo;
+        this.lifecycle = lifecycle;
+        this.hooks = hooks;
+        this.carpetaCopias = carpetaCopias;
+        this.marcaCopia = marcaCopia;
+    }
 
     /**
      * DOWN si alguna estrategia ACTIVA se quedó sin proceso o alguna de sus monedas sin datos, o si alguna que debía
@@ -63,7 +88,24 @@ public class ApiQueryService {
         sinDatos.keySet().retainAll(activas);
         List<Long> sinArrancar = sinArrancar();
         boolean sana = sinProceso.isEmpty() && sinDatos.isEmpty() && sinArrancar.isEmpty();
-        return new Status(sana ? "UP" : "DOWN", activas, sinProceso, sinDatos, sinArrancar);
+        Instant ultimaCopia = ultimaCopia();
+        // Sin carpeta configurada no hay copias que esperar.
+        boolean copiaAtrasada = !carpetaCopias.isBlank()
+                && (ultimaCopia == null || ultimaCopia.isBefore(Instant.now().minus(COPIA_ATRASADA)));
+        return new Status(sana ? "UP" : "DOWN", activas, sinProceso, sinDatos, sinArrancar, ultimaCopia,
+                copiaAtrasada);
+    }
+
+    /** Fecha del fichero que deja deploy/copia-bd.sh al terminar bien; null si no hay. */
+    private Instant ultimaCopia() {
+        try {
+            return Files.getLastModifiedTime(marcaCopia).toInstant();
+        } catch (NoSuchFileException e) {
+            return null;
+        } catch (IOException e) {
+            log.warn("No se puede leer la marca de la copia {}", marcaCopia, e);
+            return null;
+        }
     }
 
     /** Una parada a mano quita la marca: DETENIDA y marcada es que no ha podido arrancar. */

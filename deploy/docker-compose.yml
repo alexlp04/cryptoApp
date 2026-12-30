@@ -4,6 +4,8 @@
 #   cp ~/.config/cryptoapp/model.key secrets/model.key && chmod 600 secrets/model.key
 #   openssl rand -hex 32 > secrets/api.token && chmod 600 secrets/api.token      (token de consulta de la API)
 #   openssl rand -hex 32 > secrets/api-control.token && chmod 600 secrets/api-control.token   (para operar; vacío = no)
+#   touch secrets/exchange.properties && chmod 600 secrets/exchange.properties   (claves del exchange; vacío = sin exchange.
+#     El fichero tiene que existir: si falta, Docker no crea el contenedor)
 #   docker compose up -d --build
 # Guía completa: deploy/README.md
 name: cryptoapp
@@ -12,6 +14,11 @@ services:
   db:
     image: mysql:8.0            # multi-arquitectura (incluye linux/arm64)
     restart: unless-stopped
+    logging: &registros          # lo que sale por consola, con tope para no llenar la tarjeta
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     environment:
       MYSQL_DATABASE: bottradingdb
       MYSQL_USER: ${DB_USER}                    # usuario propio de la app: solo tiene permisos sobre su base
@@ -35,6 +42,7 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     restart: unless-stopped
+    logging: *registros
     depends_on:
       db:
         condition: service_healthy
@@ -48,16 +56,21 @@ services:
       CRYPTOAPP_AUTORESUME: "true"
       # Guarda cada noche los datos externos (miedo y codicia, funding, titulares...).
       CRYPTOAPP_EXTERNAL_DATA: "true"
+      # Solo para saber si hay que esperar copias: /status avisa si la última es vieja. La copia la hace copia-bd.sh fuera.
+      CRYPTOAPP_BACKUP_DIR: ${CRYPTOAPP_BACKUP_DIR:-}
       # API REST (tokens en secrets/api.token y secrets/api-control.token). Escucha en todas las interfaces DEL CONTENEDOR; el puerto
       # solo se publica en 127.0.0.1 de la Pi: para verlo desde el móvil, VPN (ver README).
       SPRING_MAIN_WEBAPPLICATIONTYPE: servlet
       SERVER_ADDRESS: 0.0.0.0
+      # Modo real: 0 = apagado. Es el máximo en euros entre todas las estrategias reales (se pone en .env).
+      CRYPTOAPP_REAL_MAX_EUROS: ${CRYPTOAPP_REAL_MAX_EUROS:-0}
     ports:
       - "127.0.0.1:${API_PORT:-8080}:8080"
     secrets:
       - model_key
       - api_token
       - api_control_token
+      - exchange
     # DOWN (503) si una estrategia se quedó sin proceso, sin datos o sin arrancar; Docker lo marca "unhealthy" (no reinicia por sí solo).
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/api/v1/health', timeout=4)"]
@@ -83,6 +96,8 @@ secrets:
     file: ./secrets/api.token
   api_control_token:
     file: ./secrets/api-control.token
+  exchange:
+    file: ./secrets/exchange.properties
 
 volumes:
   dbdata:

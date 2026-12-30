@@ -24,6 +24,7 @@ from unittest import mock
 
 import numpy as np
 import pandas as pd
+from shared_utils import INTERVAL_MS
 
 STEPS_PER_LEG = 12  # mensajes por tramo de la trayectoria de una vela
 
@@ -45,8 +46,9 @@ def _path(candle: dict, adverse_low_first: bool) -> list[float]:
 class _ReplayStream:
     """WebSocket falso: sirve las velas de una en una, eligiendo el tramo adverso según la posición abierta."""
 
-    def __init__(self, candles: list[dict], out: io.StringIO):
+    def __init__(self, candles: list[dict], out: io.StringIO, closed: list[dict]):
         self._candles, self._out = candles, out
+        self._closed = closed  # lo que daría el REST: crece con cada vela que termina
 
     def _open_side(self) -> str | None:
         side = None
@@ -76,20 +78,33 @@ class _ReplayStream:
                     "t": candle["timestamp"], "T": candle["timestamp"] + 1, "o": str(candle["open"]),
                     "h": str(candle["high"] if last else high), "l": str(candle["low"] if last else low),
                     "c": str(price), "v": str(candle["volume"]), "x": last}})
+            self._closed.append(candle)
 
 
-def _rt_events(strategy_rt, seed: list[dict], candles: list[dict], window: int, ai_model=None) -> list[dict]:
+def _timeframe(df: pd.DataFrame) -> str:
+    """Intervalo de Binance de las velas: la diferencia más habitual entre sus timestamps."""
+    step = df["timestamp"].diff().median()
+    for timeframe, ms in INTERVAL_MS.items():
+        if ms == step:
+            return timeframe
+    raise ValueError(f"Las velas van cada {step:.0f} ms, que no es un intervalo de Binance")
+
+
+def _rt_events(strategy_rt, seed: list[dict], candles: list[dict], window: int, timeframe: str,
+               ai_model=None) -> list[dict]:
     """Señales que emite el motor RT al recibir `candles` tras sembrar su buffer con `seed`.
 
-    window es el max_candles del motor; el buffer real es max(window, WARMUP_PERIOD de la estrategia).
+    window es el max_candles del motor; el buffer real es max(window, get_warmup_period() de la estrategia).
     Con ai_model se usa engine_ai_rt (el modelo ya cargado); sin él, engine_rt.
     """
     import engine_ai_rt
     import engine_rt
     import rt_stream
+    import shared_utils
 
     engine = engine_ai_rt if ai_model is not None else engine_rt
     out = io.StringIO()
+    closed = list(seed)
 
     async def stop(*_):
         raise _Done
@@ -97,14 +112,17 @@ def _rt_events(strategy_rt, seed: list[dict], candles: list[dict], window: int, 
     async def run() -> None:
         with contextlib.suppress(_Done):
             if ai_model is not None:
-                await engine.run_symbol("TESTUSDT", "1h", "x.py", "stub", 10_000.0, 0.01, False, max_candles=window)
+                await engine.run_symbol("TESTUSDT", timeframe, "x.py", "stub", 10_000.0, 0.01, False, max_candles=window)
             else:
-                await engine.run_symbol("TESTUSDT", "1h", "x.py", 10_000.0, 0.01, False, max_candles=window)
+                await engine.run_symbol("TESTUSDT", timeframe, "x.py", 10_000.0, 0.01, False, max_candles=window)
 
     patches: list[Any] = [
         mock.patch.object(engine, "load_strategy_by_path", lambda *a, **k: strategy_rt),
-        mock.patch.object(engine, "fetch_recent_klines", lambda *a, **k: list(seed)),
-        mock.patch.object(rt_stream.websockets, "connect", lambda url: _ReplayStream(candles, out)),
+        mock.patch.object(engine, "fetch_recent_klines", lambda symbol, tf, limit: closed[-limit:]),
+        mock.patch.object(rt_stream.websockets, "connect", lambda url: _ReplayStream(candles, out, closed)),
+        # Si al CSV le falta una vela el motor se pone al día: sin salir a Binance y sin esperar de verdad.
+        mock.patch.object(shared_utils, "fetch_klines_since", lambda *a, **k: []),
+        mock.patch.object(rt_stream, "CATCH_UP_RETRY_SECONDS", 0.0),
         mock.patch.object(asyncio, "sleep", stop),
     ]
     if ai_model is not None:
@@ -169,7 +187,7 @@ def replay_vs_backtest(make_strategy, df: pd.DataFrame, window: int, candles: in
     replay = df.iloc[start:].to_dict("records")
 
     backtest = _backtest_events(make_strategy(), df.iloc[start - window:], ai_model)
-    rt = _rt_events(make_strategy(), seed, replay, window, ai_model)
+    rt = _rt_events(make_strategy(), seed, replay, window, _timeframe(df), ai_model)
 
     # Se compara desde la primera apertura del backtest en el tramo del replay: el RT arranca sin posición.
     first_ts = int(df.iloc[start]["timestamp"])
@@ -221,7 +239,7 @@ def main() -> None:
     def make():
         return load_strategy_by_path(args.strategy)
 
-    window = args.window or _buffer_size(100, getattr(make(), "WARMUP_PERIOD", 20))
+    window = args.window or _buffer_size(100, make().get_warmup_period())
     result = replay_vs_backtest(make, pd.read_csv(args.candles), window, args.candles_to_replay)
     print(format_report(result))
     sys.exit(0 if not (result["only_backtest"] or result["only_rt"]) else 1)

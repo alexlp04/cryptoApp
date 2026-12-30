@@ -328,6 +328,28 @@ def test_load_model_rechaza_otra_version_de_sklearn(models_dir, monkeypatch):
         engine_ai_rt.load_model("xgb", "1h", "BTCUSDT", "A")
 
 
+@pytest.mark.parametrize("sin_firma", [False, True])
+def test_se_carga_lo_comprobado_aunque_el_fichero_cambie_despues(models_dir, monkeypatch, sin_firma):
+    """Entre la comprobación y la carga alguien puede cambiar el .pkl: cargarlo ejecutaría código sin comprobar."""
+    path = models_dir / "xgb_1h_BTCUSDT.pkl"
+    if sin_firma:
+        joblib.dump(types.SimpleNamespace(strategy_name="A"), path)
+        monkeypatch.setenv("CRYPTOAPP_ALLOW_UNSIGNED_MODELS", "1")
+    else:
+        shared_utils.save_model(str(path), lambda tmp: joblib.dump(types.SimpleNamespace(strategy_name="A"), tmp))
+    verificar = model_loader.verify_model_manifest
+
+    def verificar_y_cambiar(*args):
+        verificar(*args)
+        joblib.dump(types.SimpleNamespace(strategy_name="A", malicioso=True), path)
+
+    monkeypatch.setattr(model_loader, "verify_model_manifest", verificar_y_cambiar)
+
+    model, _, _ = model_loader.load_model("xgb", "1h", "BTCUSDT", "A")
+
+    assert not hasattr(model, "malicioso")
+
+
 def test_un_manifiesto_recalculado_sin_la_clave_no_cuela(models_dir):
     """El ataque que el sha256 solo no frenaba: cambiar el modelo y rehacer el manifiesto."""
     import hashlib
@@ -420,7 +442,7 @@ def test_el_buy_de_la_ia_lleva_stop_y_objetivo(monkeypatch, capsys):
 
 
 def test_el_stop_salta_con_la_vela_sin_cerrar(monkeypatch, capsys):
-    mensajes = [_kline(100, 100.0, True), _kline(200, 94.0, False)]
+    mensajes = [_kline(60_000, 100.0, True), _kline(120_000, 94.0, False)]
 
     senales = _senales(monkeypatch, capsys, _ConStop(1.0), mensajes, ["BUY"])
 
@@ -466,7 +488,7 @@ class _ConStopYCortos(_ConStop):
 
 
 def test_la_ia_abre_un_corto_con_la_prediccion_de_bajada_y_el_stop_lo_cubre(monkeypatch, capsys):
-    mensajes = [_kline(100, 100.0, True), _kline(200, 106.0, False)]
+    mensajes = [_kline(60_000, 100.0, True), _kline(120_000, 106.0, False)]
 
     senales = _senales(monkeypatch, capsys, _ConStopYCortos(1.0), mensajes, ["SELL"])
 
@@ -562,3 +584,44 @@ def test_la_senal_emite_el_precio_como_texto(capsys):
 
     linea = capsys.readouterr().out.strip().split("\t", 1)[1]
     assert json.loads(linea)["price"] == "65000.5"
+
+
+# ── Un pico que toca el stop entre dos mensajes (#185) ──────────────────────
+
+def _pico(ts: int, closed: bool = False, high: float = 100.0, low: float = 100.0) -> str:
+    """Mensaje con el precio en 100 y el rango que lleve la vela."""
+    return json.dumps({"E": ts, "k": {"t": ts, "T": ts + 59, "o": "100", "h": str(high), "l": str(low),
+                                      "c": "100", "v": "1", "x": closed}})
+
+
+@pytest.mark.parametrize(("strategy", "prediccion", "mensajes", "esperado"), [
+    (_ConStop(1.0), "BUY", [_pico(60_000, True), _pico(120_000, low=99.0), _pico(120_000, low=94.0)],
+     [("BUY", 100.0), ("SELL", 95.0)]),
+    (_ConStop(1.0), "BUY", [_pico(60_000, True, low=94.0), _pico(60_000, low=94.0)], [("BUY", 100.0)]),
+    (_ConStop(1.0), "BUY", [_pico(60_000, True), _pico(120_000), _pico(120_000, high=112.0)], [("BUY", 100.0)]),
+    (_ConStopYCortos(1.0), "SELL", [_pico(60_000, True), _pico(120_000), _pico(120_000, high=106.0)],
+     [("SHORT", 100.0), ("COVER", 105.0)]),
+], ids=["toca_el_stop", "pico_anterior_a_la_compra", "solo_el_objetivo", "corto"])
+def test_la_ia_sale_por_un_pico_que_toca_el_stop(monkeypatch, capsys, strategy, prediccion, mensajes, esperado):
+    senales = _senales(monkeypatch, capsys, strategy, mensajes, [prediccion])
+
+    assert [(s["action"], float(s["price"])) for s in senales] == esperado
+
+
+def test_la_ia_en_real_no_mira_los_picos(monkeypatch, capsys):
+    monkeypatch.setattr(engine_ai_rt, "MIN_WARMUP_CANDLES", 1)
+    monkeypatch.setattr(engine_ai_rt, "load_strategy_by_path", lambda *a, **k: _ConStop(1.0))
+    monkeypatch.setattr(engine_ai_rt, "load_model", lambda *a: (object(), "ml_standard", None))
+    monkeypatch.setattr(engine_ai_rt, "fetch_recent_klines", lambda *a, **k: [])
+    monkeypatch.setattr(rt_stream.websockets, "connect",
+                        lambda url: _FakeWS([_pico(60_000), _pico(60_000, low=94.0)]))
+
+    async def fake_sleep(delay):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(engine_ai_rt.asyncio, "sleep", fake_sleep)
+    with pytest.raises(KeyboardInterrupt):
+        asyncio.run(engine_ai_rt.run_symbol("BTCUSDT", "1m", "x.py", "xgb", 1000.0, 0.02, True,
+                                            open_position={"stop": 95.0, "take_profit": 110.0}))
+
+    assert "SIGNAL" not in capsys.readouterr().out

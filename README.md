@@ -207,6 +207,7 @@ trade -v o trade -r
 | --- | --- | --- |
 | Usuarios | `signup`, `login`, `logout` | alta, autenticacion y cierre de sesion |
 | Carteras | `mkpwallet`, `lw` | crea y lista paper wallets |
+| Exchange | `exchange` | comprueba las claves de Bitvavo o Bit2Me; solo lee, no opera |
 | Mercado | `fetch` | descarga velas historicas y rellena huecos |
 | Estrategias | `le` | lista estrategias disponibles |
 | Backtesting | `backtest` | simulacion historica clasica o con `-model` |
@@ -237,14 +238,14 @@ trade -v -strategy BreakoutStrategy -tf 12h -coins BTCUSDT ETHUSDT SOLUSDT
 
 ## Validacion Y Calidad
 
-Todo lo que sigue se ejecuta automaticamente en cada pull request y en cada push a `main`
-(`.github/workflows/ci.yml`), en tres jobs: Python, Java y validacion de esquema contra
-MySQL 8 real.
+Todo lo que sigue se ejecuta automaticamente en cada pull request y en cada push a `main` y a `prod`
+(`.github/workflows/ci.yml`), en cinco jobs: Python, Java, validacion de esquema contra MySQL 8 real,
+el servidor MCP (Rust) y la construccion de la imagen Docker.
 
 | Comprobacion | Comando | Cobertura actual |
 | --- | --- | --- |
 | Backend Java | `cd code/backendBotTrading && mvn verify` | tests + PMD + SpotBugs + cobertura JaCoCo |
-| Engines Python | `pytest code/scripts/tests -q` | 184 tests |
+| Engines Python | `pytest code/scripts/tests -q` | 634 tests |
 | Linting Python | `ruff check code/` | configurado en `ruff.toml` |
 | Tipos Python | `mypy code/scripts` | configurado en `mypy.ini` |
 

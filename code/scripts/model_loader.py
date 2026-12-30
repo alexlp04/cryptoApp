@@ -5,9 +5,11 @@ websockets ni el resto de engine_ai_rt.
 """
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
+from pathlib import Path
 from typing import Any
 
 import joblib
@@ -39,11 +41,11 @@ def _load_label_classes(model_path: str) -> list[int] | None:
 # =========================
 # CARGA DE MODELO IA UNIVERSAL
 # =========================
-def _load_from_path(path: str) -> tuple[Any, str, list[int] | None]:
-    """Carga un modelo ya localizado, eligiendo el backend por su extensión."""
-    if path.endswith(".pkl"):
+def _load_from_path(path: str, data: bytes | None) -> tuple[Any, str, list[int] | None]:
+    """Carga un modelo ya localizado, eligiendo el backend por su extensión. ``data``: bytes del .pkl."""
+    if data is not None:
         logger.info("Cargando modelo clasico (PKL): %s", path)
-        loaded = joblib.load(path)
+        loaded = joblib.load(io.BytesIO(data))
         encoder = getattr(loaded, "label_encoder", None)
         classes = list(encoder.classes_) if encoder is not None else None
         return loaded, "ml_standard", classes
@@ -133,8 +135,11 @@ def load_model(
             f"Extensiones probadas: {', '.join(MODEL_EXTENSIONS)}"
         )
 
-    verify_model_manifest(path)
-    loaded = _load_from_path(path)
+    # El .pkl se lee una sola vez: si cambia en disco tras la comprobación, se carga igualmente lo comprobado.
+    # Keras no se puede cargar desde memoria y sigue yendo por la ruta.
+    data = Path(path).read_bytes() if path.endswith(".pkl") else None
+    verify_model_manifest(path, data)
+    loaded = _load_from_path(path, data)
     _attach_training_metadata(loaded[0], path)
     trained_with = _trained_strategy(loaded[0], path)
     if strategy_name and trained_with and trained_with != strategy_name:

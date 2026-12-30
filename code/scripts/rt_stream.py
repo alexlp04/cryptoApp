@@ -3,8 +3,9 @@
 Lo comparten el motor RT clásico y el de IA. Se ocupa de lo que falla en la red; las decisiones de trading
 quedan en cada motor. Qué cubre:
   - reconexión con backoff (1 s al principio, tope 5 min) que se reinicia al recibir datos válidos,
-  - ponerse al día al conectar y al reconectar: sembrar el buffer por REST y, si hay hora vigilada, pedir las velas
-    de 1 minuto desde ella. Si algo falla queda pendiente y se reintenta; mientras, la hora vigilada no avanza,
+  - ponerse al día al conectar, al reconectar y si falta el cierre de la vela anterior: sembrar el buffer por REST
+    y, si hay hora vigilada, pedir las velas de 1 minuto desde ella. Si algo falla queda pendiente y se reintenta;
+    mientras, la hora vigilada no avanza,
   - silencio: un stream conectado que no manda nada en STALE_AFTER_SECONDS se da por muerto y se reconecta,
   - mensajes que no son velas, JSON roto o velas fuera de orden se descartan sin reconectar.
 """
@@ -83,8 +84,8 @@ def strategy_candle_start(buffer: Any, open_time: int, timestamp: int) -> int:
 def _has_last_closed_candle(buffer: Any, timeframe: str, open_time: int) -> bool:
     """True si el buffer llega hasta la última vela cerrada antes de la del mensaje.
 
-    Los huecos de en medio no cuentan: vienen en el histórico de Binance y reintentar no los arregla. Los motores
-    ya se niegan a evaluar mientras el buffer los tenga.
+    Los huecos de en medio no cuentan: vienen en el histórico de Binance y reintentar no los arregla. Con un buffer
+    igual de al día que Binance se opera.
     """
     step = shared_utils.INTERVAL_MS.get(timeframe)
     if not buffer or step is None:
@@ -112,8 +113,10 @@ async def kline_events(
 
     En `watched[symbol]` apunta hasta cuándo se ha vigilado el precio, cuando el motor ya ha procesado el mensaje."""
     url = f"{shared_utils.WS_BASE_URL}/{symbol.lower().replace('/', '')}@kline_{timeframe}"
+    step = shared_utils.INTERVAL_MS.get(timeframe)
     retry_delay = INITIAL_RETRY_DELAY
     last_open_time: int | None = None  # vela del último mensaje; sobrevive a las reconexiones
+    closed_open_time: int | None = None  # última vela de la que llegó el cierre
 
     while True:
         try:
@@ -137,13 +140,22 @@ async def kline_events(
                     if last_open_time is not None and open_time < last_open_time:
                         continue  # mensaje retrasado de una vela anterior
                     retry_delay = INITIAL_RETRY_DELAY  # el backoff solo se reinicia con datos válidos
+                    # Cambiar de vela sin haber visto el cierre de la anterior (mensaje perdido o velas saltadas)
+                    # deja el mismo hueco que un corte.
+                    jumped = (not first_message and step is not None and open_time != last_open_time
+                              and closed_open_time != open_time - step)
+                    if jumped:
+                        logger.warning("[%s] Falta el cierre de la vela anterior; se vuelve a poner al día", symbol)
+                        pending = True
                     last_open_time = open_time
+                    if k["x"]:
+                        closed_open_time = open_time
                     missed: list[dict] = []
                     lost_close = False
                     if pending:
                         # shortcut: con el REST caído, cada intento retiene los mensajes mientras reintenta (no se
                         # pierden); si retrasa demasiado el stop, sembrar en una tarea aparte.
-                        retry = time.monotonic() - seeded_at >= CATCH_UP_RETRY_SECONDS
+                        retry = jumped or time.monotonic() - seeded_at >= CATCH_UP_RETRY_SECONDS
                         if retry:
                             seeded = await seed_buffer(buffer, symbol, timeframe, seed_limit, fetch)
                             seeded_at = time.monotonic()

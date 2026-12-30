@@ -227,3 +227,37 @@ fn un_nombre_no_puede_salirse_de_la_carpeta() {
         assert!(new_password(&env::temp_dir(), name).is_err(), "{name}");
     }
 }
+
+/// API que lee la petición y corta sin contestar.
+fn api_muda() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/api/v1", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut chunk = [0; 4096];
+        let _ = socket.read(&mut chunk);
+    });
+    url
+}
+
+#[tokio::test]
+async fn un_post_sin_respuesta_avisa_de_que_puede_haberse_aplicado() {
+    let (error, text) = call(&connect(&api_muda(), true).await, "parar_estrategia", json!({"id": 7})).await;
+
+    assert!(error);
+    assert_eq!(
+        text,
+        "Sin respuesta de CryptoApp: puede haberse aplicado; consulta antes de repetir"
+    );
+}
+
+#[tokio::test]
+async fn una_consulta_sin_respuesta_o_un_post_que_no_conecto_dicen_que_no_responde() {
+    let consulta = call(&connect(&api_muda(), false).await, "estado", json!({})).await;
+    let sin_conexion = connect("http://127.0.0.1:1", true).await;
+    let post = call(&sin_conexion, "parar_estrategia", json!({"id": 7})).await;
+
+    for (error, text) in [consulta, post] {
+        assert!(error && text.starts_with("CryptoApp no responde en "), "{text}");
+    }
+}

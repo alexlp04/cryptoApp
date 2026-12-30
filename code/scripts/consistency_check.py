@@ -151,7 +151,7 @@ def main() -> None:
             window = max(100, max(strategy.get_warmup_period(), 50) + 50)  # engine_ai_rt: BACKFILL_MARGIN
         else:
             from engine_rt import _buffer_size
-            window = _buffer_size(100, getattr(strategy, "WARMUP_PERIOD", 20))
+            window = _buffer_size(100, strategy.get_warmup_period())
     result = check_consistency(strategy, pd.read_csv(args.candles), window, args.samples)
     print(format_report(result))
     clean = all(not (result[k]["columns"] or result[k]["signals"] or result[k]["levels"]) for k in ("lookahead", "buffer"))

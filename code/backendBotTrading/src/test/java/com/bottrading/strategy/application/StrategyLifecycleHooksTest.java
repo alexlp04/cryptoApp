@@ -32,6 +32,7 @@ import com.bottrading.strategy.domain.EstadoEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
 import com.bottrading.trading.application.port.in.AccountingUseCase;
 import com.bottrading.trading.application.port.in.ProcessSignalUseCase;
+import com.bottrading.trading.application.port.in.RealModeUseCase;
 import com.bottrading.trading.infrastructure.bridge.StrategyRuntimeCoordinator;
 
 @DisplayName("Reintento de las estrategias que no arrancaron (#181)")
@@ -134,7 +135,7 @@ class StrategyLifecycleHooksTest {
                 .when(runtime).ejecutarTradeEnTiempoReal(any(), any());
         StrategyLifecycleApplicationService service = new StrategyLifecycleApplicationService(repo,
                 mock(AccountingUseCase.class), mock(ProcessSignalUseCase.class), runtime,
-                new TransactionTemplate(mock(PlatformTransactionManager.class)));
+                mock(RealModeUseCase.class), new TransactionTemplate(mock(PlatformTransactionManager.class)));
         StrategyLifecycleHooks hooks = new StrategyLifecycleHooks(service, true);
 
         hooks.alArrancar();

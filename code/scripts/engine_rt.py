@@ -9,7 +9,6 @@ from ipc_protocol import read_request_payload
 from risk_management import PositionTracker, strategy_levels
 from rt_stream import kline_events, strategy_candle_start
 from shared_utils import (
-    buffer_is_contiguous,
     build_signal_line,
     emit_heartbeats,
     fetch_recent_klines,
@@ -33,21 +32,6 @@ MAX_STRATEGY_ERRORS = 5
 
 class StrategyFailure(RuntimeError):
     """La estrategia falla de forma persistente: no tiene sentido seguir reconectando."""
-
-
-#: Cuándo se evalúa la estrategia: al cierre de cada vela, a la apertura de la siguiente, o en ambos.
-SIGNAL_MODES = ("close", "open", "both")
-
-
-def _validate_signal_mode(mode: str) -> str:
-    if mode not in SIGNAL_MODES:
-        raise ValueError(f"signal_mode inválido: {mode!r} (usa {', '.join(SIGNAL_MODES)})")
-    return mode
-
-
-def _should_evaluate(mode: str, candle_closed: bool, new_candle: bool) -> bool:
-    """close: mensaje de vela cerrada; open: primer mensaje de una vela nueva; both: cualquiera de los dos."""
-    return (mode in ("close", "both") and candle_closed) or (mode in ("open", "both") and new_candle)
 
 
 def _buffer_size(max_candles: int, warmup: int) -> int:
@@ -92,25 +76,23 @@ async def run_symbol(
     risk_per_trade: float,
     is_real: bool,
     max_candles: int = 100,
-    signal_mode: str = "close",
     open_position: dict | None = None,
     watched: dict[str, int] | None = None,
 ) -> None:
     """Procesa stream kline de un simbolo y emite senales al runtime Java.
 
+    La estrategia se evalúa con la vela cerrada, como en el backtest.
+
     open_position: stop y objetivo de la posición que Java ya tiene abierta en este símbolo (al
     reanudar tras un reinicio), para no dejarla sin protección.
     """
-    _validate_signal_mode(signal_mode)
     logger.info("Iniciando stream para %s en %s", symbol, timeframe)
     strategy = load_strategy_by_path(strategy_path, capital, risk_per_trade)
-    min_candles = getattr(strategy, "WARMUP_PERIOD", 20)
+    min_candles = strategy.get_warmup_period()
     buffer_len = _buffer_size(max_candles, min_candles)
     buffer: deque = deque(maxlen=buffer_len)
     last_signal: tuple[int, str] | None = None
-    last_open_time: int | None = None  # vela del último mensaje; sobrevive a las reconexiones
     consecutive_errors = 0
-    warned_gap_at: int | None = None
     tracker = PositionTracker(open_position)
     if watched is None:
         watched = {}
@@ -144,16 +126,12 @@ async def run_symbol(
                 emit_exit(price, "STOP", minute, strategy_candle_start(buffer, open_time, minute),
                           occurred_at=minute)
 
-            # El primer mensaje tras (re)conectar no es una apertura real: se ignora como "nueva vela"
-            new_candle = last_open_time is not None and open_time != last_open_time
-            last_open_time = open_time
-
             # Binance devuelve precios como strings — float para operaciones pandas/numpy.
             # La clave del precio de cierre original se preserva para emitir la señal
             # con precisión total (Decimal) sin depender del redondeo de float64.
             raw_close: str = k["c"]
 
-            # Todo mensaje actualiza el buffer; signal_mode decide solo cuándo se evalúa.
+            # Todo mensaje actualiza el buffer; la estrategia solo se evalúa al cierre.
             upsert_candle(buffer, {
                 "timestamp": open_time,
                 "open": float(k["o"]),
@@ -164,7 +142,10 @@ async def run_symbol(
             })
 
             # Stop y objetivo se vigilan en cada mensaje, no solo al evaluar la estrategia.
-            protective = tracker.protective_exit(float(raw_close), target_allowed=is_real or event.caught_up)
+            spike = tracker.new_extremes(open_time, float(k["h"]), float(k["l"]))
+            protective = tracker.protective_exit(
+                float(raw_close), target_allowed=is_real or event.caught_up,
+                spike=(None, None) if is_real else spike)  # en real los picos los ve el exchange
             if protective is not None:
                 candle_start = int(buffer[-1]["timestamp"])
                 emit_exit(protective[0], protective[1], candle_start, candle_start)
@@ -174,15 +155,8 @@ async def run_symbol(
                 continue
 
             # Si cerró una vela sin verla, se vuelve a valorar una vez con el precio actual.
-            evaluate = event.lost_close or _should_evaluate(signal_mode, bool(k["x"]), new_candle)
+            evaluate = event.lost_close or bool(k["x"])
             if len(buffer) < min_candles or not evaluate:
-                continue
-
-            if not buffer_is_contiguous(buffer, timeframe):
-                # Un hueco en las velas (stream caído sin poder resembrar) falsea los indicadores.
-                if warned_gap_at != open_time:
-                    warned_gap_at = open_time
-                    logger.error("[%s] El buffer tiene huecos: no se evalúa hasta resembrarlo", symbol)
                 continue
 
             try:
@@ -247,7 +221,6 @@ def main() -> None:
             capital=payload.get("capital", 1000),
             risk_per_trade=payload.get("risk_per_trade", 0.02),
             is_real=payload.get("is_real", False),
-            signal_mode=payload.get("signal_mode", "close"),
             open_positions=payload.get("open_positions") or {},
             watched_until=payload.get("watched_until") or {},
         ))
@@ -262,7 +235,6 @@ async def run_all(
     capital: float,
     risk_per_trade: float,
     is_real: bool,
-    signal_mode: str = "close",
     open_positions: dict | None = None,
     watched_until: dict | None = None,
 ) -> None:
@@ -277,7 +249,6 @@ async def run_all(
             capital,
             risk_per_trade,
             is_real,
-            signal_mode=signal_mode,
             open_position=(open_positions or {}).get(sym),
             watched=watched,
         )

@@ -11,7 +11,6 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import inspect
-import itertools
 import json
 import logging
 import logging.handlers
@@ -148,15 +147,6 @@ def upsert_candle(buffer: Any, candle: dict) -> bool:
     else:
         buffer.append(candle)
     return True
-
-
-def buffer_is_contiguous(buffer: Any, timeframe: str) -> bool:
-    """True si las velas del buffer van de una en una (sin huecos por mensajes o reconexiones perdidos)."""
-    step = INTERVAL_MS.get(timeframe)
-    if step is None or len(buffer) < 2:
-        return True
-    stamps = [c["timestamp"] for c in buffer]
-    return all(b - a == step for a, b in itertools.pairwise(stamps))
 
 
 def _klines_page(params: dict[str, str | int]) -> list:
@@ -488,13 +478,15 @@ def _unsigned_allowed() -> bool:
     return os.environ.get("CRYPTOAPP_ALLOW_UNSIGNED_MODELS", "").strip().lower() in {"1", "true", "yes"}
 
 
-def verify_model_manifest(model_path: str) -> None:
+def verify_model_manifest(model_path: str, data: bytes | None = None) -> None:
     """Rechaza un modelo que no esté firmado por esta instalación, cuyo contenido no coincida con su
     manifiesto o que se guardara con otra versión (mayor.menor) de sklearn/xgboost/lightgbm/tensorflow.
 
     Un modelo sin manifiesto o sin firma (anterior a esta comprobación o traído de fuera) se rechaza:
     cargarlo ejecuta código arbitrario. CRYPTOAPP_ALLOW_UNSIGNED_MODELS=1 lo permite con un aviso.
+    Con ``data`` se comprueban esos bytes en vez de releer el fichero: quien los carga carga lo comprobado.
     """
+    import hashlib
     import hmac
 
     nombre = os.path.basename(model_path)
@@ -516,7 +508,8 @@ def verify_model_manifest(model_path: str) -> None:
     if not hmac.compare_digest(esperado, str(manifest["hmac"])):
         raise ModelIntegrityError(
             f"La firma del manifiesto de {nombre} no es válida: lo han modificado o se firmó con otra clave.")
-    if manifest.get("sha256") != _sha256_of(model_path):
+    sha256 = _sha256_of(model_path) if data is None else hashlib.sha256(data).hexdigest()
+    if manifest.get("sha256") != sha256:
         raise ModelIntegrityError(
             f"El modelo {nombre} no coincide con su manifiesto: está corrupto o lo han modificado. Reentrénalo.")
     actuales = _installed_versions()

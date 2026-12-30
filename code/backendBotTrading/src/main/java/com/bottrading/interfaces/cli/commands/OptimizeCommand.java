@@ -21,29 +21,34 @@ public final class OptimizeCommand implements CliCommand {
 
     @Override
     public void execute(String[] parts, CliCommandContext context) {
+        ejecutar(parts, context);
+    }
+
+    /** false si no se ha llegado a optimizar (lo usa 'test' para contarlo como fallo). */
+    boolean ejecutar(String[] parts, CliCommandContext context) {
         if (!CliInputValidator.requireLogin(context)) {
-            return;
+            return false;
         }
 
         CommandParser args = new CommandParser(parts);
 
         if (!CliInputValidator.validateParser(args, context)) {
-            return;
+            return false;
         }
 
         if (args.getModelo() == null || args.getTimeframe() == null || args.getCoins().isEmpty()) {
             context.println().accept("Uso: optimize -model <modelo> -tf <timeframe> -coins <coin> [-d <dias>] [-strategy <nombre>] [-min-composite <porcentaje>] [-n-trials <numero>] [-cv-folds <numero>]");
             context.println().accept("Ejemplo: optimize -model xgboost -tf 1h -coins BTCUSDT -d 365 -strategy RSISMAStrategy -min-composite 60 -n-trials 100 -cv-folds 5");
-            return;
+            return false;
         }
 
         if (!CliInputValidator.requireSingleCoin(args, "optimize", context)) {
-            return;
+            return false;
         }
 
         double minComposite = resolverMinComposite(args, context);
         if (minComposite < 0) {
-            return;
+            return false;
         }
 
         int nTrials = args.getNTrials() != null ? args.getNTrials() : DEFAULT_N_TRIALS;
@@ -54,7 +59,7 @@ public final class OptimizeCommand implements CliCommand {
                 args.getTimeframe(), args.getDays(), context);
         if (diasEntrenamiento == -1) {
             context.println().accept("Operacion cancelada.");
-            return;
+            return false;
         }
 
         context.println().accept("Iniciando optimizacion de hiperparametros...");
@@ -74,6 +79,7 @@ public final class OptimizeCommand implements CliCommand {
         context.println().accept("\n--- RESULTADO OPTIMIZACION ---");
         context.println().accept(resultado);
         context.println().accept("------------------------------");
+        return !resultado.startsWith("Error:"); // así avisa de que no hay datos
     }
 
     private double resolverMinComposite(CommandParser args, CliCommandContext context) {

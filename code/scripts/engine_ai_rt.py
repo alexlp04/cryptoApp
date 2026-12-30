@@ -15,7 +15,6 @@ from model_loader import NEUTRAL, decode_deep_learning, load_model
 from risk_management import PositionTracker, strategy_levels
 from rt_stream import kline_events, strategy_candle_start
 from shared_utils import (
-    buffer_is_contiguous,
     build_signal_line,
     emit_heartbeats,
     fetch_recent_klines,
@@ -262,7 +261,6 @@ async def run_symbol(
     df_buffer: deque = deque(maxlen=buffer_size)
     last_processed_event_id = 0
     consecutive_failures = 0
-    warned_gap_at = -1
     tracker = PositionTracker(open_position)
     if watched is None:
         watched = {}
@@ -305,7 +303,10 @@ async def run_symbol(
                 upsert_candle(df_buffer, new_row)
 
             # Stop y objetivo se vigilan en cada mensaje, también con la vela sin cerrar.
-            protective = tracker.protective_exit(float(k["c"]), target_allowed=is_real or event.caught_up)
+            spike = tracker.new_extremes(int(k["t"]), new_row["high"], new_row["low"])
+            protective = tracker.protective_exit(
+                float(k["c"]), target_allowed=is_real or event.caught_up,
+                spike=(None, None) if is_real else spike)  # en real los picos los ve el exchange
             if protective is not None:
                 emit_exit(protective[0], protective[1], int(k["t"]), int(k["t"]))
                 continue
@@ -329,13 +330,6 @@ async def run_symbol(
                 last_processed_event_id = event_id
 
             if len(df_buffer) < min_candles:
-                continue
-
-            if not buffer_is_contiguous(df_buffer, timeframe):
-                # Un hueco en las velas (stream caído sin poder resembrar) falsea los indicadores.
-                if warned_gap_at != int(new_row["timestamp"]):
-                    warned_gap_at = int(new_row["timestamp"])
-                    logger.error("[%s] El buffer tiene huecos: no se predice hasta resembrarlo", symbol)
                 continue
 
             try:

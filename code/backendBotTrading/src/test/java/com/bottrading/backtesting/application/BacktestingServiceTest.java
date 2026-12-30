@@ -17,9 +17,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -34,8 +37,8 @@ import org.mockito.quality.Strictness;
 
 import com.bottrading.backtesting.application.port.out.BacktestPersistencePort;
 import com.bottrading.backtesting.infrastructure.StatsCsvRepository;
-import com.bottrading.market.domain.Vela;
-import com.bottrading.market.domain.VelaRepository;
+import com.bottrading.market.application.port.out.VelaRepositoryPort;
+import com.bottrading.market.application.port.out.VelaRepositoryPort.ColumnasDeVelas;
 import com.bottrading.shared.exceptions.DataFetchException;
 import com.bottrading.shared.exceptions.StrategyExecutionException;
 import com.bottrading.shared.utils.ConsoleLoader;
@@ -43,6 +46,8 @@ import com.bottrading.shared.utils.PathConfig;
 import com.bottrading.trading.infrastructure.bridge.PythonBridgeExecutionException;
 import com.bottrading.trading.infrastructure.bridge.PythonBridgeFacade;
 import com.bottrading.trading.infrastructure.bridge.PythonBridgeRequest;
+import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessagePackCodec;
+import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessageType;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -52,7 +57,7 @@ import lombok.extern.slf4j.Slf4j;
 class BacktestingServiceTest {
 
     @Mock
-    private VelaRepository velaRepository;
+    private VelaRepositoryPort velaRepository;
 
     @Mock
     private BacktestPersistencePort backtestPersistencePort;
@@ -76,15 +81,13 @@ class BacktestingServiceTest {
     private static final String FAKE_JSON_RESULTADO =
             "{\"stats\":[{\"symbol\":\"BTCUSDT\",\"timeframe\":\"1h\"}]}";
 
+    private static final ColumnasDeVelas SIN_VELAS = new ColumnasDeVelas(new long[0], new double[0], new double[0],
+            new double[0], new double[0], new double[0]);
+
     // ─── Helpers ─────────────────────────────────────────────────────────────
-    private Vela crearVelaTest(String symbol) {
-        return new Vela(
-                symbol, TIMEFRAME, 1704067200000L,
-                new BigDecimal("40000.00"), new BigDecimal("40500.00"),
-                new BigDecimal("39500.00"), new BigDecimal("40200.00"),
-                new BigDecimal("100.0"), 1704070800000L,
-                new BigDecimal("4020000.0"), 150,
-                new BigDecimal("50.0"), new BigDecimal("2010000.0"));
+    private ColumnasDeVelas crearVelaTest(String symbol) {
+        return new ColumnasDeVelas(new long[] { 1704067200000L }, new double[] { 40000 }, new double[] { 40500 },
+                new double[] { 39500 }, new double[] { 40200 }, new double[] { 100 });
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -120,8 +123,8 @@ class BacktestingServiceTest {
         @Test
         @DisplayName("✓ Debe llamar limpiarResultadosPrevios cuando la bandera es true")
         void should_call_limpiarResultadosPrevios_when_flag_is_true() throws PythonBridgeExecutionException {
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(anyString(), anyString()))
-                    .thenReturn(List.of(crearVelaTest("BTCUSDT")));
+            when(velaRepository.cargarColumnas(anyString(), anyString()))
+                    .thenReturn(crearVelaTest("BTCUSDT"));
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -143,8 +146,8 @@ class BacktestingServiceTest {
         @Test
         @DisplayName("✓ No debe llamar limpiarResultadosPrevios cuando la bandera es false")
         void should_not_call_limpiarResultadosPrevios_when_flag_is_false() throws PythonBridgeExecutionException {
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(anyString(), anyString()))
-                    .thenReturn(List.of(crearVelaTest("BTCUSDT")));
+            when(velaRepository.cargarColumnas(anyString(), anyString()))
+                    .thenReturn(crearVelaTest("BTCUSDT"));
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -167,8 +170,8 @@ class BacktestingServiceTest {
         @DisplayName("✓ Debe pasar el nombre de estrategia correcto a limpiarResultadosPrevios")
         void should_pass_correct_strategy_name_to_limpiarResultadosPrevios() throws PythonBridgeExecutionException {
             String otraEstrategia = "ScalpingRSIStrategy";
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(anyString(), anyString()))
-                    .thenReturn(List.of(crearVelaTest("BTCUSDT")));
+            when(velaRepository.cargarColumnas(anyString(), anyString()))
+                    .thenReturn(crearVelaTest("BTCUSDT"));
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -215,8 +218,8 @@ class BacktestingServiceTest {
         @Test
         @DisplayName("✓ Sin velas en ningún símbolo aborta y conserva los resultados previos (#86)")
         void should_keep_previous_results_when_no_symbol_has_candles() throws PythonBridgeExecutionException {
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(anyString(), anyString()))
-                    .thenReturn(Collections.emptyList());
+            when(velaRepository.cargarColumnas(anyString(), anyString()))
+                    .thenReturn(SIN_VELAS);
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
                  MockedStatic<PathConfig> pathStatic = mockStatic(PathConfig.class)) {
@@ -245,32 +248,11 @@ class BacktestingServiceTest {
         }
 
         @Test
-        @DisplayName("✓ Las velas viajan como double: un BigDecimal de 18 cifras no rompe msgpack (#98)")
-        void should_serialize_candles_as_doubles_that_msgpack_accepts() throws Exception {
-            Vela v = new Vela(
-                    "BTCUSDT", TIMEFRAME, 1704067200000L,
-                    new BigDecimal("40000.00"), new BigDecimal("40500.00"),
-                    new BigDecimal("39500.00"), new BigDecimal("1234567890.12345678"),
-                    new BigDecimal("10000000000.00000001"), 1704070800000L,
-                    new BigDecimal("4020000.0"), 150,
-                    new BigDecimal("50.0"), new BigDecimal("2010000.0"));
-
-            java.util.Map<String, Object> mapa = backtestingService.columnasDeVelas(List.of(v, v));
-
-            assertThat(((double[]) mapa.get("close")).length, is(2));
-            assertThat(((long[]) mapa.get("timestamp"))[0], is(1704067200000L));
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-            com.bottrading.trading.infrastructure.bridge.protocol.IpcMessagePackCodec.writeEnvelope(out,
-                    com.bottrading.trading.infrastructure.bridge.protocol.IpcMessageType.BACKTEST_REQUEST, mapa);
-            assertThat(out.size() > 0, is(true));
-        }
-
-        @Test
         @DisplayName("✓ Debe consultar el repositorio para cada símbolo de la lista")
         void should_query_repository_once_per_coin() throws PythonBridgeExecutionException {
             List<String> coins = List.of("BTCUSDT", "ETHUSDT", "BNBUSDT");
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(anyString(), anyString()))
-                    .thenReturn(List.of(crearVelaTest("BTCUSDT")));
+            when(velaRepository.cargarColumnas(anyString(), anyString()))
+                    .thenReturn(crearVelaTest("BTCUSDT"));
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -285,7 +267,7 @@ class BacktestingServiceTest {
                         coins, CAPITAL, RISK, false, false);
 
                 verify(velaRepository, times(3))
-                        .findBySymbolAndIntervalOrderByOpenTimeAsc(anyString(), eq(TIMEFRAME));
+                        .cargarColumnas(anyString(), eq(TIMEFRAME));
             }
         }
 
@@ -294,8 +276,8 @@ class BacktestingServiceTest {
         void should_pass_correct_symbol_and_timeframe_to_repository() throws PythonBridgeExecutionException {
             String symbol = "SOLUSDT";
             String tf = "4h";
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(anyString(), anyString()))
-                    .thenReturn(List.of(crearVelaTest(symbol)));
+            when(velaRepository.cargarColumnas(anyString(), anyString()))
+                    .thenReturn(crearVelaTest(symbol));
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -310,17 +292,17 @@ class BacktestingServiceTest {
                         List.of(symbol), CAPITAL, RISK, false, false);
 
                 verify(velaRepository)
-                        .findBySymbolAndIntervalOrderByOpenTimeAsc(symbol, tf);
+                        .cargarColumnas(symbol, tf);
             }
         }
 
         @Test
         @DisplayName("✓ Debe invocar Python solo con los símbolos que tienen velas (#86)")
         void should_invoke_python_only_with_symbols_that_have_velas() throws PythonBridgeExecutionException {
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc("BTCUSDT", TIMEFRAME))
-                    .thenReturn(Collections.emptyList());
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc("ETHUSDT", TIMEFRAME))
-                    .thenReturn(List.of(crearVelaTest("ETHUSDT")));
+            when(velaRepository.cargarColumnas("BTCUSDT", TIMEFRAME))
+                    .thenReturn(SIN_VELAS);
+            when(velaRepository.cargarColumnas("ETHUSDT", TIMEFRAME))
+                    .thenReturn(crearVelaTest("ETHUSDT"));
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -349,8 +331,8 @@ class BacktestingServiceTest {
         @Test
         @DisplayName("✓ Debe llamar a pythonBridgeFacade.execute() exactamente una vez")
         void should_call_pythonBridgeFacade_execute_exactly_once() throws PythonBridgeExecutionException {
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(anyString(), anyString()))
-                    .thenReturn(List.of(crearVelaTest("BTCUSDT")));
+            when(velaRepository.cargarColumnas(anyString(), anyString()))
+                    .thenReturn(crearVelaTest("BTCUSDT"));
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -372,8 +354,8 @@ class BacktestingServiceTest {
         @Test
         @DisplayName("✓ Debe lanzar StrategyExecutionException cuando el bridge falla")
         void should_throw_strategyExecutionException_when_bridge_fails() throws PythonBridgeExecutionException {
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(anyString(), anyString()))
-                    .thenReturn(List.of(crearVelaTest("BTCUSDT")));
+            when(velaRepository.cargarColumnas(anyString(), anyString()))
+                    .thenReturn(crearVelaTest("BTCUSDT"));
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -394,8 +376,8 @@ class BacktestingServiceTest {
         @Test
         @DisplayName("✓ Debe lanzar StrategyExecutionException ante RuntimeException inesperada")
         void should_throw_strategyExecutionException_for_unexpected_runtime_error() throws PythonBridgeExecutionException {
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(anyString(), anyString()))
-                    .thenReturn(List.of(crearVelaTest("BTCUSDT")));
+            when(velaRepository.cargarColumnas(anyString(), anyString()))
+                    .thenReturn(crearVelaTest("BTCUSDT"));
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -416,8 +398,8 @@ class BacktestingServiceTest {
         @Test
         @DisplayName("✓ No debe guardar estadísticas cuando Python retorna null")
         void should_not_save_stats_when_python_returns_null() throws PythonBridgeExecutionException {
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(anyString(), anyString()))
-                    .thenReturn(List.of(crearVelaTest("BTCUSDT")));
+            when(velaRepository.cargarColumnas(anyString(), anyString()))
+                    .thenReturn(crearVelaTest("BTCUSDT"));
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -447,8 +429,8 @@ class BacktestingServiceTest {
         @Test
         @DisplayName("✓ Debe guardar estadísticas cuando Python retorna JSON válido")
         void should_save_stats_when_python_returns_valid_json() throws PythonBridgeExecutionException {
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(anyString(), anyString()))
-                    .thenReturn(List.of(crearVelaTest("BTCUSDT")));
+            when(velaRepository.cargarColumnas(anyString(), anyString()))
+                    .thenReturn(crearVelaTest("BTCUSDT"));
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -470,8 +452,8 @@ class BacktestingServiceTest {
         @Test
         @DisplayName("✓ Debe propagar el nombre del modelo al repositorio de stats")
         void should_pass_model_name_to_stats_repository() throws PythonBridgeExecutionException {
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(anyString(), anyString()))
-                    .thenReturn(List.of(crearVelaTest("BTCUSDT")));
+            when(velaRepository.cargarColumnas(anyString(), anyString()))
+                    .thenReturn(crearVelaTest("BTCUSDT"));
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -493,8 +475,8 @@ class BacktestingServiceTest {
         @Test
         @DisplayName("✓ No debe guardar estadísticas cuando Python retorna cadena vacía")
         void should_not_save_stats_when_python_returns_empty_string() throws PythonBridgeExecutionException {
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(anyString(), anyString()))
-                    .thenReturn(List.of(crearVelaTest("BTCUSDT")));
+            when(velaRepository.cargarColumnas(anyString(), anyString()))
+                    .thenReturn(crearVelaTest("BTCUSDT"));
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -518,8 +500,8 @@ class BacktestingServiceTest {
         void should_pass_correct_strategy_and_timeframe_to_stats_repository() throws PythonBridgeExecutionException {
             String estrategia = "ToggleStrategy";
             String tf = "4h";
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(anyString(), anyString()))
-                    .thenReturn(List.of(crearVelaTest("ETHUSDT")));
+            when(velaRepository.cargarColumnas(anyString(), anyString()))
+                    .thenReturn(crearVelaTest("ETHUSDT"));
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -549,10 +531,10 @@ class BacktestingServiceTest {
         @Test
         @DisplayName("✓ Debe cargar velas de todos los símbolos del portfolio")
         void should_load_velas_for_all_portfolio_coins() throws PythonBridgeExecutionException {
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc("BTCUSDT", TIMEFRAME))
-                    .thenReturn(List.of(crearVelaTest("BTCUSDT")));
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc("ETHUSDT", TIMEFRAME))
-                    .thenReturn(List.of(crearVelaTest("ETHUSDT")));
+            when(velaRepository.cargarColumnas("BTCUSDT", TIMEFRAME))
+                    .thenReturn(crearVelaTest("BTCUSDT"));
+            when(velaRepository.cargarColumnas("ETHUSDT", TIMEFRAME))
+                    .thenReturn(crearVelaTest("ETHUSDT"));
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -566,8 +548,8 @@ class BacktestingServiceTest {
                 backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME,
                         List.of("BTCUSDT", "ETHUSDT"), CAPITAL, RISK, false, false);
 
-                verify(velaRepository).findBySymbolAndIntervalOrderByOpenTimeAsc("BTCUSDT", TIMEFRAME);
-                verify(velaRepository).findBySymbolAndIntervalOrderByOpenTimeAsc("ETHUSDT", TIMEFRAME);
+                verify(velaRepository).cargarColumnas("BTCUSDT", TIMEFRAME);
+                verify(velaRepository).cargarColumnas("ETHUSDT", TIMEFRAME);
             }
         }
 
@@ -575,8 +557,8 @@ class BacktestingServiceTest {
         @DisplayName("✓ Debe invocar Python una sola vez aunque el portfolio tenga varias monedas")
         void should_invoke_python_once_regardless_of_portfolio_size() throws PythonBridgeExecutionException {
             List<String> coins = List.of("BTCUSDT", "ETHUSDT", "BNBUSDT");
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc(anyString(), anyString()))
-                    .thenReturn(List.of(crearVelaTest("BTCUSDT")));
+            when(velaRepository.cargarColumnas(anyString(), anyString()))
+                    .thenReturn(crearVelaTest("BTCUSDT"));
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -597,10 +579,10 @@ class BacktestingServiceTest {
         @Test
         @DisplayName("✓ Debe invocar Python con datos parciales cuando solo algunos símbolos tienen velas")
         void should_invoke_python_with_partial_data_when_some_symbols_have_no_velas() throws PythonBridgeExecutionException {
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc("BTCUSDT", TIMEFRAME))
-                    .thenReturn(List.of(crearVelaTest("BTCUSDT")));
-            when(velaRepository.findBySymbolAndIntervalOrderByOpenTimeAsc("UNKNOWNUSDT", TIMEFRAME))
-                    .thenReturn(Collections.emptyList());
+            when(velaRepository.cargarColumnas("BTCUSDT", TIMEFRAME))
+                    .thenReturn(crearVelaTest("BTCUSDT"));
+            when(velaRepository.cargarColumnas("UNKNOWNUSDT", TIMEFRAME))
+                    .thenReturn(SIN_VELAS);
 
             ConsoleLoader consoleMock = mock(ConsoleLoader.class);
             try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
@@ -632,6 +614,81 @@ class BacktestingServiceTest {
             assertThat(backtestingService instanceof
                     com.bottrading.backtesting.application.port.in.ExecuteBacktestUseCase,
                     is(true));
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // RESPUESTA DEL MOTOR
+    // ─────────────────────────────────────────────────────────────────────────
+    @Nested
+    @DisplayName("ejecutarBacktest() — Respuesta del motor (#185)")
+    class RespuestaDelMotorTests {
+
+        /** Lanza un backtest en el que solo BTCUSDT y ETHUSDT tienen velas y el motor contesta 'respuesta'. */
+        private String ejecutar(String respuesta, List<String> coins) throws PythonBridgeExecutionException {
+            when(velaRepository.cargarColumnas(anyString(), anyString())).thenReturn(SIN_VELAS);
+            when(velaRepository.cargarColumnas("BTCUSDT", TIMEFRAME)).thenReturn(crearVelaTest("BTCUSDT"));
+            when(velaRepository.cargarColumnas("ETHUSDT", TIMEFRAME)).thenReturn(crearVelaTest("ETHUSDT"));
+            ConsoleLoader consoleMock = mock(ConsoleLoader.class);
+            try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
+                 MockedStatic<PathConfig> pathStatic = mockStatic(PathConfig.class)) {
+                consoleStatic.when(ConsoleLoader::getInstance).thenReturn(consoleMock);
+                pathStatic.when(() -> PathConfig.getValidStrategyPath(ESTRATEGIA)).thenReturn(FAKE_STRATEGY_PATH);
+                doReturn(respuesta).when(pythonBridgeFacade).execute(any());
+
+                return backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME, coins, CAPITAL, RISK,
+                        false, false);
+            }
+        }
+
+        @Test
+        @DisplayName("✓ Las monedas sin velas se añaden a las que el motor no ha podido probar")
+        void las_monedas_sin_velas_salen_en_skipped_symbols() throws PythonBridgeExecutionException {
+            String json = ejecutar("{\"status\":\"success\",\"total_trades\":0,\"stats\":[{\"symbol\":\"BTCUSDT\"}],"
+                    + "\"skipped_symbols\":[\"ETHUSDT\"]}", List.of("BTCUSDT", "ETHUSDT", "SOLUSDT"));
+
+            assertThat(json, is("{\"status\":\"success\",\"total_trades\":0,\"stats\":[{\"symbol\":\"BTCUSDT\"}],"
+                    + "\"skipped_symbols\":[\"ETHUSDT\",\"SOLUSDT\"]}"));
+        }
+
+        @Test
+        @DisplayName("✓ Si no se prueba ninguna moneda falla, las nombra y no guarda resultados")
+        void si_no_se_prueba_ninguna_falla_nombrandolas() {
+            StrategyExecutionException e = assertThrows(StrategyExecutionException.class, () -> ejecutar(
+                    "{\"status\":\"success\",\"stats\":[],\"skipped_symbols\":[\"BTCUSDT\"]}",
+                    List.of("BTCUSDT", "SOLUSDT")));
+
+            assertThat(e.getMessage(), is("No se ha podido probar ninguna moneda por falta de datos o de modelo: "
+                    + "BTCUSDT, SOLUSDT"));
+            verifyNoInteractions(statsCsvRepository);
+        }
+
+        @Test
+        @DisplayName("✓ El motivo que da el motor al fallar llega tal cual, aunque salga con código 1")
+        void el_error_del_motor_llega_con_su_motivo() throws Exception {
+            when(velaRepository.cargarColumnas(anyString(), anyString())).thenReturn(crearVelaTest("BTCUSDT"));
+            ByteArrayOutputStream respuesta = new ByteArrayOutputStream();
+            IpcMessagePackCodec.writeEnvelope(respuesta, IpcMessageType.ERROR,
+                    Map.of("status", "error", "message", "Backtest engine error: falta la columna rsi"));
+            when(pythonBridgeFacade.execute(any())).thenAnswer(llamada -> {
+                PythonBridgeRequest<String> peticion = llamada.getArgument(0);
+                // Con esto a true el puente tira la respuesta al ver que el motor sale con código 1.
+                assertThat(peticion.failOnNonZeroExit(), is(false));
+                return peticion.stdoutReader().apply(new ByteArrayInputStream(respuesta.toByteArray()));
+            });
+            ConsoleLoader consoleMock = mock(ConsoleLoader.class);
+            try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
+                 MockedStatic<PathConfig> pathStatic = mockStatic(PathConfig.class)) {
+                consoleStatic.when(ConsoleLoader::getInstance).thenReturn(consoleMock);
+                pathStatic.when(() -> PathConfig.getValidStrategyPath(ESTRATEGIA)).thenReturn(FAKE_STRATEGY_PATH);
+
+                StrategyExecutionException e = assertThrows(StrategyExecutionException.class,
+                        () -> backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME, List.of("BTCUSDT"),
+                                CAPITAL, RISK, false, false));
+
+                assertThat(e.getMessage(), is("Backtest falló: Backtest engine error: falta la columna rsi"));
+                verifyNoInteractions(statsCsvRepository);
+            }
         }
     }
 }

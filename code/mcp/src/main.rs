@@ -156,7 +156,7 @@ struct Optimizacion {
 #[tool_router(router = consultas)]
 impl CryptoApp {
     #[tool(
-        description = "Salud de la app: UP, o DOWN si alguna estrategia activa se quedó sin proceso",
+        description = "Salud de la app: UP, o DOWN si alguna estrategia activa se quedó sin proceso. También la última copia de la base y si está atrasada",
         annotations(read_only_hint = true)
     )]
     async fn estado(&self) -> Result<String, String> {
@@ -384,6 +384,7 @@ impl CryptoApp {
 
     /// Cuerpo de la respuesta, o el motivo del fallo: vuelve como error de la herramienta, no del protocolo.
     async fn call(&self, method: Method, path: &str, body: Option<Value>) -> Result<String, String> {
+        let es_post = method == Method::POST;
         let mut request = self
             .http
             .request(method, format!("{}/{path}", self.url))
@@ -391,15 +392,22 @@ impl CryptoApp {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request.send().await.map_err(|e| {
-            format!(
+        // Un POST que llegó a salir puede haberse aplicado aunque no haya respuesta: repetirlo a ciegas lo duplica.
+        let puede_haberse_aplicado =
+            es_post.then_some("Sin respuesta de CryptoApp: puede haberse aplicado; consulta antes de repetir");
+        let response = request.send().await.map_err(|e| match puede_haberse_aplicado {
+            Some(aviso) if !e.is_connect() => aviso.to_owned(),
+            _ => format!(
                 "CryptoApp no responde en {}: ¿está en marcha y con la API habilitada? ({})",
                 self.url,
                 e.without_url()
-            )
+            ),
         })?;
         let status = response.status();
-        let text = response.text().await.map_err(|e| e.without_url().to_string())?;
+        let text = response.text().await.map_err(|e| match puede_haberse_aplicado {
+            Some(aviso) => aviso.to_owned(),
+            None => e.without_url().to_string(),
+        })?;
         if status.is_success() {
             return Ok(text);
         }

@@ -105,7 +105,6 @@ public class RealtimeProcessSupervisor {
         payload.put("timeframe", instancia.getTimeframe());
         payload.put("capital", instancia.getCapitalReservado());
         payload.put("is_real", instancia.isEsReal());
-        payload.put("signal_mode", instancia.getSignalMode());
         payload.put("open_positions", posicionesAbiertas);
         payload.put("watched_until", vigiladaHasta);
         if (instancia.getRiskPerTrade() != null) {

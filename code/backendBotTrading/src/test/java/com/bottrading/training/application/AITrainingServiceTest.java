@@ -13,6 +13,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -27,6 +28,9 @@ import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import com.bottrading.shared.exceptions.DataFetchException;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -63,6 +67,29 @@ class AITrainingServiceTest {
 
     @InjectMocks
     private AITrainingService trainingService;
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("Si falla la inspección de la estrategia o la descarga, la animación queda parada")
+    void la_animacion_no_queda_girando(boolean fallaLaInspeccion) {
+        ConsoleLoader loader = mock(ConsoleLoader.class);
+        try (MockedStatic<ConsoleLoader> consola = mockStatic(ConsoleLoader.class);
+                MockedStatic<StrategyInspector> inspector = mockStatic(StrategyInspector.class);
+                MockedStatic<PathConfig> rutas = mockStatic(PathConfig.class)) {
+            consola.when(ConsoleLoader::getInstance).thenReturn(loader);
+            if (fallaLaInspeccion) {
+                inspector.when(() -> StrategyInspector.getWarmupPeriod("S")).thenThrow(new IllegalStateException("rota"));
+            } else {
+                doThrow(new DataFetchException("sin red")).when(fetchMarketDataUseCase)
+                        .fetchIncremental(anyString(), anyString(), anyInt(), anyLong());
+            }
+
+            assertThrows(StrategyExecutionException.class, () -> trainingService.entrenarModelo("xgboost", "1h", "BTCUSDT", 30, Map.of(), "S"));
+
+            verify(loader).stopClear();
+        }
+    }
+
 
     // ─── Constantes de test ──────────────────────────────────────────────────
     private static final String STRATEGY        = "RSISMAStrategy";

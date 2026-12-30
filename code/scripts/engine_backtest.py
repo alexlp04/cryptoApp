@@ -1,5 +1,4 @@
 import sys
-import traceback
 
 import numpy as np
 import pandas as pd
@@ -22,11 +21,12 @@ from backtest_engine import (
     DEFAULT_FEE_RATE,
     DEFAULT_SLIPPAGE,
     EXECUTION_MODES,
+    borrar_trades_csv,
     crear_carpeta_estrategia,
     run_backtest,
     run_backtest_with_predictions,
 )
-from model_loader import NEUTRAL, decode_deep_learning, load_model
+from model_loader import decode_deep_learning, load_model
 
 logger = setup_engine_logging("engine_backtest")
 
@@ -63,7 +63,6 @@ def _generar_predicciones(
 
     if model_type == "deep_learning":
         preds = decode_deep_learning(model.predict(x, verbose=0), label_classes)
-        preds = np.where(preds == NEUTRAL, 0, preds)  # la banda neutra de la sigmoide significa "no entrar"
     else:
         encoded_preds = model.predict(x).astype(int)
         label_encoder = getattr(model, "label_encoder", None)
@@ -163,7 +162,10 @@ def main() -> None:
         logger.info("Processing %d symbols", len(velas))
         for symbol, candles in velas.items():
             require_symbol(symbol)  # acaba en el nombre del CSV de trades y en el del modelo
+            if escribir_trades:  # aunque este backtest no escriba ninguna: las viejas no son suyas
+                borrar_trades_csv(carpeta_estrategia, symbol, timeframe)
             if candles is None or len(candles) == 0:
+                skipped_symbols.append(symbol)
                 continue
             df = pd.DataFrame(candles)
             for col in ("open", "high", "low", "close", "volume"):
@@ -175,6 +177,8 @@ def main() -> None:
             # Mismo orden que en entrenamiento: pct_change/ewm/rolling dependen de él.
             df = df.sort_values("timestamp").drop_duplicates("timestamp").reset_index(drop=True)
             if df.empty:
+                logger.warning("Sin velas válidas para %s, se omite", symbol)
+                skipped_symbols.append(symbol)
                 continue
 
             if model_name:
@@ -190,6 +194,7 @@ def main() -> None:
                     strategy.populate_indicators(df.copy()), model, strategy, include_train, symbol)
                 if df_con_indicadores.empty:
                     logger.warning("Sin velas que evaluar para %s tras descartar warmup/entrenamiento", symbol)
+                    skipped_symbols.append(symbol)
                     continue
                 predictions = _generar_predicciones(model, model_type, strategy, df_con_indicadores, label_classes)
                 stats = run_backtest_with_predictions(
@@ -225,9 +230,9 @@ def main() -> None:
             "skipped_symbols": skipped_symbols,
         })
 
-    except Exception as e:  # noqa: BLE001 - frontera del engine: todo fallo se reporta por IPC
-        error_msg = f"Backtest engine error: {e}\n{traceback.format_exc()}"
-        logger.error(error_msg)
+    except Exception as e:  # frontera del engine: todo fallo se reporta por IPC
+        error_msg = f"Backtest engine error: {e}"
+        logger.exception(error_msg)  # la traza, al log; a Java solo el motivo
         write_error("ERROR", error_msg)
         sys.exit(1)
 
