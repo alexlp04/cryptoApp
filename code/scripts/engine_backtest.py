@@ -1,4 +1,5 @@
 import sys
+from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
@@ -23,8 +24,10 @@ from backtest_engine import (
     EXECUTION_MODES,
     borrar_trades_csv,
     crear_carpeta_estrategia,
-    run_backtest,
-    run_backtest_with_predictions,
+    moneda_clasica,
+    moneda_con_predicciones,
+    registro_csv,
+    run_portfolio,
 )
 from model_loader import decode_deep_learning, load_model
 
@@ -104,6 +107,18 @@ def _evaluation_window(
     return df[df["timestamp"] > cutoff].reset_index(drop=True)
 
 
+def _dia_ms(payload: dict, campo: str) -> int | None:
+    """Medianoche UTC, en ms, de la fecha AAAA-MM-DD de payload[campo]; None si no viene."""
+    texto = payload.get(campo)
+    if not texto:
+        return None
+    try:
+        dia = datetime.strptime(str(texto), "%Y-%m-%d").replace(tzinfo=UTC)
+    except ValueError:
+        raise ValueError(f"'{campo}' debe ser una fecha AAAA-MM-DD, no {texto!r}.") from None
+    return int(dia.timestamp() * 1000)
+
+
 def main() -> None:
     try:
         logger.info("Backtest engine started")
@@ -124,6 +139,10 @@ def main() -> None:
         execution = payload.get("execution", "market")
         if execution not in EXECUTION_MODES:
             raise ValueError(f"'execution' debe ser uno de {EXECUTION_MODES}, no {execution!r}.")
+        desde = _dia_ms(payload, "desde")
+        hasta = _dia_ms(payload, "hasta")
+        if desde is not None and hasta is not None and desde > hasta:
+            raise ValueError(f"'desde' ({payload['desde']}) es posterior a 'hasta' ({payload['hasta']}).")
 
         # Campos obligatorios: si faltan, un None viajaría hasta load_strategy_by_path o
         # crear_carpeta_estrategia y fallaría allí de forma opaca. Mismo criterio que
@@ -156,8 +175,7 @@ def main() -> None:
         carpeta_estrategia = crear_carpeta_estrategia(strategy_name)
         logger.info("Results folder: %s", carpeta_estrategia)
 
-        stats_list = []
-        total_trades = 0
+        monedas = []
 
         logger.info("Processing %d symbols", len(velas))
         for symbol, candles in velas.items():
@@ -176,6 +194,8 @@ def main() -> None:
             df = df[df["close"] > 0]  # close == 0 (dato corrupto) divide por cero al calcular el tamaño de posición
             # Mismo orden que en entrenamiento: pct_change/ewm/rolling dependen de él.
             df = df.sort_values("timestamp").drop_duplicates("timestamp").reset_index(drop=True)
+            if hasta is not None:
+                df = df[df["timestamp"] < hasta + 86_400_000]  # el día de `hasta` entra entero
             if df.empty:
                 logger.warning("Sin velas válidas para %s, se omite", symbol)
                 skipped_symbols.append(symbol)
@@ -190,42 +210,41 @@ def main() -> None:
                         skipped_symbols.append(symbol)
                         continue
                 model, model_type, label_classes = models[symbol]
-                df_con_indicadores = _evaluation_window(
+                df = _evaluation_window(
                     strategy.populate_indicators(df.copy()), model, strategy, include_train, symbol)
-                if df_con_indicadores.empty:
-                    logger.warning("Sin velas que evaluar para %s tras descartar warmup/entrenamiento", symbol)
-                    skipped_symbols.append(symbol)
-                    continue
-                predictions = _generar_predicciones(model, model_type, strategy, df_con_indicadores, label_classes)
-                stats = run_backtest_with_predictions(
-                    strategy, df_con_indicadores, predictions, symbol,
-                    fee_rate=fee_rate, slippage=slippage, execution=execution,
-                    hold_on_neutral=_holds_on_neutral(model, label_classes))
-                trade_count = stats.get("op_totales", 0)
-                logger.info(
-                    "Backtest IA para %s: %d ops, win_rate=%.1f%%, pf=%.4f",
-                    symbol, trade_count, stats.get("win_rate", 0), stats.get("profit_factor", 0),
-                )
             else:
-                # Backtest clásico con señales de la estrategia
-                trade_count, stats = run_backtest(
-                    strategy, df, symbol,
-                    carpeta_estrategia=carpeta_estrategia,
-                    timeframe=timeframe,
-                    escribir_trades=escribir_trades,
-                    fee_rate=fee_rate, slippage=slippage, execution=execution,
-                )
-                logger.info("Backtest clásico para %s: %d trades, resultado: %s",
-                            symbol, trade_count, stats.get("resultado"))
+                df = strategy.populate_indicators(df)
+            # Después de los indicadores: así usan las velas anteriores a `desde`, pero no se opera con ellas.
+            if desde is not None:
+                df = df[df["timestamp"] >= desde].reset_index(drop=True)
+            if df.empty:
+                logger.warning("Sin velas que evaluar para %s (fechas, warmup o entrenamiento)", symbol)
+                skipped_symbols.append(symbol)
+                continue
 
-            total_trades += trade_count
-            stats_list.append(stats)
+            if model_name:
+                predictions = _generar_predicciones(model, model_type, strategy, df, label_classes)
+                monedas.append(moneda_con_predicciones(
+                    strategy, symbol, df, predictions, _holds_on_neutral(model, label_classes)))
+            else:
+                monedas.append(moneda_clasica(strategy, symbol, df))
+
+        resultado: dict = {"stats": [], "cartera": None}  # None: ninguna moneda tenía velas
+        if monedas:
+            on_trade = registro_csv(carpeta_estrategia, timeframe) if escribir_trades and not model_name else None
+            resultado = run_portfolio(strategy, monedas, fee_rate, slippage, execution, on_trade)
+        for stats in resultado["stats"]:
+            logger.info("Backtest para %s: %d ops, win_rate=%.1f%%, pf=%.4f, resultado: %s", stats["symbol"],
+                        stats["op_totales"], stats["win_rate"], stats["profit_factor"], stats["resultado"])
+        # El clásico cuenta compras y ventas; el de IA, operaciones completas.
+        total_trades = sum(s["op_totales"] for s in resultado["stats"]) * (1 if model_name else 2)
 
         logger.info("Backtest completed successfully. Total trades: %d", total_trades)
         write_response("BACKTEST_RESPONSE", {
             "status": "success",
             "total_trades": total_trades,
-            "stats": stats_list,
+            "stats": resultado["stats"],
+            "cartera": resultado["cartera"],
             "mode": "ai_model" if model_name else "classic",
             "skipped_symbols": skipped_symbols,
         })

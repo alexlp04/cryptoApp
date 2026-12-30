@@ -295,3 +295,83 @@ def test_con_sigmoide_la_banda_neutra_mantiene_la_posicion(monkeypatch, tmp_path
     # Compra en 101. Si aguanta, se cierra al final en 104 (unos 50 de ganancia); si vende con la señal, en 102 (unos 15).
     assert stats["op_totales"] == 1
     assert (stats["retorno_total"] > 30) is mantiene
+
+
+# ── Cartera y fechas (#189) ──────────────────────────────────────────────────
+
+class _Media(_NoTrades):
+    """Compra por encima de la media de 3 velas y vende por debajo."""
+
+    def populate_indicators(self, df):
+        df = df.copy()
+        df["media"] = df["close"].rolling(3).mean()
+        return df
+
+    def should_buy(self, row):
+        return bool(row["close"] > row["media"])
+
+    def should_sell(self, row):
+        return bool(row["close"] < row["media"])
+
+    def get_stop_loss(self, entry_price, row):
+        return row["media"] * 0.5
+
+    def get_take_profit(self, entry_price, row):
+        return entry_price * 10
+
+
+_ENE = 1_704_067_200_000  # 2024-01-01 UTC
+
+
+def _velas_diarias(closes):
+    return [{"timestamp": _ENE + i * 86_400_000, "open": c, "high": c, "low": c, "close": c, "volume": 1}
+            for i, c in enumerate(closes)]
+
+
+def test_la_respuesta_lleva_la_cartera_con_todas_las_monedas(monkeypatch, tmp_path):
+    velas = {s: _velas_diarias([100, 101, 102, 103, 90]) for s in ("BTCUSDT", "ETHUSDT")}
+
+    respuesta = _ejecutar(monkeypatch, tmp_path, velas, estrategia=_Media())
+
+    cartera = respuesta["cartera"]
+    assert cartera["simbolos"] == ["BTCUSDT", "ETHUSDT"] and cartera["comision"] == 0.006
+    assert cartera["operaciones"] == 2 and respuesta["total_trades"] == 4
+    assert cartera["capital_final"] == pytest.approx(10_000 + sum(s["retorno_total"] for s in respuesta["stats"]))
+
+
+def test_desde_no_opera_antes_pero_los_indicadores_usan_las_velas_anteriores(monkeypatch, tmp_path):
+    # la media de 3 ya vale el 2024-01-04: si se calculara solo desde esa fecha, la primera compra sería dos velas después
+    velas = {"BTCUSDT": _velas_diarias([100, 101, 102, 103, 104, 105])}
+    csv = tmp_path / "BTCUSDT-1h-trades_backtest.csv"
+
+    respuesta = _ejecutar(monkeypatch, tmp_path, velas, estrategia=_Media(), desde="2024-01-04",
+                          hasta="2024-01-05", escribir_trades=True)
+
+    operaciones = pd.read_csv(csv)
+    assert operaciones["timestamp"].tolist() == [_ENE + 3 * 86_400_000, _ENE + 4 * 86_400_000]
+    assert respuesta["cartera"]["fecha_inicio"].startswith("2024-01-04")
+    assert respuesta["cartera"]["fecha_fin"].startswith("2024-01-05")  # `hasta` incluida
+
+
+def test_una_moneda_sin_velas_en_el_rango_sale_en_skipped_symbols(monkeypatch, tmp_path):
+    velas = {"BTCUSDT": _velas_diarias([100, 101]), "ETHUSDT": _velas(5)}  # las de ETH son de 1970
+
+    respuesta = _ejecutar(monkeypatch, tmp_path, velas, desde="2024-01-01")
+
+    assert respuesta["skipped_symbols"] == ["ETHUSDT"]
+    assert respuesta["cartera"]["simbolos"] == ["BTCUSDT"]
+
+
+@pytest.mark.parametrize(("fechas", "mensaje"), [
+    ({"desde": "01-01-2024"}, "desde"),
+    ({"hasta": "2024-13-01"}, "hasta"),
+    ({"desde": "2024-02-01", "hasta": "2024-01-01"}, "posterior"),
+])
+def test_las_fechas_mal_puestas_se_dicen(monkeypatch, tmp_path, fechas, mensaje):
+    errores: list = []
+    monkeypatch.setattr(engine_backtest, "write_error", lambda t, msg: errores.append(msg))
+
+    with pytest.raises(SystemExit):
+        _ejecutar(monkeypatch, tmp_path, {"BTCUSDT": _velas()}, **fechas)
+
+    assert mensaje in errores[0]

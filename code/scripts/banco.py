@@ -4,7 +4,7 @@ Una idea es un fichero con una clase `Idea`: recibe un `Panel` (velas de 12h y d
 cada vela y moneda, qué parte del dinero tendría puesta (de 0 a 1) y, si quiere, un stop. El banco la prueba año
 a año, comprueba que no mire el futuro y la compara con la ruptura y con mantener las monedas.
 
-Uso:  python code/scripts/banco.py code/ideas/mi_idea.py [--desde 2021] [--hasta 2024] [--coste 0.003]
+Uso:  python code/scripts/banco.py code/ideas/mi_idea.py [--desde 2021] [--hasta 2024] [--coste 0.0065]
 """
 from __future__ import annotations
 
@@ -413,7 +413,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("idea", type=Path)
     parser.add_argument("--desde", type=int, default=2021)
     parser.add_argument("--hasta", type=int, default=ULTIMO_ANIO)
-    parser.add_argument("--coste", type=float, default=0.003, help="por lado; 0.003 = 0,30 %%")
+    parser.add_argument("--coste", type=float, default=0.0065, help="por lado; 0.0065 = 0,65 %% (comisión de Bit2Me y slippage)")
     args = parser.parse_args(argv)
     if args.desde > args.hasta:
         parser.error("--desde no puede ser posterior a --hasta")
