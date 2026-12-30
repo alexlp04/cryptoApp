@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -27,6 +28,7 @@ import com.bottrading.backtesting.application.port.in.ExecuteBacktestUseCase;
 import com.bottrading.interfaces.cli.CliCommandContext;
 import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
 import com.bottrading.strategy.application.port.in.StrategyLifecycleUseCase;
+import com.bottrading.training.application.port.in.OptimizeModelUseCase;
 import com.bottrading.training.application.port.in.TrainModelUseCase;
 import com.bottrading.user.domain.Usuario;
 import com.bottrading.user.infrastructure.SessionManager;
@@ -171,6 +173,25 @@ class CliDataCommandsTest {
                 context(TestCommand.BACKTEST_TEST_INPUT));
 
         verify(backtest).ejecutarBacktest(any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
+    }
+
+    @Test
+    @DisplayName("test: una línea que no llega a ejecutarse cuenta como fallo (#185)")
+    void test_counts_lines_that_did_not_run() throws Exception {
+        OptimizeModelUseCase optimize = mock(OptimizeModelUseCase.class);
+        when(optimize.optimizarHiperparametros(anyString(), anyString(), anyString(), anyInt(), any(), anyDouble(),
+                anyInt(), anyInt())).thenReturn("F1: 55%").thenReturn("Error: No hay datos suficientes");
+
+        new TestCommand().ejecutar(List.of(
+                "backtest -strategy EmaCross -tf 4h -coins BTCUSDT",
+                "backtest -strategy EmaCross -tf 2h -coins BTCUSDT",
+                "backtest -strategy EmaCross -tf 4h",
+                "optimize -model xgboost -tf 4h -coins BTCUSDT -d 90",
+                "optimize -model xgboost -tf 4h -coins BTCUSDT -d 90",
+                "optimize -model xgboost -tf 4h"), CliTestContexts.create("", out::add, 4, session, 8, backtest,
+                        11, optimize));
+
+        assertTrue(said("2 exitos, 4 fallos de 6"), String.join("\n", out));
     }
 
     @Test

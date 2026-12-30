@@ -21,30 +21,35 @@ public final class BacktestCommand implements CliCommand {
 
     @Override
     public void execute(String[] parts, CliCommandContext context) {
+        ejecutar(parts, context);
+    }
+
+    /** false si el backtest no ha llegado a lanzarse (lo usa 'test' para contarlo como fallo). */
+    boolean ejecutar(String[] parts, CliCommandContext context) {
         CommandParser args = new CommandParser(parts);
 
         if (!CliInputValidator.validateParser(args, context)) {
-            return;
+            return false;
         }
 
         if (!CliInputValidator.requireStrategyTimeframeAndCoins(args,
                 "Uso: backtest -strategy <nombre> [-model <nombre>] -tf <timeframe> -coins <coin1> [coin2...]",
                 context)) {
-            return;
+            return false;
         }
 
         if (!validarModelo(args, context)) {
-            return;
+            return false;
         }
 
         BigDecimal capitalAsignado = CliInputValidator.readPositiveBigDecimal(context, "Capital a asignar: ", "capital");
         if (capitalAsignado == null) {
-            return;
+            return false;
         }
 
         BigDecimal risk = CliInputValidator.readRiskPerTrade(context, "Riesgo por trade, fracción del capital que se pierde si salta el stop (0.01 = 1 %, máx. 0.10): ");
         if (risk == null) {
-            return;
+            return false;
         }
 
         boolean limpiarBacktestsPrevios = CliInputValidator.readYesNo(context,
@@ -68,6 +73,7 @@ public final class BacktestCommand implements CliCommand {
                 guardarTrades);
         avisarSinProbar(resultado, context);
         context.println().accept("Backtest finalizado. Resultados guardados en CSV.");
+        return true;
     }
 
     private void avisarSinProbar(String resultado, CliCommandContext context) {
