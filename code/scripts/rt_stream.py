@@ -3,8 +3,9 @@
 Lo comparten el motor RT clásico y el de IA. Se ocupa de lo que falla en la red; las decisiones de trading
 quedan en cada motor. Qué cubre:
   - reconexión con backoff (1 s al principio, tope 5 min) que se reinicia al recibir datos válidos,
-  - ponerse al día al conectar, al reconectar y si el stream se salta velas: sembrar el buffer por REST y, si hay hora vigilada, pedir las velas
-    de 1 minuto desde ella. Si algo falla queda pendiente y se reintenta; mientras, la hora vigilada no avanza,
+  - ponerse al día al conectar, al reconectar y si falta el cierre de la vela anterior: sembrar el buffer por REST
+    y, si hay hora vigilada, pedir las velas de 1 minuto desde ella. Si algo falla queda pendiente y se reintenta;
+    mientras, la hora vigilada no avanza,
   - silencio: un stream conectado que no manda nada en STALE_AFTER_SECONDS se da por muerto y se reconecta,
   - mensajes que no son velas, JSON roto o velas fuera de orden se descartan sin reconectar.
 """
@@ -115,6 +116,7 @@ async def kline_events(
     step = shared_utils.INTERVAL_MS.get(timeframe)
     retry_delay = INITIAL_RETRY_DELAY
     last_open_time: int | None = None  # vela del último mensaje; sobrevive a las reconexiones
+    closed_open_time: int | None = None  # última vela de la que llegó el cierre
 
     while True:
         try:
@@ -138,13 +140,16 @@ async def kline_events(
                     if last_open_time is not None and open_time < last_open_time:
                         continue  # mensaje retrasado de una vela anterior
                     retry_delay = INITIAL_RETRY_DELAY  # el backoff solo se reinicia con datos válidos
-                    # Saltarse velas sin cortarse la conexión deja el mismo hueco que un corte.
-                    jumped = (not first_message and step is not None and last_open_time is not None
-                              and open_time - last_open_time > step)
+                    # Cambiar de vela sin haber visto el cierre de la anterior (mensaje perdido o velas saltadas)
+                    # deja el mismo hueco que un corte.
+                    jumped = (not first_message and step is not None and open_time != last_open_time
+                              and closed_open_time != open_time - step)
                     if jumped:
-                        logger.warning("[%s] El stream se ha saltado velas; se vuelve a poner al día", symbol)
+                        logger.warning("[%s] Falta el cierre de la vela anterior; se vuelve a poner al día", symbol)
                         pending = True
                     last_open_time = open_time
+                    if k["x"]:
+                        closed_open_time = open_time
                     missed: list[dict] = []
                     lost_close = False
                     if pending:

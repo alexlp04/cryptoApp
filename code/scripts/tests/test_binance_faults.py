@@ -337,8 +337,8 @@ def test_si_el_rest_tarda_varias_velas_en_volver_se_revisan_todas(monkeypatch, c
     monkeypatch.setattr(rt_stream, "CATCH_UP_RETRY_SECONDS", 0.2)
     monkeypatch.setattr(rt_stream, "STALE_AFTER_SECONDS", 5.0)
     sesiones = [[Send(tick(3, closed=False)), Drop()],
-                [Send(tick(5, closed=False)), Wait(0.5), Send(tick(6, closed=False)), Wait(0.5),
-                 Send(tick(7, closed=False))]]
+                [Send(tick(5, closed=False)), Send(tick(5)), Wait(0.5), Send(tick(6, closed=False)), Send(tick(6)),
+                 Wait(0.5), Send(tick(7, closed=False))]]
     rest = [Reply(body=klines(0, 3)), *[Reply(503, "")] * (2 * shared_utils.KLINES_ATTEMPTS),
             Reply(body=klines(0, 7)), Reply(body=klines(3, 5, lows={4: 90}))]
 
@@ -739,3 +739,43 @@ def test_los_dos_motores_siembran_el_calentamiento_entero(monkeypatch, capsys, m
 
     # el de IA pide además un margen
     assert pedidas[0] == velas + (engine_ai_rt.BACKFILL_MARGIN if modulo is engine_ai_rt else 0)
+
+
+# ─────────────────── El cierre de una vela que no llega (#185) ───────────────────
+
+def _evaluaciones(monkeypatch, motor, estrategia: _Senal) -> list[list[dict]]:
+    """Apunta el buffer con el que se evalúa cada vez, en cualquiera de los dos motores."""
+    buffers: list[list[dict]] = []
+    if motor[0] is engine_ai_rt:
+        monkeypatch.setattr(engine_ai_rt, "_decide_action", lambda df_buffer, *_: buffers.append(list(df_buffer)))
+    else:
+        def apunta(df):
+            buffers.append(df.to_dict("records"))
+            return df
+
+        monkeypatch.setattr(estrategia, "populate_indicators", apunta)
+    return buffers
+
+
+def test_si_el_cierre_de_una_vela_llega_roto_se_resiembra_y_se_evalua_una_vez(monkeypatch, capsys, motor):
+    estrategia = _Senal()
+    buffers = _evaluaciones(monkeypatch, motor, estrategia)
+    cierre_roto = tick(4)[:-10]
+    sesiones = [[Send(tick(3)), Send(tick(4, closed=False, price=99)), Send(cierre_roto),
+                 Send(tick(5, closed=False, price=101))]]
+    rest = [Reply(body=klines(0, 3)), Reply(body=klines(0, 5)), Reply(body=klines(4, 2))]
+
+    _correr(monkeypatch, capsys, motor, sesiones, rest, estrategia, hasta=_hora(5))
+
+    assert len(buffers) == 2  # la 3 a su cierre y, por la 4, una al llegar la 5
+    cierres = {c["timestamp"]: c["close"] for c in buffers[1]}
+    assert cierres[BASE + 4 * MINUTE] == 100.0  # el final, no el 99 del último mensaje que se vio
+    assert _sin_huecos(buffers[1])
+
+
+def test_con_el_cierre_recibido_la_vela_siguiente_no_pide_nada_al_rest(monkeypatch, capsys, motor):
+    sesiones = [[Send(tick(3)), Send(tick(4, closed=False)), Send(tick(4)), Send(tick(5, closed=False))]]
+
+    _, peticiones = _correr(monkeypatch, capsys, motor, sesiones, [Reply(body=klines(0, 3))], hasta=_hora(5))
+
+    assert len(peticiones) == 1  # solo el sembrado al conectar

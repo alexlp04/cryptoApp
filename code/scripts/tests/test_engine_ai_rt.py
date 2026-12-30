@@ -420,7 +420,7 @@ def test_el_buy_de_la_ia_lleva_stop_y_objetivo(monkeypatch, capsys):
 
 
 def test_el_stop_salta_con_la_vela_sin_cerrar(monkeypatch, capsys):
-    mensajes = [_kline(100, 100.0, True), _kline(200, 94.0, False)]
+    mensajes = [_kline(60_000, 100.0, True), _kline(120_000, 94.0, False)]
 
     senales = _senales(monkeypatch, capsys, _ConStop(1.0), mensajes, ["BUY"])
 
@@ -466,7 +466,7 @@ class _ConStopYCortos(_ConStop):
 
 
 def test_la_ia_abre_un_corto_con_la_prediccion_de_bajada_y_el_stop_lo_cubre(monkeypatch, capsys):
-    mensajes = [_kline(100, 100.0, True), _kline(200, 106.0, False)]
+    mensajes = [_kline(60_000, 100.0, True), _kline(120_000, 106.0, False)]
 
     senales = _senales(monkeypatch, capsys, _ConStopYCortos(1.0), mensajes, ["SELL"])
 
