@@ -8,14 +8,10 @@ import java.math.RoundingMode;
  * se llena algo peor que el precio de la señal (slippage) y cada lado paga comisión. Un objetivo es una
  * orden límite: se llena a su precio, sin slippage. Un corto es lo mismo al revés: vende a mercado al abrir
  * y compra al cerrar. No hay funding: se simula sin apalancamiento.
- *
- * <p>shortcut: constantes y no propiedades; pasarlas a configuración cuando haya más de un exchange o
- * tarifas distintas por usuario.
+ * La comisión depende del exchange elegido ({@code ExchangeSimulado}); el slippage es igual para todos.
  */
 public final class ExecutionCosts {
 
-    /** Comisión por lado (Binance spot: 0,1 %). */
-    public static final BigDecimal FEE_RATE = new BigDecimal("0.001");
     /** Deslizamiento adverso de una orden a mercado (0,05 %). */
     public static final BigDecimal SLIPPAGE = new BigDecimal("0.0005");
 
@@ -45,7 +41,7 @@ public final class ExecutionCosts {
     }
 
     /** Comisión total de la operación: tasa * unidades * (entrada + salida). */
-    public static BigDecimal comision(BigDecimal unidades, BigDecimal entrada, BigDecimal salida) {
-        return FEE_RATE.multiply(unidades).multiply(entrada.add(salida)).setScale(SCALE, RoundingMode.HALF_UP);
+    public static BigDecimal comision(BigDecimal tasa, BigDecimal unidades, BigDecimal entrada, BigDecimal salida) {
+        return tasa.multiply(unidades).multiply(entrada.add(salida)).setScale(SCALE, RoundingMode.HALF_UP);
     }
 }

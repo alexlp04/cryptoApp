@@ -20,6 +20,7 @@ public class CommandParser {
     private boolean isVirtual = false;
     private String estrategia = null;
     private String modelo = null;
+    private String exchange = null;
     @Setter
     private String timeframe = null;
     private Integer days = null;
@@ -66,6 +67,10 @@ public class CommandParser {
                 }
                 case "-model", "-m" -> {
                     modelo = requireValue(parts, index);
+                    index += 2;
+                }
+                case "-exchange" -> {
+                    exchange = requireValue(parts, index);
                     index += 2;
                 }
                 case "-tf", "-t" -> {

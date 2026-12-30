@@ -26,6 +26,7 @@ import org.springframework.test.jdbc.JdbcTestUtils;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.bottrading.shared.domain.ExchangeSimulado;
 import com.bottrading.shared.exceptions.ValidationException;
 import com.bottrading.strategy.domain.EstadoEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
@@ -93,7 +94,7 @@ class EstrategiaRepetidaJpaTest {
 
     private Long lanzar(String estrategia, String modelo, String tf, Long wallet, String... monedas) {
         return lifecycle.iniciarTradeRT(estrategia, modelo, tf, List.of(monedas), false, wallet,
-                new BigDecimal("0.02"), new BigDecimal("100"), 99L);
+                new BigDecimal("0.02"), new BigDecimal("100"), 99L, ExchangeSimulado.BIT2ME);
     }
 
     @ParameterizedTest

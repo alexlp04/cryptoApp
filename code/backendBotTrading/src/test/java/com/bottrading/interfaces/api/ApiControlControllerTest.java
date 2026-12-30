@@ -51,6 +51,7 @@ import com.bottrading.interfaces.api.ApiControlController.NewTraining;
 import com.bottrading.interfaces.api.ApiViews.Job;
 import com.bottrading.interfaces.api.ApiViews.JobState;
 import com.bottrading.interfaces.api.ApiViews.Strategy;
+import com.bottrading.shared.domain.ExchangeSimulado;
 import com.bottrading.shared.exceptions.DataFetchException;
 import com.bottrading.shared.exceptions.EnvironmentConfigException;
 import com.bottrading.shared.exceptions.ExchangeException;
@@ -112,7 +113,7 @@ class ApiControlControllerTest {
 
     private static Strategy vista(String estado) {
         return new Strategy(7L, "BreakoutStrategy", null, estado, "12h", List.of("BTCUSDT"), null, null, null, null, null,
-                false, 9L, 3L, 0);
+                false, 9L, 3L, 0, "bit2me");
     }
 
     static List<Arguments> fallos() {
@@ -195,7 +196,7 @@ class ApiControlControllerTest {
     @Test
     @DisplayName("Lanzar: siempre en papel y a nombre del dueño de la wallet")
     void launches_as_the_wallet_owner() throws Exception {
-        when(lifecycle.iniciarTradeRT(any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any()))
+        when(lifecycle.iniciarTradeRT(any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), any()))
                 .thenReturn(7L);
         when(queries.strategy(7L)).thenReturn(Optional.of(vista("ACTIVA")));
 
@@ -203,7 +204,28 @@ class ApiControlControllerTest {
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value(7));
 
         verify(lifecycle).iniciarTradeRT(eq("BreakoutStrategy"), isNull(), eq("12h"), eq(List.of("BTCUSDT")), eq(false),
-                eq(3L), eq(new BigDecimal("0.02")), eq(new BigDecimal("1000")), eq(9L));
+                eq(3L), eq(new BigDecimal("0.02")), eq(new BigDecimal("1000")), eq(9L),
+                eq(ExchangeSimulado.BIT2ME));
+    }
+
+    @Test
+    @DisplayName("Lanzar con exchange lo pasa a la estrategia, y uno desconocido da 400 con los válidos")
+    void launches_with_the_chosen_exchange() throws Exception {
+        when(queries.strategy(7L)).thenReturn(Optional.of(vista("ACTIVA")));
+        when(lifecycle.iniciarTradeRT(any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), any()))
+                .thenReturn(7L);
+        String pedido = LANZAR.formatted("BreakoutStrategy", "12h", "BTCUSDT", 3, "0.02");
+
+        enviar("/strategies", CONTROL, pedido.replace("}", ",\"exchange\":\"bitvavo\"}"))
+                .andExpect(status().isCreated());
+        verify(lifecycle).iniciarTradeRT(any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
+                eq(ExchangeSimulado.BITVAVO));
+
+        enviar("/strategies", CONTROL, pedido.replace("}", ",\"exchange\":\"kraken\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("Exchange desconocido: kraken (usa bit2me, bitvavo, binance)"));
+        verify(lifecycle, times(1)).iniciarTradeRT(any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
+                any());
     }
 
     @ParameterizedTest

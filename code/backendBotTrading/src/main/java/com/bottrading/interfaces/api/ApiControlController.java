@@ -32,7 +32,7 @@ public class ApiControlController {
     }
 
     public record NewStrategy(String estrategia, String modelo, String timeframe, List<String> simbolos, Long walletId,
-            BigDecimal capital, BigDecimal riesgo) {
+            BigDecimal capital, BigDecimal riesgo, String exchange) {
     }
 
     public record NewUser(String nombre, String password) {
