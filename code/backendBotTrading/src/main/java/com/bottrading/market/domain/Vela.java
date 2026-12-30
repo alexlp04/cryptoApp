@@ -15,7 +15,7 @@ import jakarta.persistence.UniqueConstraint;
 
 public class Vela extends BaseEntity {
 
-    @Column(length = 10, nullable = false)
+    @Column(length = 20, nullable = false)
     private String symbol;
 
     @Column(name = "time_interval", length = 10, nullable = false)
@@ -36,21 +36,21 @@ public class Vela extends BaseEntity {
     @Column(precision = 18, scale = 8)
     private BigDecimal close;
 
-    @Column(precision = 18, scale = 8)
+    @Column(precision = 28, scale = 8)
     private BigDecimal volume;
 
     @Column(name = "close_time", nullable = false)
     private Long closeTime;
 
-    @Column(name = "quote_volume", precision = 20, scale = 8)
+    @Column(name = "quote_volume", precision = 28, scale = 8)
     private BigDecimal quoteVolume;
 
     private Integer trades;
 
-    @Column(name = "taker_base_volume", precision = 18, scale = 8)
+    @Column(name = "taker_base_volume", precision = 28, scale = 8)
     private BigDecimal takerBaseVolume;
 
-    @Column(name = "taker_quote_volume", precision = 20, scale = 8)
+    @Column(name = "taker_quote_volume", precision = 28, scale = 8)
     private BigDecimal takerQuoteVolume;
 
 
