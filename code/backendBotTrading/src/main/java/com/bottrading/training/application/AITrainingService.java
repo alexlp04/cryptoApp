@@ -43,6 +43,9 @@ public class AITrainingService implements TrainModelUseCase {
         } catch (Exception e) {
             log.error("Fallo durante entrenamiento: {}", e.getMessage(), e);
             throw new StrategyExecutionException("Error crítico entrenando modelo: " + e.getMessage(), e);
+        } finally {
+            // También si falla la inspección o la descarga: la animación no puede quedarse girando.
+            ConsoleLoader.getInstance().stopClear();
         }
     }
 
