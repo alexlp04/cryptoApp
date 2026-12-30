@@ -29,6 +29,7 @@ public final class HelpCommand implements CliCommand {
                             models, test
                  [TRADING]  backtest -strategy <nombre> [-model <nombre>] -tf <tf> -coins <coin1> [coin2...]
                             trade -v|-r -strategy <nombre> [-model <nombre>] -tf <tf> -coins <coin1> [coin2...]
+                                  [-exchange bit2me|bitvavo|binance]  (comisión simulada; por defecto bit2me)
                             le (scripts), lsa (activas), lsd (detenidas), lst (terminadas), ls (todas)
                             start <ID> | start -all   (reanudar)
                             stop <ID> | stop -all     (pausar, fondos en reserva)

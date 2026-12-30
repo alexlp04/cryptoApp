@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.bottrading.shared.domain.ExchangeSimulado;
 import com.bottrading.strategy.application.port.in.StrategyLifecycleUseCase;
 import com.bottrading.strategy.application.port.out.InstanciaEstrategiaRepositoryPort;
 import com.bottrading.strategy.domain.EstadoEstrategia;
@@ -73,12 +74,14 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
     @SuppressWarnings("java:S107")
     public InstanciaEstrategia crearYActivarEstrategia(
             String nombreEstra, String nombreModelo, String tf, List<String> coins,
-            boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, Long usuarioId) {
+            boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, Long usuarioId,
+            ExchangeSimulado exchange) {
 
         InstanciaEstrategia instancia = InstanciaEstrategia.inicializar(
                 nombreEstra, nombreModelo, tf, coins, isReal, walletId, risk, capital);
         instancia.setUsuarioId(usuarioId);
         instancia.setReanudarAlArrancar(true);
+        instancia.setExchangeSimulado(exchange);
 
         instancia = instanciaRepo.save(Objects.requireNonNull(instancia, "Instancia no puede ser null"));
         log.info("Estrategia {} creada con ID {}", nombreEstra, instancia.getId());
@@ -109,7 +112,8 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
     @SuppressWarnings("java:S107")
     @Override
     public Long iniciarTradeRT(String nombreEstra, String nombreModelo, String tf, List<String> coins,
-            boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, Long usuarioId) {
+            boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, Long usuarioId,
+            ExchangeSimulado exchange) {
 
         if (isReal) {
             modoReal.validarAlta(capital, coins); // apagado por defecto
@@ -122,7 +126,7 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
         TransactionTemplate alta = new TransactionTemplate(Objects.requireNonNull(tx.getTransactionManager()));
         alta.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         InstanciaEstrategia instancia = Objects.requireNonNull(alta.execute(status -> crearYActivarEstrategia(
-                estrategia, nombreModelo, tf, coins, isReal, walletId, risk, capital, usuarioId)));
+                estrategia, nombreModelo, tf, coins, isReal, walletId, risk, capital, usuarioId, exchange)));
 
         lanzarRuntime(instancia, coins);
         return instancia.getId();

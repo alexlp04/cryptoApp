@@ -274,7 +274,7 @@ public class PaperTradingService implements ProcessSignalUseCase {
         BigDecimal precioSalida = pos.getLado() == Lado.LONG
                 ? ExecutionCosts.precioVenta(precio, ordenLimite)
                 : ExecutionCosts.precioCompra(precio, ordenLimite);
-        BigDecimal comisiones = calcularComisiones(pos, precioSalida);
+        BigDecimal comisiones = calcularComisiones(e, pos, precioSalida);
         BigDecimal pnlNeto = calcularPnl(pos, precioSalida).subtract(comisiones);
 
         accountingService.closeTrade(e.getWalletAsociada(), e.getId(), pos.getMargenInvertido(), pnlNeto,
@@ -292,11 +292,12 @@ public class PaperTradingService implements ProcessSignalUseCase {
                 precioSalida, motivo, pnlNeto, comisiones);
     }
 
-    private BigDecimal calcularComisiones(Posicion pos, BigDecimal precioSalida) {
+    private BigDecimal calcularComisiones(InstanciaEstrategia e, Posicion pos, BigDecimal precioSalida) {
         if (pos.getUnidades() == null || pos.getPrecioEntrada() == null) {
             return BigDecimal.ZERO; // posición anterior a la gestión de riesgo: sin datos para calcularlas
         }
-        return ExecutionCosts.comision(pos.getUnidades(), pos.getPrecioEntrada(), precioSalida);
+        return ExecutionCosts.comision(e.getExchangeSimulado().comision(), pos.getUnidades(), pos.getPrecioEntrada(),
+                precioSalida);
     }
 
     /**

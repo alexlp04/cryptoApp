@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 
 import com.bottrading.interfaces.cli.CliCommandContext;
 import com.bottrading.interfaces.cli.CliInputValidator;
+import com.bottrading.shared.domain.ExchangeSimulado;
 import com.bottrading.shared.utils.CommandParser;
 import com.bottrading.shared.utils.PathConfig;
 
@@ -47,6 +48,9 @@ public final class TradeCommand implements CliCommand {
             return;
         }
 
+        // Antes de preguntar nada: un nombre mal escrito no debe aparecer al final.
+        ExchangeSimulado exchange = ExchangeSimulado.de(args.getExchange());
+
         WalletSelection walletSelection = seleccionarWallet(context);
         BigDecimal capitalAsignado = leerCapitalAsignado(context, walletSelection.disponible());
         if (capitalAsignado == null) {
@@ -60,8 +64,10 @@ public final class TradeCommand implements CliCommand {
 
         context.strategyLifecycleUseCase().iniciarTradeRT(args.getEstrategia(), args.getModelo(), args.getTimeframe(),
                 args.getCoins(), args.isReal(), walletSelection.walletId(), risk, capitalAsignado,
-                context.sessionManager().getCurrentUser().getId());
+                context.sessionManager().getCurrentUser().getId(), exchange);
         context.println().accept("Bot lanzado en segundo plano con exito.");
+        context.println().accept("Se simula con la comisión de " + exchange.nombre() + ": "
+                + exchange.comision().movePointRight(2).stripTrailingZeros().toPlainString() + " % por operación.");
     }
 
     private boolean validarArgumentos(CommandParser args, CliCommandContext context) {
@@ -70,7 +76,8 @@ public final class TradeCommand implements CliCommand {
                 || args.getTimeframe() == null || args.getCoins().isEmpty()
                 || (args.getEstrategia() == null && args.getModelo() == null)) {
             context.println().accept(
-                    "Uso correcto: trade -v|-r [-strategy <nombre>] [-model <nombre>] -tf <timeframe> -coins <coin1> [coin2...]");
+                    "Uso correcto: trade -v|-r [-strategy <nombre>] [-model <nombre>] -tf <timeframe> -coins <coin1> [coin2...]"
+                            + " [-exchange bit2me|bitvavo|binance]");
             return false;
         }
 

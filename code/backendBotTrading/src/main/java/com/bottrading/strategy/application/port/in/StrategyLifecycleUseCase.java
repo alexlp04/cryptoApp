@@ -3,15 +3,21 @@ package com.bottrading.strategy.application.port.in;
 import java.math.BigDecimal;
 import java.util.List;
 
+import com.bottrading.shared.domain.ExchangeSimulado;
+
 /**
  * Puerto de entrada para gestión del ciclo de vida de estrategias.
  */
 public interface StrategyLifecycleUseCase {
 
-    /** usuarioId: dueño de la estrategia. Devuelve el id de la instancia creada. */
+    /**
+     * usuarioId: dueño de la estrategia. exchange: su comisión se cobra en el paper trading. Devuelve el id de la
+     * instancia creada.
+     */
     @SuppressWarnings("java:S107")
     Long iniciarTradeRT(String nombreEstra, String nombreModelo, String tf, List<String> coins,
-                        boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, Long usuarioId);
+                        boolean isReal, Long walletId, BigDecimal risk, BigDecimal capital, Long usuarioId,
+                        ExchangeSimulado exchange);
 
     void iniciarEstrategiaDetenida(Long instanciaId);
 

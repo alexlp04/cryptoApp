@@ -174,7 +174,8 @@ public class ApiQueryService {
         return new Strategy(i.getId(), i.getNombreEstrategia(), i.getNombreModelo(), i.getEstado().name(),
                 i.getTimeframe(), i.getSimbolos(), i.getCapitalAsignado(), i.getCapitalReservado(),
                 i.getCapitalComprometido(), i.getRiesgoAbierto(), i.getRiskPerTrade(), i.isEsReal(),
-                i.getUsuarioId(), i.getWalletAsociada(), posicionRepo.countByInstanciaIdAndAbiertaTrue(i.getId()));
+                i.getUsuarioId(), i.getWalletAsociada(), posicionRepo.countByInstanciaIdAndAbiertaTrue(i.getId()),
+                i.getExchangeSimulado().nombre());
     }
 
     private static Position toView(Posicion p) {

@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Objects;
 
 import com.bottrading.shared.domain.BaseEntity;
+import com.bottrading.shared.domain.ExchangeSimulado;
 
 import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
@@ -71,6 +72,11 @@ public class InstanciaEstrategia extends BaseEntity {
     /** Si la aplicación debe reanudarla sola al arrancar: estaba en marcha y no se pausó a mano. */
     @Column(name = "reanudar_al_arrancar", nullable = false)
     private boolean reanudarAlArrancar;
+
+    /** De dónde sale la comisión del paper trading. Una estrategia real paga la que cobre su exchange. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "exchange_simulado", length = 20, nullable = false)
+    private ExchangeSimulado exchangeSimulado = ExchangeSimulado.POR_DEFECTO;
 
 
     public InstanciaEstrategia() {
@@ -210,6 +216,14 @@ public class InstanciaEstrategia extends BaseEntity {
 
     public void setReanudarAlArrancar(boolean reanudarAlArrancar) {
         this.reanudarAlArrancar = reanudarAlArrancar;
+    }
+
+    public ExchangeSimulado getExchangeSimulado() {
+        return exchangeSimulado;
+    }
+
+    public void setExchangeSimulado(ExchangeSimulado exchangeSimulado) {
+        this.exchangeSimulado = exchangeSimulado;
     }
 
     public boolean isEsReal() {

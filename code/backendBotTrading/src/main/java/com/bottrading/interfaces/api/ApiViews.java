@@ -29,7 +29,7 @@ public final class ApiViews {
     public record Strategy(Long id, String nombre, String modelo, String estado, String timeframe, List<String> simbolos,
             BigDecimal capitalAsignado, BigDecimal capitalReservado, BigDecimal capitalComprometido,
             BigDecimal riesgoAbierto, BigDecimal riskPerTrade, boolean real, Long usuarioId, Long walletId,
-            long posicionesAbiertas) {
+            long posicionesAbiertas, String exchange) {
     }
 
     public record Position(Long id, String simbolo, String lado, boolean abierta, BigDecimal precioEntrada,
