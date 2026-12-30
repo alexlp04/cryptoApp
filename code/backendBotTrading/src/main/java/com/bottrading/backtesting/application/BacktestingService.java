@@ -3,7 +3,6 @@ package com.bottrading.backtesting.application;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -14,6 +13,7 @@ import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 
 import com.bottrading.backtesting.application.port.in.ExecuteBacktestUseCase;
+import com.bottrading.backtesting.application.port.in.PeticionBacktest;
 import com.bottrading.backtesting.application.port.out.BacktestPersistencePort;
 import com.bottrading.backtesting.infrastructure.StatsCsvRepository;
 import com.bottrading.market.application.port.out.VelaRepositoryPort;
@@ -28,6 +28,7 @@ import com.bottrading.trading.infrastructure.bridge.PythonBridgeRequest;
 import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessagePackCodec;
 import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessageType;
 import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -39,7 +40,8 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 public class BacktestingService implements ExecuteBacktestUseCase {
 
-    private final Gson gson = new Gson();
+    // serializeNulls: sin él se perdían los nulos de la respuesta (cartera.anual_pct).
+    private final Gson gson = new GsonBuilder().serializeNulls().create();
     private final VelaRepositoryPort velaRepository;
     private final BacktestPersistencePort backtestPersistencePort;
     private final StatsCsvRepository statsCsvRepository;
@@ -56,10 +58,10 @@ public class BacktestingService implements ExecuteBacktestUseCase {
     }
 
     @Override
-    @SuppressWarnings("java:S107")
-    public String ejecutarBacktest(String nombreEstra, String modelName, String tf, List<String> coins,
-            BigDecimal capitalAsignado, BigDecimal risk, boolean limpiarBacktestsPrevios,
-            boolean guardarTrades) {
+    public String ejecutarBacktest(PeticionBacktest peticion) {
+        String nombreEstra = peticion.estrategia();
+        String tf = peticion.timeframe();
+        List<String> coins = peticion.monedas();
 
         // Primero todo lo que puede fallar sin efectos: nombre de estrategia y datos.
         // Solo después se borran los resultados previos (si no, un typo o la falta de datos los perdía).
@@ -78,16 +80,15 @@ public class BacktestingService implements ExecuteBacktestUseCase {
                     + ". Ejecuta 'fetch' antes del backtest.");
         }
 
-        if (limpiarBacktestsPrevios) {
+        if (peticion.limpiarPrevios()) {
             backtestPersistencePort.limpiarResultadosPrevios(nombreEstra);
         }
 
-        String jsonResultado = ejecutarMotorBacktest(strategyPath, nombreEstra, modelName, tf, velasPorSimbolo,
-                capitalAsignado, risk, guardarTrades);
+        String jsonResultado = invocarMotorPythonConRetries(construirPayload(strategyPath, peticion, velasPorSimbolo));
 
         if (jsonResultado != null && !jsonResultado.isEmpty()) {
             jsonResultado = revisarResultado(jsonResultado, coins, velasPorSimbolo.keySet());
-            statsCsvRepository.guardarEstadisticasDelBacktest(nombreEstra, tf, modelName, jsonResultado);
+            statsCsvRepository.guardarEstadisticasDelBacktest(nombreEstra, tf, peticion.modelo(), jsonResultado);
             ConsoleLoader.getInstance().stopClear();
             log.info("Resultados guardados en: {}{}{}", PathConfig.RESULTS_DIR, File.separator, nombreEstra);
             return jsonResultado;
@@ -140,29 +141,24 @@ public class BacktestingService implements ExecuteBacktestUseCase {
         return velasPorSimbolo;
     }
 
-    @SuppressWarnings("java:S107")
-    private String ejecutarMotorBacktest(String rutaEstrategia, String nombreEstrategia, String modelName,
-            String timeframe, Map<String, ColumnasDeVelas> velasPorSimbolo, BigDecimal capitalAsignado,
-            BigDecimal risk, boolean guardarTrades)
-            throws StrategyExecutionException {
-        Map<String, Object> payload = construirPayload(rutaEstrategia, timeframe, velasPorSimbolo, capitalAsignado,
-                risk, nombreEstrategia, modelName, guardarTrades);
-
-        return invocarMotorPythonConRetries(payload);
-    }
-
-    @SuppressWarnings("java:S107")
-    private Map<String, Object> construirPayload(String ruta, String tf, Map<String, ColumnasDeVelas> velas,
-            BigDecimal capitalAsignado, BigDecimal risk, String nombreEstrategia, String modelName,
-            boolean guardarTrades) {
+    private Map<String, Object> construirPayload(String ruta, PeticionBacktest peticion,
+            Map<String, ColumnasDeVelas> velas) {
         Map<String, Object> payload = new HashMap<>();
         payload.put("strategy_path", ruta);
-        payload.put("strategy_name", nombreEstrategia);
-        payload.put("timeframe", tf);
+        payload.put("strategy_name", peticion.estrategia());
+        payload.put("timeframe", peticion.timeframe());
         payload.put("velas", velas);
-        payload.put("capital", capitalAsignado.doubleValue());
-        payload.put("risk_per_trade", risk.doubleValue());
-        payload.put("escribir_trades", guardarTrades);
+        payload.put("capital", peticion.capital().doubleValue());
+        payload.put("risk_per_trade", peticion.riesgo().doubleValue());
+        payload.put("escribir_trades", peticion.guardarTrades());
+        payload.put("fee_rate", peticion.exchange().comision().doubleValue());
+        if (peticion.desde() != null) {
+            payload.put("desde", peticion.desde().toString());
+        }
+        if (peticion.hasta() != null) {
+            payload.put("hasta", peticion.hasta().toString());
+        }
+        String modelName = peticion.modelo();
         if (modelName != null && !modelName.isBlank()) {
             payload.put("model_name", modelName);
         }

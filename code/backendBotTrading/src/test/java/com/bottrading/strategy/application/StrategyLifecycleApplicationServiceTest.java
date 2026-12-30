@@ -29,6 +29,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
+import com.bottrading.shared.domain.ExchangeSimulado;
 import com.bottrading.strategy.application.port.out.InstanciaEstrategiaRepositoryPort;
 import com.bottrading.strategy.domain.EstadoEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
@@ -124,7 +125,7 @@ class StrategyLifecycleApplicationServiceTest {
 
             InstanciaEstrategia result = lifecycleService.crearYActivarEstrategia(
                     "RSISMAStrategy", "modelo", "1h", List.of("BTCUSDT"),
-                    false, 1L, new BigDecimal("0.01"), new BigDecimal("100"), 5L);
+                    false, 1L, new BigDecimal("0.01"), new BigDecimal("100"), 5L, ExchangeSimulado.BIT2ME);
 
             verify(instanciaRepo, times(1)).save(any(InstanciaEstrategia.class));
             verify(accountingService, times(1)).activateStrategy(eq(1L), eq(42L), any(BigDecimal.class));
@@ -139,7 +140,7 @@ class StrategyLifecycleApplicationServiceTest {
 
             InstanciaEstrategia result = lifecycleService.crearYActivarEstrategia(
                     "RSISMAStrategy", "modelo", "1h", List.of("BTCUSDT"),
-                    false, 1L, new BigDecimal("0.01"), new BigDecimal("100"), 5L);
+                    false, 1L, new BigDecimal("0.01"), new BigDecimal("100"), 5L, ExchangeSimulado.BIT2ME);
 
             assertThat(result.getId(), is(42L));
         }
@@ -160,7 +161,7 @@ class StrategyLifecycleApplicationServiceTest {
 
             lifecycleService.iniciarTradeRT(
                     "RSISMAStrategy", "modelo", "1h", List.of("BTCUSDT"),
-                    false, 1L, new BigDecimal("0.01"), new BigDecimal("100"), 5L);
+                    false, 1L, new BigDecimal("0.01"), new BigDecimal("100"), 5L, ExchangeSimulado.BIT2ME);
 
             verify(instanciaRepo, times(1)).save(any(InstanciaEstrategia.class));
             verify(accountingService, times(1)).activateStrategy(anyLong(), anyLong(), any());
@@ -172,7 +173,7 @@ class StrategyLifecycleApplicationServiceTest {
         @DisplayName("✓ El alta va en READ_COMMITTED: ve las estrategias que otra petición acaba de confirmar")
         void creation_runs_in_read_committed() {
             lifecycleService.iniciarTradeRT("S", null, "1h", List.of("BTCUSDT"), false, 1L,
-                    new BigDecimal("0.01"), new BigDecimal("100"), 5L);
+                    new BigDecimal("0.01"), new BigDecimal("100"), 5L, ExchangeSimulado.BIT2ME);
 
             verify(gestor).getTransaction(org.mockito.ArgumentMatchers.argThat(d -> d.getIsolationLevel()
                     == org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED));
@@ -187,7 +188,7 @@ class StrategyLifecycleApplicationServiceTest {
 
             lifecycleService.iniciarTradeRT(
                     "RSISMAStrategy", "modelo", "1h", coins,
-                    false, 1L, new BigDecimal("0.01"), new BigDecimal("100"), 5L);
+                    false, 1L, new BigDecimal("0.01"), new BigDecimal("100"), 5L, ExchangeSimulado.BIT2ME);
 
             verify(runtimeCoordinator, times(1)).ejecutarTradeEnTiempoReal(
                     any(InstanciaEstrategia.class), eq(coins));
@@ -483,7 +484,7 @@ class StrategyLifecycleApplicationServiceTest {
 
             org.junit.jupiter.api.Assertions.assertThrows(com.bottrading.shared.exceptions.ValidationException.class,
                     () -> lifecycleService.iniciarTradeRT("S", "m", "1h", List.of("BTCUSDT"), false, 1L,
-                            new BigDecimal("0.01"), new BigDecimal("100"), 5L));
+                            new BigDecimal("0.01"), new BigDecimal("100"), 5L, ExchangeSimulado.BIT2ME));
 
             // creación y activación van en una sola transacción, que se deshace
             verify(gestor, times(1)).getTransaction(any());
@@ -631,7 +632,7 @@ class StrategyLifecycleApplicationServiceTest {
                     .when(accountingService).activateStrategy(anyLong(), anyLong(), any());
 
             lifecycleService.iniciarTradeRT("S", null, "1h", List.of("BTCUSDT"), false, 1L,
-                    new BigDecimal("0.01"), new BigDecimal("100"), 5L);
+                    new BigDecimal("0.01"), new BigDecimal("100"), 5L, ExchangeSimulado.BIT2ME);
 
             org.mockito.ArgumentCaptor<InstanciaEstrategia> captor =
                     org.mockito.ArgumentCaptor.forClass(InstanciaEstrategia.class);
@@ -730,7 +731,7 @@ class StrategyLifecycleApplicationServiceTest {
                 .validarAlta(any(), any());
         org.junit.jupiter.api.Assertions.assertThrows(com.bottrading.shared.exceptions.ValidationException.class,
                 () -> lifecycleService.iniciarTradeRT("S", null, "1h", List.of("BTCUSDT"), true, 1L,
-                        new BigDecimal("0.01"), new BigDecimal("100"), 5L));
+                        new BigDecimal("0.01"), new BigDecimal("100"), 5L, ExchangeSimulado.BIT2ME));
 
         verify(instanciaRepo, never()).save(any());
         verify(runtimeCoordinator, never()).ejecutarTradeEnTiempoReal(any(), any());
@@ -761,7 +762,7 @@ class StrategyLifecycleApplicationServiceTest {
             doReturn(crearInstanciaTest(42L, EstadoEstrategia.CREADA))
                     .when(accountingService).activateStrategy(anyLong(), anyLong(), any());
             InstanciaEstrategia nueva = lifecycleService.crearYActivarEstrategia("S", "m", "1h", List.of("BTCUSDT"),
-                    false, 1L, new BigDecimal("0.01"), new BigDecimal("100"), 5L);
+                    false, 1L, new BigDecimal("0.01"), new BigDecimal("100"), 5L, ExchangeSimulado.BIT2ME);
             InstanciaEstrategia pausada = crearInstanciaTest(10L, EstadoEstrategia.DETENIDA);
             doReturn(Optional.of(pausada)).when(instanciaRepo).findByIdWithLock(10L);
 

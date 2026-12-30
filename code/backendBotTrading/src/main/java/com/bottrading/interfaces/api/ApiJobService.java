@@ -21,6 +21,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplicat
 import org.springframework.stereotype.Service;
 
 import com.bottrading.backtesting.application.port.in.ExecuteBacktestUseCase;
+import com.bottrading.backtesting.application.port.in.PeticionBacktest;
 import com.bottrading.interfaces.api.ApiControlController.NewBacktest;
 import com.bottrading.interfaces.api.ApiControlController.NewFetch;
 import com.bottrading.interfaces.api.ApiControlController.NewOptimization;
@@ -29,6 +30,8 @@ import com.bottrading.interfaces.api.ApiViews.Job;
 import com.bottrading.interfaces.api.ApiViews.JobState;
 import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
 import com.bottrading.market.domain.Timeframe;
+import com.bottrading.shared.domain.ExchangeSimulado;
+import com.bottrading.shared.domain.FechasBacktest;
 import com.bottrading.training.application.port.in.OptimizeModelUseCase;
 import com.bottrading.training.application.port.in.TrainModelUseCase;
 
@@ -86,9 +89,12 @@ public class ApiJobService {
         ApiControlService.exigirModelos(b.modelo(), b.timeframe(), simbolos);
         BigDecimal capital = Optional.ofNullable(b.capital()).orElse(DEFAULT_CAPITAL);
         exigir(capital.signum() > 0, "capital debe ser mayor que cero");
+        // Antes de encolar: un exchange o unas fechas mal puestas dan 400, no un trabajo fallido.
+        PeticionBacktest peticion = new PeticionBacktest(b.estrategia(), b.modelo(), b.timeframe(), simbolos, capital,
+                b.riesgo(), ExchangeSimulado.de(b.exchange()), FechasBacktest.leer(b.desde()),
+                FechasBacktest.leer(b.hasta()), false, false);
         return encolar("backtest", b.estrategia() + " " + simbolos + " " + b.timeframe(),
-                () -> backtest.ejecutarBacktest(b.estrategia(), b.modelo(), b.timeframe(), simbolos, capital,
-                        b.riesgo(), false, false));
+                () -> backtest.ejecutarBacktest(peticion));
     }
 
     public Job entrenar(NewTraining t) {

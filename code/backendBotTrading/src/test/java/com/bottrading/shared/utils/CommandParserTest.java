@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.LocalDate;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -119,5 +121,27 @@ class CommandParserTest {
         assertTrue(CommandParser.esSimboloValido("1000SATSUSDT"));
         assertTrue(parse("train -model xgboost -tf 1h -coins ../../etc").hasErrorSintaxis());
         assertFalse(parse("train -model xgboost -tf 1h -coins btcusdt").hasErrorSintaxis());
+    }
+
+    @Test
+    @DisplayName("-desde y -hasta leen fechas AAAA-MM-DD")
+    void date_range() {
+        CommandParser p = parse("backtest -strategy Rsi -tf 1h -coins BTCUSDT -desde 2023-01-01 -hasta 2023-01-01");
+        assertFalse(p.hasErrorSintaxis(), p.getMensajeError());
+        assertEquals(LocalDate.of(2023, 1, 1), p.getDesde());
+        assertEquals(LocalDate.of(2023, 1, 1), p.getHasta());
+    }
+
+    @Test
+    @DisplayName("Una fecha mal escrita o un rango al revés es un error de sintaxis")
+    void bad_dates() {
+        for (String mala : new String[] {"01/01/2023", "2023-02-30", "ayer"}) {
+            CommandParser p = parse("backtest -desde " + mala);
+            assertTrue(p.hasErrorSintaxis(), mala);
+            assertTrue(p.getMensajeError().contains("AAAA-MM-DD"), p.getMensajeError());
+        }
+        CommandParser alReves = parse("backtest -desde 2024-01-02 -hasta 2024-01-01");
+        assertTrue(alReves.hasErrorSintaxis());
+        assertTrue(alReves.getMensajeError().contains("posterior"), alReves.getMensajeError());
     }
 }

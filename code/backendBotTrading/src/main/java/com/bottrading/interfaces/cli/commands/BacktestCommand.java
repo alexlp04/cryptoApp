@@ -3,8 +3,10 @@ package com.bottrading.interfaces.cli.commands;
 import java.math.BigDecimal;
 import java.util.stream.Collectors;
 
+import com.bottrading.backtesting.application.port.in.PeticionBacktest;
 import com.bottrading.interfaces.cli.CliCommandContext;
 import com.bottrading.interfaces.cli.CliInputValidator;
+import com.bottrading.shared.domain.ExchangeSimulado;
 import com.bottrading.shared.utils.CommandParser;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
@@ -33,7 +35,8 @@ public final class BacktestCommand implements CliCommand {
         }
 
         if (!CliInputValidator.requireStrategyTimeframeAndCoins(args,
-                "Uso: backtest -strategy <nombre> [-model <nombre>] -tf <timeframe> -coins <coin1> [coin2...]",
+                "Uso: backtest -strategy <nombre> [-model <nombre>] -tf <timeframe> -coins <coin1> [coin2...]"
+                        + " [-exchange bit2me|bitvavo|binance] [-desde AAAA-MM-DD] [-hasta AAAA-MM-DD]",
                 context)) {
             return false;
         }
@@ -41,6 +44,9 @@ public final class BacktestCommand implements CliCommand {
         if (!validarModelo(args, context)) {
             return false;
         }
+
+        // Antes de preguntar nada: un nombre mal escrito no debe aparecer al final.
+        ExchangeSimulado exchange = ExchangeSimulado.de(args.getExchange());
 
         BigDecimal capitalAsignado = CliInputValidator.readPositiveBigDecimal(context, "Capital a asignar: ", "capital");
         if (capitalAsignado == null) {
@@ -63,14 +69,10 @@ public final class BacktestCommand implements CliCommand {
         context.println().accept(modoMsg);
 
         String resultado = context.executeBacktestUseCase().ejecutarBacktest(
-                args.getEstrategia(),
-                args.getModelo(),
-                args.getTimeframe(),
-                args.getCoins(),
-                capitalAsignado,
-                risk,
-                limpiarBacktestsPrevios,
-                guardarTrades);
+                new PeticionBacktest(args.getEstrategia(), args.getModelo(), args.getTimeframe(), args.getCoins(),
+                        capitalAsignado, risk, exchange, args.getDesde(), args.getHasta(),
+                        limpiarBacktestsPrevios, guardarTrades));
+        InformeCartera.imprimir(resultado, context.println());
         avisarSinProbar(resultado, context);
         context.println().accept("Backtest finalizado. Resultados guardados en CSV.");
         return true;

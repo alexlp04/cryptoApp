@@ -223,6 +223,9 @@ fetch -tf 1h -coins BTCUSDT ETHUSDT -d 365 --detect-gaps
 # Ejecutar backtest clasico
 backtest -strategy StressTestStrategy -tf 1h -coins BTCUSDT
 
+# Varias monedas con un solo capital, con la comision de Bitvavo y entre dos fechas
+backtest -strategy BreakoutStrategy -tf 12h -coins BTCUSDT ETHUSDT SOLUSDT -exchange bitvavo -desde 2021-01-01 -hasta 2024-12-31
+
 # Entrenar un modelo
 train -model lightgbm -tf 1h -coins BTCUSDT -strategy StressTestStrategy -d 365
 

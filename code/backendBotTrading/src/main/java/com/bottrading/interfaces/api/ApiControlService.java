@@ -12,6 +12,7 @@ import com.bottrading.interfaces.api.ApiControlController.NewUser;
 import com.bottrading.interfaces.api.ApiControlController.NewWallet;
 import com.bottrading.interfaces.api.ApiViews.Strategy;
 import com.bottrading.market.domain.Timeframe;
+import com.bottrading.shared.domain.ExchangeSimulado;
 import com.bottrading.shared.exceptions.ValidationException;
 import com.bottrading.shared.utils.CommandParser;
 import com.bottrading.shared.utils.PathConfig;
@@ -63,12 +64,13 @@ public class ApiControlService {
         exigirRiesgo(s.riesgo());
         List<String> simbolos = simbolos(s.simbolos());
         exigirModelos(s.modelo(), s.timeframe(), simbolos);
+        ExchangeSimulado exchange = ExchangeSimulado.de(s.exchange());
         exigir(s.walletId() != null, "walletId es obligatorio");
         Wallet wallet = walletRepo.findById(s.walletId())
                 .orElseThrow(() -> new ValidationException("no existe la wallet " + s.walletId()));
 
         Long id = lifecycle.iniciarTradeRT(s.estrategia(), s.modelo(), s.timeframe(), simbolos, false, wallet.getId(),
-                s.riesgo(), s.capital(), wallet.getUsuarioId());
+                s.riesgo(), s.capital(), wallet.getUsuarioId(), exchange);
         return ver(id);
     }
 

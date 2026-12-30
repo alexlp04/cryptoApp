@@ -26,6 +26,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -46,11 +47,13 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import com.bottrading.backtesting.application.port.in.ExecuteBacktestUseCase;
+import com.bottrading.backtesting.application.port.in.PeticionBacktest;
 import com.bottrading.interfaces.api.ApiControlController.NewFetch;
 import com.bottrading.interfaces.api.ApiControlController.NewTraining;
 import com.bottrading.interfaces.api.ApiViews.Job;
 import com.bottrading.interfaces.api.ApiViews.JobState;
 import com.bottrading.interfaces.api.ApiViews.Strategy;
+import com.bottrading.shared.domain.ExchangeSimulado;
 import com.bottrading.shared.exceptions.DataFetchException;
 import com.bottrading.shared.exceptions.EnvironmentConfigException;
 import com.bottrading.shared.exceptions.ExchangeException;
@@ -112,7 +115,7 @@ class ApiControlControllerTest {
 
     private static Strategy vista(String estado) {
         return new Strategy(7L, "BreakoutStrategy", null, estado, "12h", List.of("BTCUSDT"), null, null, null, null, null,
-                false, 9L, 3L, 0);
+                false, 9L, 3L, 0, "bit2me");
     }
 
     static List<Arguments> fallos() {
@@ -195,7 +198,7 @@ class ApiControlControllerTest {
     @Test
     @DisplayName("Lanzar: siempre en papel y a nombre del dueño de la wallet")
     void launches_as_the_wallet_owner() throws Exception {
-        when(lifecycle.iniciarTradeRT(any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any()))
+        when(lifecycle.iniciarTradeRT(any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), any()))
                 .thenReturn(7L);
         when(queries.strategy(7L)).thenReturn(Optional.of(vista("ACTIVA")));
 
@@ -203,7 +206,28 @@ class ApiControlControllerTest {
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value(7));
 
         verify(lifecycle).iniciarTradeRT(eq("BreakoutStrategy"), isNull(), eq("12h"), eq(List.of("BTCUSDT")), eq(false),
-                eq(3L), eq(new BigDecimal("0.02")), eq(new BigDecimal("1000")), eq(9L));
+                eq(3L), eq(new BigDecimal("0.02")), eq(new BigDecimal("1000")), eq(9L),
+                eq(ExchangeSimulado.BIT2ME));
+    }
+
+    @Test
+    @DisplayName("Lanzar con exchange lo pasa a la estrategia, y uno desconocido da 400 con los válidos")
+    void launches_with_the_chosen_exchange() throws Exception {
+        when(queries.strategy(7L)).thenReturn(Optional.of(vista("ACTIVA")));
+        when(lifecycle.iniciarTradeRT(any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), any()))
+                .thenReturn(7L);
+        String pedido = LANZAR.formatted("BreakoutStrategy", "12h", "BTCUSDT", 3, "0.02");
+
+        enviar("/strategies", CONTROL, pedido.replace("}", ",\"exchange\":\"bitvavo\"}"))
+                .andExpect(status().isCreated());
+        verify(lifecycle).iniciarTradeRT(any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
+                eq(ExchangeSimulado.BITVAVO));
+
+        enviar("/strategies", CONTROL, pedido.replace("}", ",\"exchange\":\"kraken\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("Exchange desconocido: kraken (usa bit2me, bitvavo, binance)"));
+        verify(lifecycle, times(1)).iniciarTradeRT(any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
+                any());
     }
 
     @ParameterizedTest
@@ -292,15 +316,15 @@ class ApiControlControllerTest {
     @Test
     @DisplayName("Un backtest se encola, responde al momento y deja su resultado consultable con el token de lectura")
     void runs_a_job() throws Exception {
-        when(backtest.ejecutarBacktest(any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean()))
+        when(backtest.ejecutarBacktest(any()))
                 .thenReturn("{\"total_trades\":3}");
         enviar("/jobs/backtest", CONTROL, """
                 {"estrategia":"BreakoutStrategy","timeframe":"12h","simbolos":["btcusdt"],"riesgo":0.02}""")
                 .andExpect(status().isAccepted()).andExpect(jsonPath("$.id").value(1));
         Job job = esperar(1);
         assertEquals(JobState.TERMINADO, job.estado());
-        verify(backtest).ejecutarBacktest("BreakoutStrategy", null, "12h", List.of("BTCUSDT"), new BigDecimal("10000"),
-                new BigDecimal("0.02"), false, false);
+        verify(backtest).ejecutarBacktest(new PeticionBacktest("BreakoutStrategy", null, "12h", List.of("BTCUSDT"),
+                new BigDecimal("10000"), new BigDecimal("0.02"), ExchangeSimulado.BIT2ME, null, null, false, false));
         mvc(CONTROL).perform(get("/api/v1/jobs/1").header("Authorization", "Bearer " + LECTURA))
                 .andExpect(jsonPath("$.resultado").value("{\"total_trades\":3}"));
     }
@@ -388,12 +412,38 @@ class ApiControlControllerTest {
         verify(fetch, times(1)).fetchIncremental(any(), any(), anyInt(), anyLong());
     }
 
+    @Test
+    @DisplayName("El exchange y las fechas llegan al caso de uso; nulos son bit2me y sin límite")
+    void passes_exchange_and_dates_to_the_backtest() throws Exception {
+        when(backtest.ejecutarBacktest(any())).thenReturn("{\"cartera\":{\"anual_pct\":null}}");
+        enviar("/jobs/backtest", CONTROL, """
+                {"estrategia":"BreakoutStrategy","timeframe":"12h","simbolos":["BTCUSDT"],"riesgo":0.02,
+                 "exchange":"bitvavo","desde":"2023-01-01","hasta":"2024-12-31"}""").andExpect(status().isAccepted());
+        esperar(1);
+        verify(backtest).ejecutarBacktest(new PeticionBacktest("BreakoutStrategy", null, "12h", List.of("BTCUSDT"),
+                new BigDecimal("10000"), new BigDecimal("0.02"), ExchangeSimulado.BITVAVO, LocalDate.of(2023, 1, 1),
+                LocalDate.of(2024, 12, 31), false, false));
+        mvc(CONTROL).perform(get("/api/v1/jobs/1").header("Authorization", "Bearer " + LECTURA))
+                .andExpect(jsonPath("$.resultado").value("{\"cartera\":{\"anual_pct\":null}}"));
+
+        enviar("/jobs/backtest", CONTROL, """
+                {"estrategia":"BreakoutStrategy","timeframe":"12h","simbolos":["BTCUSDT"],"riesgo":0.02,
+                 "exchange":null,"desde":null,"hasta":null}""").andExpect(status().isAccepted());
+        esperar(2);
+        verify(backtest).ejecutarBacktest(new PeticionBacktest("BreakoutStrategy", null, "12h", List.of("BTCUSDT"),
+                new BigDecimal("10000"), new BigDecimal("0.02"), ExchangeSimulado.BIT2ME, null, null, false, false));
+    }
+
     @ParameterizedTest(name = "{0} {1}")
     @CsvSource(delimiter = '|', textBlock = """
             fetch    | {"simbolos":["BTCUSDT"],"timeframe":"1h","dias":99999}
             fetch    | {"simbolos":["../x"],"timeframe":"1h"}
             backtest | {"estrategia":"NoExiste","timeframe":"1h","simbolos":["BTCUSDT"],"riesgo":0.02}
             backtest | {"estrategia":"BreakoutStrategy","timeframe":"1h","simbolos":["BTCUSDT"],"riesgo":0.5}
+            backtest | {"estrategia":"BreakoutStrategy","timeframe":"1h","simbolos":["BTCUSDT"],"riesgo":0.02,"desde":"01/01/2023"}
+            backtest | {"estrategia":"BreakoutStrategy","timeframe":"1h","simbolos":["BTCUSDT"],"riesgo":0.02,"hasta":"2023-02-30"}
+            backtest | {"estrategia":"BreakoutStrategy","timeframe":"1h","simbolos":["BTCUSDT"],"riesgo":0.02,"desde":"2024-01-02","hasta":"2024-01-01"}
+            backtest | {"estrategia":"BreakoutStrategy","timeframe":"1h","simbolos":["BTCUSDT"],"riesgo":0.02,"exchange":"kraken"}
             train    | {"modelo":"../x","estrategia":"BreakoutStrategy","timeframe":"1h","simbolo":"BTCUSDT"}
             train    | {"modelo":"svm","estrategia":"BreakoutStrategy","timeframe":"1h"}
             optimize | {"modelo":"svm","estrategia":"BreakoutStrategy","timeframe":"1h","simbolo":"BTCUSDT","pruebas":0}

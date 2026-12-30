@@ -75,11 +75,11 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (816 tests)
+mvn test          # JUnit + H2 (852 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 664 tests
+pytest code/scripts/tests -q   # 685 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
 
@@ -250,20 +250,28 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
 - Tamaño: `unidades = equity × risk_per_trade / (entrada − stop)`, con tope del 25 % del equity por posición
   y sin superar el capital reservado (spot, sin apalancamiento). `equity` = reservado + comprometido.
 - Riesgo abierto total (`riesgo_abierto`, en **dinero**) ≤ 6 % del equity; si una compra lo supera se rechaza.
-- Costes: 0,05 % de slippage en órdenes a mercado y stops, 0,1 % de comisión por lado; el objetivo es una orden
-  límite (sin slippage). El PnL es neto de ambos.
+- Costes: 0,05 % de slippage en órdenes a mercado y stops, y la comisión por lado del exchange simulado; el objetivo es una
+  orden límite (sin slippage, misma comisión). El PnL es neto de ambos, y el riesgo por operación no los incluye.
+- Las tarifas viven solo en `ExchangeSimulado` (Java): `bit2me` 0,60 % (por defecto), `bitvavo` 0,25 %, `binance` 0,10 %. Cada
+  estrategia guarda la suya (`exchange_simulado`) y al backtest se le manda como `fee_rate`; entrenar, optimizar y el banco usan
+  `DEFAULT_FEE_RATE` (Python), que debe ser la de por defecto. Una estrategia real no la usa: paga la de su exchange.
 - Stop y objetivo se ejecutan con el rango de la vela (`low`/`high`), no solo con el cierre; si una vela toca los dos
   gana el stop. En vivo los vigila el motor Python en cada mensaje del stream (`PositionTracker`) y emite un `SELL`
   con `reason` `STOP` u `TARGET`. Java le pasa las posiciones abiertas (`open_positions`) y la
   hora del último stop u objetivo de cada moneda (`last_stops`) al (re)arrancar.
   El stop salta también por un pico nuevo del `high`/`low` entre dos mensajes (sale al precio del stop); el objetivo, solo con
   el precio actual. En real los picos no se miran.
+- Backtest de cartera (`run_portfolio`): las monedas se simulan juntas, con un solo capital y el mismo límite de riesgo que en vivo. En cada
+  instante van primero los stops y objetivos de todas y después las decisiones al cierre, en el orden en que se piden las monedas (en vivo depende
+  de qué mensaje llega antes). `run_backtest` y `run_backtest_with_predictions` son la cartera de una moneda: hay un solo bucle, `_simulate`.
+  La respuesta trae `cartera` (por año y frente a comprar y mantener) y `stats`, lo que aporta cada moneda. `desde`/`hasta` recortan después
+  de calcular los indicadores.
 - La estrategia se evalúa solo al cierre de la vela. `trade` no tiene `-signal`; la columna `signal_mode` queda sin uso para
   poder volver a la versión anterior.
 - No puede haber dos veces sin terminar la misma estrategia, modelo y temporalidad en una wallet con alguna moneda en común. Se
   comprueba en el alta, en `READ_COMMITTED` y tras bloquear la wallet; no añadas ahí `@Lock` sobre otras instancias. Un `stop` o
   `term` durante el arranque deja la estrategia sin proceso.
-- Tras un stop o un objetivo no se vuelve a entrar en esa misma vela: `stopped` en `_simulate` (backtest) y
+- Tras un stop o un objetivo no se vuelve a entrar en esa misma vela: `stopped_i` en `_EstadoMoneda` (backtest) y
   `PositionTracker.actions` (los dos motores RT), también si la salida se detecta al reconectar, la hizo el exchange o la app se
   reinició en esa vela. En la siguiente sí. Una compra rechazada o anulada se vuelve a valorar al cerrar la vela siguiente.
 - `posicion.motivo_cierre` (`MotivoCierre`: SIGNAL, STOP, TARGET, TERMINATED, CANCELLED; nulo en las anteriores a la V19). En real se

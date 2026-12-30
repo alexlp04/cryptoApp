@@ -20,7 +20,9 @@ import static org.mockito.Mockito.when;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -35,12 +37,15 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
+import com.bottrading.backtesting.application.port.in.PeticionBacktest;
 import com.bottrading.backtesting.application.port.out.BacktestPersistencePort;
 import com.bottrading.backtesting.infrastructure.StatsCsvRepository;
 import com.bottrading.market.application.port.out.VelaRepositoryPort;
+import com.bottrading.shared.domain.ExchangeSimulado;
 import com.bottrading.market.application.port.out.VelaRepositoryPort.ColumnasDeVelas;
 import com.bottrading.shared.exceptions.DataFetchException;
 import com.bottrading.shared.exceptions.StrategyExecutionException;
+import com.bottrading.shared.exceptions.ValidationException;
 import com.bottrading.shared.utils.ConsoleLoader;
 import com.bottrading.shared.utils.PathConfig;
 import com.bottrading.trading.infrastructure.bridge.PythonBridgeExecutionException;
@@ -48,6 +53,9 @@ import com.bottrading.trading.infrastructure.bridge.PythonBridgeFacade;
 import com.bottrading.trading.infrastructure.bridge.PythonBridgeRequest;
 import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessagePackCodec;
 import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessageType;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -85,6 +93,12 @@ class BacktestingServiceTest {
             new double[0], new double[0], new double[0]);
 
     // ─── Helpers ─────────────────────────────────────────────────────────────
+    private static PeticionBacktest peticion(String estrategia, String modelo, String tf, List<String> coins,
+            BigDecimal capital, BigDecimal riesgo, boolean limpiar, boolean guardarTrades) {
+        return new PeticionBacktest(estrategia, modelo, tf, coins, capital, riesgo, ExchangeSimulado.BIT2ME, null,
+                null, limpiar, guardarTrades);
+    }
+
     private ColumnasDeVelas crearVelaTest(String symbol) {
         return new ColumnasDeVelas(new long[] { 1704067200000L }, new double[] { 40000 }, new double[] { 40500 },
                 new double[] { 39500 }, new double[] { 40200 }, new double[] { 100 });
@@ -135,8 +149,8 @@ class BacktestingServiceTest {
                         .thenReturn(FAKE_STRATEGY_PATH);
                 doReturn(FAKE_JSON_RESULTADO).when(pythonBridgeFacade).execute(any());
 
-                backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME,
-                        List.of("BTCUSDT"), CAPITAL, RISK, true, false);
+                backtestingService.ejecutarBacktest(peticion(ESTRATEGIA, null, TIMEFRAME,
+                        List.of("BTCUSDT"), CAPITAL, RISK, true, false));
 
                 verify(backtestPersistencePort, times(1))
                         .limpiarResultadosPrevios(ESTRATEGIA);
@@ -158,8 +172,8 @@ class BacktestingServiceTest {
                         .thenReturn(FAKE_STRATEGY_PATH);
                 doReturn(FAKE_JSON_RESULTADO).when(pythonBridgeFacade).execute(any());
 
-                backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME,
-                        List.of("BTCUSDT"), CAPITAL, RISK, false, false);
+                backtestingService.ejecutarBacktest(peticion(ESTRATEGIA, null, TIMEFRAME,
+                        List.of("BTCUSDT"), CAPITAL, RISK, false, false));
 
                 verify(backtestPersistencePort, never())
                         .limpiarResultadosPrevios(anyString());
@@ -182,8 +196,8 @@ class BacktestingServiceTest {
                         .thenReturn(FAKE_STRATEGY_PATH);
                 doReturn(FAKE_JSON_RESULTADO).when(pythonBridgeFacade).execute(any());
 
-                backtestingService.ejecutarBacktest(otraEstrategia, null, TIMEFRAME,
-                        List.of("BTCUSDT"), CAPITAL, RISK, true, false);
+                backtestingService.ejecutarBacktest(peticion(otraEstrategia, null, TIMEFRAME,
+                        List.of("BTCUSDT"), CAPITAL, RISK, true, false));
 
                 verify(backtestPersistencePort).limpiarResultadosPrevios(otraEstrategia);
             }
@@ -206,8 +220,8 @@ class BacktestingServiceTest {
                 consoleStatic.when(ConsoleLoader::getInstance).thenReturn(consoleMock);
                 pathStatic.when(() -> PathConfig.getValidStrategyPath(ESTRATEGIA)).thenReturn(FAKE_STRATEGY_PATH);
 
-                assertThrows(DataFetchException.class, () -> backtestingService.ejecutarBacktest(
-                        ESTRATEGIA, null, TIMEFRAME, Collections.emptyList(), CAPITAL, RISK, true, false));
+                assertThrows(DataFetchException.class, () -> backtestingService.ejecutarBacktest(peticion(
+                        ESTRATEGIA, null, TIMEFRAME, Collections.emptyList(), CAPITAL, RISK, true, false)));
 
                 verify(pythonBridgeFacade, never()).execute(any());
                 verify(backtestPersistencePort, never()).limpiarResultadosPrevios(anyString());
@@ -226,8 +240,8 @@ class BacktestingServiceTest {
                 consoleStatic.when(ConsoleLoader::getInstance).thenReturn(consoleMock);
                 pathStatic.when(() -> PathConfig.getValidStrategyPath(ESTRATEGIA)).thenReturn(FAKE_STRATEGY_PATH);
 
-                assertThrows(DataFetchException.class, () -> backtestingService.ejecutarBacktest(
-                        ESTRATEGIA, null, TIMEFRAME, List.of("BTCUSDT"), CAPITAL, RISK, true, false));
+                assertThrows(DataFetchException.class, () -> backtestingService.ejecutarBacktest(peticion(
+                        ESTRATEGIA, null, TIMEFRAME, List.of("BTCUSDT"), CAPITAL, RISK, true, false)));
 
                 verify(backtestPersistencePort, never()).limpiarResultadosPrevios(anyString());
                 verify(pythonBridgeFacade, never()).execute(any());
@@ -240,8 +254,8 @@ class BacktestingServiceTest {
             try (MockedStatic<PathConfig> pathStatic = mockStatic(PathConfig.class)) {
                 pathStatic.when(() -> PathConfig.getValidStrategyPath("..")).thenThrow(new IllegalArgumentException("nombre inválido"));
 
-                assertThrows(IllegalArgumentException.class, () -> backtestingService.ejecutarBacktest(
-                        "..", null, TIMEFRAME, List.of("BTCUSDT"), CAPITAL, RISK, true, false));
+                assertThrows(IllegalArgumentException.class, () -> backtestingService.ejecutarBacktest(peticion(
+                        "..", null, TIMEFRAME, List.of("BTCUSDT"), CAPITAL, RISK, true, false)));
 
                 verify(backtestPersistencePort, never()).limpiarResultadosPrevios(anyString());
             }
@@ -263,8 +277,8 @@ class BacktestingServiceTest {
                         .thenReturn(FAKE_STRATEGY_PATH);
                 doReturn(FAKE_JSON_RESULTADO).when(pythonBridgeFacade).execute(any());
 
-                backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME,
-                        coins, CAPITAL, RISK, false, false);
+                backtestingService.ejecutarBacktest(peticion(ESTRATEGIA, null, TIMEFRAME,
+                        coins, CAPITAL, RISK, false, false));
 
                 verify(velaRepository, times(3))
                         .cargarColumnas(anyString(), eq(TIMEFRAME));
@@ -288,8 +302,8 @@ class BacktestingServiceTest {
                         .thenReturn(FAKE_STRATEGY_PATH);
                 doReturn(FAKE_JSON_RESULTADO).when(pythonBridgeFacade).execute(any());
 
-                backtestingService.ejecutarBacktest(ESTRATEGIA, null, tf,
-                        List.of(symbol), CAPITAL, RISK, false, false);
+                backtestingService.ejecutarBacktest(peticion(ESTRATEGIA, null, tf,
+                        List.of(symbol), CAPITAL, RISK, false, false));
 
                 verify(velaRepository)
                         .cargarColumnas(symbol, tf);
@@ -313,8 +327,8 @@ class BacktestingServiceTest {
                         .thenReturn(FAKE_STRATEGY_PATH);
                 doReturn(FAKE_JSON_RESULTADO).when(pythonBridgeFacade).execute(any());
 
-                backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME,
-                        List.of("BTCUSDT", "ETHUSDT"), CAPITAL, RISK, false, false);
+                backtestingService.ejecutarBacktest(peticion(ESTRATEGIA, null, TIMEFRAME,
+                        List.of("BTCUSDT", "ETHUSDT"), CAPITAL, RISK, false, false));
 
                 verify(pythonBridgeFacade, times(1)).execute(any());
             }
@@ -343,8 +357,8 @@ class BacktestingServiceTest {
                         .thenReturn(FAKE_STRATEGY_PATH);
                 doReturn(FAKE_JSON_RESULTADO).when(pythonBridgeFacade).execute(any());
 
-                backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME,
-                        List.of("BTCUSDT"), CAPITAL, RISK, false, false);
+                backtestingService.ejecutarBacktest(peticion(ESTRATEGIA, null, TIMEFRAME,
+                        List.of("BTCUSDT"), CAPITAL, RISK, false, false));
 
                 verify(pythonBridgeFacade, times(1))
                         .execute(any(PythonBridgeRequest.class));
@@ -368,8 +382,8 @@ class BacktestingServiceTest {
                         .when(pythonBridgeFacade).execute(any());
 
                 assertThrows(StrategyExecutionException.class, () ->
-                        backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME,
-                                List.of("BTCUSDT"), CAPITAL, RISK, false, false));
+                        backtestingService.ejecutarBacktest(peticion(ESTRATEGIA, null, TIMEFRAME,
+                                List.of("BTCUSDT"), CAPITAL, RISK, false, false)));
             }
         }
 
@@ -390,8 +404,8 @@ class BacktestingServiceTest {
                         .when(pythonBridgeFacade).execute(any());
 
                 assertThrows(StrategyExecutionException.class, () ->
-                        backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME,
-                                List.of("BTCUSDT"), CAPITAL, RISK, false, false));
+                        backtestingService.ejecutarBacktest(peticion(ESTRATEGIA, null, TIMEFRAME,
+                                List.of("BTCUSDT"), CAPITAL, RISK, false, false)));
             }
         }
 
@@ -410,8 +424,8 @@ class BacktestingServiceTest {
                         .thenReturn(FAKE_STRATEGY_PATH);
                 doReturn(null).when(pythonBridgeFacade).execute(any());
 
-                assertThrows(StrategyExecutionException.class, () -> backtestingService.ejecutarBacktest(
-                        ESTRATEGIA, null, TIMEFRAME, List.of("BTCUSDT"), CAPITAL, RISK, false, false));
+                assertThrows(StrategyExecutionException.class, () -> backtestingService.ejecutarBacktest(peticion(
+                        ESTRATEGIA, null, TIMEFRAME, List.of("BTCUSDT"), CAPITAL, RISK, false, false)));
 
                 verify(statsCsvRepository, never())
                         .guardarEstadisticasDelBacktest(anyString(), anyString(), any(), anyString());
@@ -441,8 +455,8 @@ class BacktestingServiceTest {
                         .thenReturn(FAKE_STRATEGY_PATH);
                 doReturn(FAKE_JSON_RESULTADO).when(pythonBridgeFacade).execute(any());
 
-                backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME,
-                        List.of("BTCUSDT"), CAPITAL, RISK, false, false);
+                backtestingService.ejecutarBacktest(peticion(ESTRATEGIA, null, TIMEFRAME,
+                        List.of("BTCUSDT"), CAPITAL, RISK, false, false));
 
                 verify(statsCsvRepository, times(1))
                         .guardarEstadisticasDelBacktest(ESTRATEGIA, TIMEFRAME, null, FAKE_JSON_RESULTADO);
@@ -464,8 +478,8 @@ class BacktestingServiceTest {
                         .thenReturn(FAKE_STRATEGY_PATH);
                 doReturn(FAKE_JSON_RESULTADO).when(pythonBridgeFacade).execute(any());
 
-                backtestingService.ejecutarBacktest(ESTRATEGIA, MODEL_NAME, TIMEFRAME,
-                        List.of("BTCUSDT"), CAPITAL, RISK, false, false);
+                backtestingService.ejecutarBacktest(peticion(ESTRATEGIA, MODEL_NAME, TIMEFRAME,
+                        List.of("BTCUSDT"), CAPITAL, RISK, false, false));
 
                 verify(statsCsvRepository, times(1))
                         .guardarEstadisticasDelBacktest(ESTRATEGIA, TIMEFRAME, MODEL_NAME, FAKE_JSON_RESULTADO);
@@ -487,8 +501,8 @@ class BacktestingServiceTest {
                         .thenReturn(FAKE_STRATEGY_PATH);
                 doReturn("").when(pythonBridgeFacade).execute(any());
 
-                assertThrows(StrategyExecutionException.class, () -> backtestingService.ejecutarBacktest(
-                        ESTRATEGIA, null, TIMEFRAME, List.of("BTCUSDT"), CAPITAL, RISK, false, false));
+                assertThrows(StrategyExecutionException.class, () -> backtestingService.ejecutarBacktest(peticion(
+                        ESTRATEGIA, null, TIMEFRAME, List.of("BTCUSDT"), CAPITAL, RISK, false, false)));
 
                 verify(statsCsvRepository, never())
                         .guardarEstadisticasDelBacktest(anyString(), anyString(), any(), anyString());
@@ -512,8 +526,8 @@ class BacktestingServiceTest {
                         .thenReturn(FAKE_STRATEGY_PATH);
                 doReturn(FAKE_JSON_RESULTADO).when(pythonBridgeFacade).execute(any());
 
-                backtestingService.ejecutarBacktest(estrategia, null, tf,
-                        List.of("ETHUSDT"), CAPITAL, RISK, false, false);
+                backtestingService.ejecutarBacktest(peticion(estrategia, null, tf,
+                        List.of("ETHUSDT"), CAPITAL, RISK, false, false));
 
                 verify(statsCsvRepository)
                         .guardarEstadisticasDelBacktest(estrategia, tf, null, FAKE_JSON_RESULTADO);
@@ -545,8 +559,8 @@ class BacktestingServiceTest {
                         .thenReturn(FAKE_STRATEGY_PATH);
                 doReturn(FAKE_JSON_RESULTADO).when(pythonBridgeFacade).execute(any());
 
-                backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME,
-                        List.of("BTCUSDT", "ETHUSDT"), CAPITAL, RISK, false, false);
+                backtestingService.ejecutarBacktest(peticion(ESTRATEGIA, null, TIMEFRAME,
+                        List.of("BTCUSDT", "ETHUSDT"), CAPITAL, RISK, false, false));
 
                 verify(velaRepository).cargarColumnas("BTCUSDT", TIMEFRAME);
                 verify(velaRepository).cargarColumnas("ETHUSDT", TIMEFRAME);
@@ -569,8 +583,8 @@ class BacktestingServiceTest {
                         .thenReturn(FAKE_STRATEGY_PATH);
                 doReturn(FAKE_JSON_RESULTADO).when(pythonBridgeFacade).execute(any());
 
-                backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME,
-                        coins, CAPITAL, RISK, false, false);
+                backtestingService.ejecutarBacktest(peticion(ESTRATEGIA, null, TIMEFRAME,
+                        coins, CAPITAL, RISK, false, false));
 
                 verify(pythonBridgeFacade, times(1)).execute(any());
             }
@@ -593,8 +607,8 @@ class BacktestingServiceTest {
                         .thenReturn(FAKE_STRATEGY_PATH);
                 doReturn(FAKE_JSON_RESULTADO).when(pythonBridgeFacade).execute(any());
 
-                backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME,
-                        List.of("BTCUSDT", "UNKNOWNUSDT"), CAPITAL, RISK, false, false);
+                backtestingService.ejecutarBacktest(peticion(ESTRATEGIA, null, TIMEFRAME,
+                        List.of("BTCUSDT", "UNKNOWNUSDT"), CAPITAL, RISK, false, false));
 
                 verify(pythonBridgeFacade, times(1)).execute(any());
             }
@@ -636,8 +650,8 @@ class BacktestingServiceTest {
                 pathStatic.when(() -> PathConfig.getValidStrategyPath(ESTRATEGIA)).thenReturn(FAKE_STRATEGY_PATH);
                 doReturn(respuesta).when(pythonBridgeFacade).execute(any());
 
-                return backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME, coins, CAPITAL, RISK,
-                        false, false);
+                return backtestingService.ejecutarBacktest(peticion(ESTRATEGIA, null, TIMEFRAME, coins, CAPITAL, RISK,
+                        false, false));
             }
         }
 
@@ -683,12 +697,89 @@ class BacktestingServiceTest {
                 pathStatic.when(() -> PathConfig.getValidStrategyPath(ESTRATEGIA)).thenReturn(FAKE_STRATEGY_PATH);
 
                 StrategyExecutionException e = assertThrows(StrategyExecutionException.class,
-                        () -> backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME, List.of("BTCUSDT"),
-                                CAPITAL, RISK, false, false));
+                        () -> backtestingService.ejecutarBacktest(peticion(ESTRATEGIA, null, TIMEFRAME, List.of("BTCUSDT"),
+                                CAPITAL, RISK, false, false)));
 
                 assertThat(e.getMessage(), is("Backtest falló: Backtest engine error: falta la columna rsi"));
                 verifyNoInteractions(statsCsvRepository);
             }
+        }
+    }
+
+    @Nested
+    @DisplayName("Backtest de cartera: payload y respuesta")
+    class CarteraTests {
+
+        private final Map<String, Object> enviado = new HashMap<>();
+
+        /** Ejecuta con un motor falso que apunta el payload recibido y contesta con {@code respuesta}. */
+        private String ejecutar(ExchangeSimulado exchange, LocalDate desde, LocalDate hasta,
+                Map<String, Object> respuesta) throws Exception {
+            when(velaRepository.cargarColumnas(anyString(), anyString())).thenReturn(crearVelaTest("BTCUSDT"));
+            ByteArrayOutputStream salida = new ByteArrayOutputStream();
+            IpcMessagePackCodec.writeEnvelope(salida, IpcMessageType.BACKTEST_REQUEST, respuesta);
+            when(pythonBridgeFacade.execute(any())).thenAnswer(llamada -> {
+                PythonBridgeRequest<String> peticion = llamada.getArgument(0);
+                ByteArrayOutputStream entrada = new ByteArrayOutputStream();
+                peticion.stdinWriter().accept(entrada);
+                Map<?, ?> payload = (Map<?, ?>) IpcMessagePackCodec
+                        .readEnvelope(new ByteArrayInputStream(entrada.toByteArray())).get("payload");
+                payload.forEach((clave, valor) -> enviado.put((String) clave, valor));
+                return peticion.stdoutReader().apply(new ByteArrayInputStream(salida.toByteArray()));
+            });
+            ConsoleLoader consoleMock = mock(ConsoleLoader.class);
+            try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
+                 MockedStatic<PathConfig> pathStatic = mockStatic(PathConfig.class)) {
+                consoleStatic.when(ConsoleLoader::getInstance).thenReturn(consoleMock);
+                pathStatic.when(() -> PathConfig.getValidStrategyPath(ESTRATEGIA)).thenReturn(FAKE_STRATEGY_PATH);
+                return backtestingService.ejecutarBacktest(new PeticionBacktest(ESTRATEGIA, null, TIMEFRAME,
+                        List.of("BTCUSDT"), CAPITAL, RISK, exchange, desde, hasta, false, false));
+            }
+        }
+
+        @Test
+        @DisplayName("El payload lleva la comisión del exchange y las fechas")
+        void payload_con_comision_y_fechas() throws Exception {
+            ejecutar(ExchangeSimulado.BITVAVO, LocalDate.of(2023, 1, 1), LocalDate.of(2024, 12, 31),
+                    Map.of("stats", List.of(Map.of("symbol", "BTCUSDT"))));
+
+            assertThat(enviado.get("fee_rate"), is(0.0025));
+            assertThat(enviado.get("desde"), is("2023-01-01"));
+            assertThat(enviado.get("hasta"), is("2024-12-31"));
+        }
+
+        @Test
+        @DisplayName("Sin fechas no van las claves")
+        void payload_sin_fechas() throws Exception {
+            ejecutar(ExchangeSimulado.BIT2ME, null, null, Map.of("stats", List.of(Map.of("symbol", "BTCUSDT"))));
+
+            assertThat(enviado.get("fee_rate"), is(0.006));
+            assertThat(enviado.containsKey("desde"), is(false));
+            assertThat(enviado.containsKey("hasta"), is(false));
+        }
+
+        @Test
+        @DisplayName("La cartera se devuelve entera, también los valores nulos")
+        void la_cartera_no_pierde_los_nulos() throws Exception {
+            Map<String, Object> cartera = new HashMap<>();
+            cartera.put("anual_pct", null);
+            cartera.put("comision", 0.006);
+
+            String json = ejecutar(ExchangeSimulado.BIT2ME, null, null,
+                    Map.of("stats", List.of(Map.of("symbol", "BTCUSDT")), "cartera", cartera));
+
+            JsonObject devuelta = JsonParser.parseString(json).getAsJsonObject().getAsJsonObject("cartera");
+            assertThat(devuelta.has("anual_pct"), is(true));
+            assertThat(devuelta.get("anual_pct").isJsonNull(), is(true));
+        }
+
+        @Test
+        @DisplayName("Una fecha inicial posterior a la final se rechaza antes de cargar velas")
+        void desde_posterior_a_hasta() {
+            assertThrows(ValidationException.class,
+                    () -> ejecutar(ExchangeSimulado.BIT2ME, LocalDate.of(2024, 1, 2), LocalDate.of(2024, 1, 1), Map.of()));
+
+            verifyNoInteractions(velaRepository, pythonBridgeFacade);
         }
     }
 }

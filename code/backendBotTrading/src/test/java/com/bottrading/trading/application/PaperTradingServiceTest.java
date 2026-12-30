@@ -39,6 +39,7 @@ import org.mockito.quality.Strictness;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
+import com.bottrading.shared.domain.ExchangeSimulado;
 import com.bottrading.shared.exceptions.DataFetchException;
 import com.bottrading.shared.exceptions.ValidationException;
 import com.bottrading.strategy.domain.EstadoEstrategia;
@@ -96,6 +97,7 @@ class PaperTradingServiceTest {
         inst.setCapitalReservado(capitalReservado);
         inst.setCapitalComprometido(BigDecimal.ZERO);
         inst.setRiesgoAbierto(BigDecimal.ZERO);
+        inst.setExchangeSimulado(ExchangeSimulado.BINANCE); // los importes esperados de estos tests son con 0,10 %
         return inst;
     }
 
@@ -860,6 +862,75 @@ class PaperTradingServiceTest {
 
             verify(accountingService, never()).closeTrade(any(), any(), any(), any(), any(), any());
             assertThat(corto.isAbierta(), is(true));
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Comisión del exchange elegido y límite de riesgo abierto
+    // ─────────────────────────────────────────────────────────────────────────
+    @Nested
+    @DisplayName("Comisión por exchange y riesgo abierto")
+    class ExchangeTests {
+
+        /** Una unidad comprada a 100 y vendida a 110 (menos el slippage, 109.945). */
+        private Posicion cerrarCon(ExchangeSimulado exchange, boolean liquidando) {
+            InstanciaEstrategia inst = crearInstanciaActivaTest(new BigDecimal("500"));
+            inst.setExchangeSimulado(exchange);
+            Posicion pos = crearPosicionAbiertaTest(inst);
+            pos.setPrecioEntrada(new BigDecimal("100"));
+            pos.setUnidades(BigDecimal.ONE);
+            when(instanciaRepo.findById(10L)).thenReturn(Optional.of(inst));
+            when(instanciaRepo.findByIdWithLock(10L)).thenReturn(Optional.of(inst));
+            when(posicionRepo.findByInstanciaAndAbiertaTrue(inst)).thenReturn(List.of(pos));
+            when(posicionRepo.findByInstanciaAndSimboloAndAbiertaTrue(any(), eq("BTCUSDT"))).thenReturn(Optional.of(pos));
+            if (liquidando) {
+                when(marketData.precioActual("BTCUSDT")).thenReturn(new BigDecimal("110"));
+                paperTradingService.liquidar(10L);
+            } else {
+                SignalDTO venta = crearSignalSELL();
+                venta.setPrice(new BigDecimal("110"));
+                paperTradingService.onSignal(10L, venta);
+            }
+            return pos;
+        }
+
+        @ParameterizedTest
+        @CsvSource({
+            "BIT2ME, false, 1.25967",
+            "BITVAVO, false, 0.5248625",
+            "BIT2ME, true, 1.25967",
+            "BITVAVO, true, 0.5248625",
+        })
+        @DisplayName("✓ Cada estrategia paga la comisión de su exchange, también al liquidar")
+        void charges_the_fee_of_its_exchange(ExchangeSimulado exchange, boolean liquidando, BigDecimal comision) {
+            assertEquals(0, cerrarCon(exchange, liquidando).getComisiones().compareTo(comision));
+        }
+
+        @Test
+        @DisplayName("✓ Cinco compras seguidas con riesgo 2 % y stop al 10 %: entran tres y se rechazan dos")
+        void five_buys_open_three() {
+            List<String> monedas = List.of("BTCUSDT", "ETHUSDT", "SOLUSDT", "ADAUSDT", "XRPUSDT");
+            InstanciaEstrategia inst = crearInstanciaActivaTest(new BigDecimal("1000"));
+            inst.setSimbolos(monedas);
+            inst.setRiskPerTrade(new BigDecimal("0.02"));
+            when(instanciaRepo.findByIdWithLock(10L)).thenReturn(Optional.of(inst));
+            org.mockito.Mockito.doAnswer(inv -> {
+                BigDecimal nocional = inv.getArgument(1);
+                inst.setCapitalReservado(inst.getCapitalReservado().subtract(nocional));
+                inst.setCapitalComprometido(inst.getCapitalComprometido().add(nocional));
+                inst.setRiesgoAbierto(inst.getRiesgoAbierto().add(inv.getArgument(2)));
+                return null;
+            }).when(accountingService).commitCapital(anyLong(), any(), any(), any());
+
+            for (String moneda : monedas) {
+                SignalDTO compra = crearSignalBUY();
+                compra.setSymbol(moneda);
+                compra.setPrice(new BigDecimal("100"));
+                compra.setStopLoss(new BigDecimal("90"));
+                paperTradingService.onSignal(10L, compra);
+            }
+
+            verify(posicionRepo, times(3)).save(any(Posicion.class));
         }
     }
 }

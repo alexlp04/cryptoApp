@@ -64,7 +64,7 @@ class RiskRulesTest {
         assertEquals(0, ExecutionCosts.precioVenta(d("100"), false).compareTo(d("99.95")));
         assertEquals(0, ExecutionCosts.precioVenta(d("100"), true).compareTo(d("100")));
         // 2 unidades: 0,001 * 2 * (100,05 + 99,95) = 0,4
-        assertEquals(0, ExecutionCosts.comision(d("2"), d("100.05"), d("99.95")).compareTo(d("0.4")));
+        assertEquals(0, ExecutionCosts.comision(d("0.001"), d("2"), d("100.05"), d("99.95")).compareTo(d("0.4")));
     }
 
     @Test

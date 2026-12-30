@@ -142,7 +142,7 @@ estrategias de todos los usuarios de la instalación.
 |---|---|
 | `/api/v1/health` | `{"status":"UP"}` o 503 `DOWN` (sin token) |
 | `/api/v1/status` | estado, estrategias ACTIVAS y por qué es DOWN: sin proceso, monedas sin datos (5 min) o sin arrancar |
-| `/api/v1/strategies` | estrategias: estado, capital, riesgo abierto, nº de posiciones abiertas |
+| `/api/v1/strategies` | estrategias: estado, exchange simulado, capital, riesgo abierto, nº de posiciones abiertas |
 | `/api/v1/strategies/{id}/positions?state=open\|closed&limit=100` | posiciones con lado, stop, objetivo, PnL y comisiones |
 | `/api/v1/strategies/{id}/pnl` | resultado neto, ganadas/perdidas, comisiones y serie acumulada para la curva |
 | `/api/v1/strategies/{id}/ledger?limit=100` | movimientos contables |
@@ -150,16 +150,19 @@ estrategias de todos los usuarios de la instalación.
 | `/api/v1/external` | datos externos: último valor de cada serie, cuántos titulares hay (sin su texto) y el error de cada fuente |
 
 | `POST /api/v1/wallets` | crea una wallet de papel: `{"usuario","nombre","saldo"}` |
-| `POST /api/v1/strategies` | lanza una estrategia en papel: `{"estrategia","modelo"?,"timeframe","simbolos","walletId","capital","riesgo"}` |
+| `POST /api/v1/strategies` | lanza una estrategia en papel: `{"estrategia","modelo"?,"timeframe","simbolos","walletId","capital","riesgo","exchange"?}` |
 | `POST /api/v1/strategies/{id}/stop` \| `/start` | la pausa o la reanuda |
 | `POST /api/v1/strategies/{id}/terminate` | la termina y devuelve los fondos; cierra sus posiciones a mercado (503 sin cambiar nada si Binance no da el precio); no se puede deshacer |
 | `POST /api/v1/users` | crea un usuario: `{"nombre","password"}` (12 caracteres o más) |
 | `POST /api/v1/jobs/fetch` | baja las velas que falten: `{"simbolos","timeframe","dias"?}` |
-| `POST /api/v1/jobs/backtest` | `{"estrategia","modelo"?,"timeframe","simbolos","capital"?,"riesgo"}` |
+| `POST /api/v1/jobs/backtest` | prueba las monedas juntas, con un solo capital: `{"estrategia","modelo"?,"timeframe","simbolos","capital"?,"riesgo","exchange"?,"desde"?,"hasta"?}` |
 | `POST /api/v1/jobs/train` | `{"modelo","estrategia","timeframe","simbolo","dias"?,"hiperparametros"?}` |
 | `POST /api/v1/jobs/optimize` | `{"modelo","estrategia","timeframe","simbolo","dias"?,"pruebas"?}` |
 | `GET /api/v1/jobs` \| `/jobs/{id}` \| `POST /jobs/{id}/cancel` | estado y resultado de los trabajos, y cancelar uno |
 | `GET /api/v1/catalog` | estrategias disponibles y modelos entrenados |
+
+`exchange` es la comisión que se simula en cada compra o venta: `bit2me` (0,60 %, si no se dice otra), `bitvavo` (0,25 %) o `binance`
+(0,10 %). `desde` y `hasta` son días AAAA-MM-DD, los dos incluidos.
 
 Los trabajos (`jobs`) responden al momento con su id y van de uno en uno, para no quitarle la máquina a las estrategias en
 marcha. La lista vive en memoria: se vacía al reiniciar la app, y un trabajo a medias se pierde. Entrenar en la Pi vale para
