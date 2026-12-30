@@ -165,6 +165,10 @@ public class FetchService implements FetchMarketDataUseCase {
             velaRepo.deleteBySymbolAndIntervalAndOpenTimeGreaterThanEqual(symbol, interval, deletionAnchor);
         }
 
+        if (fromTimestamp != null) {
+            fromTimestamp = inicioSinHueco(symbol, interval, fromTimestamp);
+        }
+
         callPythonAndSave(symbol, interval, fromTimestamp);
     }
 
@@ -179,19 +183,35 @@ public class FetchService implements FetchMarketDataUseCase {
 
     /**
      * Modo gap fill: activa descarga desde el inicio de un hueco detectado.
-     * Nota: el downloader actual opera desde fromTimestamp hasta "now".
+     * Si el historial acaba antes del hueco, se rellena desde la última vela guardada.
      */
     @Override
     public void fillGapRange(String symbol, String interval, long fromTimestamp, long toTimestamp) {
+        if (toTimestamp < fromTimestamp) {
+            return; // un rango vacío se queda vacío: adelantar el inicio lo convertiría en una descarga
+        }
+        long desde = inicioSinHueco(symbol, interval, fromTimestamp);
         LocalDateTime from = LocalDateTime.ofEpochSecond(
-                fromTimestamp / 1000L,
-                (int) ((fromTimestamp % 1000L) * 1_000_000),
+                desde / 1000L,
+                (int) ((desde % 1000L) * 1_000_000),
                 ZoneOffset.UTC);
         LocalDateTime to = LocalDateTime.ofEpochSecond(
                 toTimestamp / 1000L,
                 (int) ((toTimestamp % 1000L) * 1_000_000),
                 ZoneOffset.UTC);
         fetchRange(symbol, interval, from, to);
+    }
+
+    /**
+     * Desde dónde descargar para no dejar un hueco: la última vela guardada antes de {@code desde} si entre las
+     * dos faltan velas; si no, o si no hay ninguna anterior, {@code desde}.
+     */
+    private long inicioSinHueco(String symbol, String interval, long desde) {
+        Long anterior = velaRepo.findMaxOpenTimeBySymbolAndIntervalAndOpenTimeBetween(symbol, interval, 0L, desde - 1);
+        if (anterior != null && anterior < desde - getIntervalMillis(interval)) {
+            return anterior;
+        }
+        return desde;
     }
 
     /**
