@@ -230,7 +230,7 @@ def main() -> None:
             "skipped_symbols": skipped_symbols,
         })
 
-    except Exception as e:  # noqa: BLE001 - frontera del engine: todo fallo se reporta por IPC
+    except Exception as e:  # frontera del engine: todo fallo se reporta por IPC
         error_msg = f"Backtest engine error: {e}"
         logger.exception(error_msg)  # la traza, al log; a Java solo el motivo
         write_error("ERROR", error_msg)
