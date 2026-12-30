@@ -17,9 +17,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -43,6 +46,8 @@ import com.bottrading.shared.utils.PathConfig;
 import com.bottrading.trading.infrastructure.bridge.PythonBridgeExecutionException;
 import com.bottrading.trading.infrastructure.bridge.PythonBridgeFacade;
 import com.bottrading.trading.infrastructure.bridge.PythonBridgeRequest;
+import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessagePackCodec;
+import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessageType;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -656,6 +661,34 @@ class BacktestingServiceTest {
             assertThat(e.getMessage(), is("No se ha podido probar ninguna moneda por falta de datos o de modelo: "
                     + "BTCUSDT, SOLUSDT"));
             verifyNoInteractions(statsCsvRepository);
+        }
+
+        @Test
+        @DisplayName("✓ El motivo que da el motor al fallar llega tal cual, aunque salga con código 1")
+        void el_error_del_motor_llega_con_su_motivo() throws Exception {
+            when(velaRepository.cargarColumnas(anyString(), anyString())).thenReturn(crearVelaTest("BTCUSDT"));
+            ByteArrayOutputStream respuesta = new ByteArrayOutputStream();
+            IpcMessagePackCodec.writeEnvelope(respuesta, IpcMessageType.ERROR,
+                    Map.of("status", "error", "message", "Backtest engine error: falta la columna rsi"));
+            when(pythonBridgeFacade.execute(any())).thenAnswer(llamada -> {
+                PythonBridgeRequest<String> peticion = llamada.getArgument(0);
+                // Con esto a true el puente tira la respuesta al ver que el motor sale con código 1.
+                assertThat(peticion.failOnNonZeroExit(), is(false));
+                return peticion.stdoutReader().apply(new ByteArrayInputStream(respuesta.toByteArray()));
+            });
+            ConsoleLoader consoleMock = mock(ConsoleLoader.class);
+            try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
+                 MockedStatic<PathConfig> pathStatic = mockStatic(PathConfig.class)) {
+                consoleStatic.when(ConsoleLoader::getInstance).thenReturn(consoleMock);
+                pathStatic.when(() -> PathConfig.getValidStrategyPath(ESTRATEGIA)).thenReturn(FAKE_STRATEGY_PATH);
+
+                StrategyExecutionException e = assertThrows(StrategyExecutionException.class,
+                        () -> backtestingService.ejecutarBacktest(ESTRATEGIA, null, TIMEFRAME, List.of("BTCUSDT"),
+                                CAPITAL, RISK, false, false));
+
+                assertThat(e.getMessage(), is("Backtest falló: Backtest engine error: falta la columna rsi"));
+                verifyNoInteractions(statsCsvRepository);
+            }
         }
     }
 }

@@ -1,5 +1,4 @@
 import sys
-import traceback
 
 import numpy as np
 import pandas as pd
@@ -233,8 +232,8 @@ def main() -> None:
         })
 
     except Exception as e:  # noqa: BLE001 - frontera del engine: todo fallo se reporta por IPC
-        error_msg = f"Backtest engine error: {e}\n{traceback.format_exc()}"
-        logger.error(error_msg)
+        error_msg = f"Backtest engine error: {e}"
+        logger.exception(error_msg)  # la traza, al log; a Java solo el motivo
         write_error("ERROR", error_msg)
         sys.exit(1)
 

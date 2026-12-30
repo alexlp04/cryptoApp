@@ -86,7 +86,7 @@ public class BacktestingService implements ExecuteBacktestUseCase {
                 capitalAsignado, risk, guardarTrades);
 
         if (jsonResultado != null && !jsonResultado.isEmpty()) {
-            jsonResultado = anotarSinProbar(jsonResultado, coins, velasPorSimbolo.keySet());
+            jsonResultado = revisarResultado(jsonResultado, coins, velasPorSimbolo.keySet());
             statsCsvRepository.guardarEstadisticasDelBacktest(nombreEstra, tf, modelName, jsonResultado);
             ConsoleLoader.getInstance().stopClear();
             log.info("Resultados guardados en: {}{}{}", PathConfig.RESULTS_DIR, File.separator, nombreEstra);
@@ -97,11 +97,14 @@ public class BacktestingService implements ExecuteBacktestUseCase {
     }
 
     /**
-     * Añade a skipped_symbols las monedas sin velas, que no llegan al motor. Si no se ha probado ninguna, el backtest
-     * falla en vez de acabar en un "success" vacío.
+     * El error del motor es un fallo, no un resultado. A skipped_symbols se añaden las monedas sin velas, que no llegan
+     * al motor; si no se ha probado ninguna, el backtest falla en vez de acabar en un "success" vacío.
      */
-    private String anotarSinProbar(String json, List<String> coins, Set<String> conVelas) {
+    private String revisarResultado(String json, List<String> coins, Set<String> conVelas) {
         JsonObject resultado = JsonParser.parseString(json).getAsJsonObject();
+        if (resultado.has("status") && "error".equals(resultado.get("status").getAsString())) {
+            throw new StrategyExecutionException("Backtest falló: " + resultado.get("message").getAsString());
+        }
         JsonArray sinProbar = resultado.has("skipped_symbols") ? resultado.getAsJsonArray("skipped_symbols")
                 : new JsonArray();
         List<String> sinVelas = coins.stream().filter(c -> !conVelas.contains(c)).distinct().toList();
@@ -182,6 +185,8 @@ public class BacktestingService implements ExecuteBacktestUseCase {
                     // Un backtest fallido es determinista (estrategia, modelo, datos): reintentarlo solo
                     // repite el trabajo y duplicaría los trades que el motor añade al CSV.
                     .maxRetries(1)
+                    // El motor explica sus fallos en la respuesta y sale con 1: hay que leerla.
+                    .failOnNonZeroExit(false)
                     .stdinWriter(os -> escribirEnvelopeBacktest(os, payload))
                     .stdoutReader(this::parseResponseWithFallback)
                     .onStderrLine(line -> log.info("PY [backtest]: {}", line))

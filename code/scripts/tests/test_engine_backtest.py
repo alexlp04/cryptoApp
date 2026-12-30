@@ -256,3 +256,17 @@ def test_el_csv_de_trades_solo_guarda_el_ultimo_backtest(monkeypatch, tmp_path):
 
     backtest(_NoTrades())
     assert not csv.exists()  # antes: seguían las del backtest anterior
+
+
+def test_el_error_que_recibe_java_no_lleva_la_traza(monkeypatch, caplog):
+    errores: list = []
+    monkeypatch.setattr(engine_backtest, "read_request_payload", lambda: {"timeframe": "1h"})
+    monkeypatch.setattr(engine_backtest, "write_error", lambda t, msg: errores.append(msg))
+    monkeypatch.setattr(engine_backtest.logger, "propagate", True)
+
+    with pytest.raises(SystemExit) as salida:
+        engine_backtest.main()
+
+    assert salida.value.code == 1
+    assert "Traceback" not in errores[0] and "\n" not in errores[0]
+    assert "Traceback" in caplog.text  # la traza va al log
