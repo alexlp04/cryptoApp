@@ -32,7 +32,6 @@ import numpy as np
 import pandas as pd
 from backtest_report import equity_metrics, informe_cartera
 from external_features import DatosExternos, filas_sin_dato
-from model_loader import NEUTRAL
 from risk_management import (
     exceeds_open_risk,
     position_size,
@@ -545,7 +544,7 @@ def run_backtest(
 # =============================================================================
 
 def moneda_con_predicciones(
-    strategy, symbol: str, df: pd.DataFrame, predictions: np.ndarray, hold_on_neutral: bool = False,
+    strategy, symbol: str, df: pd.DataFrame, predictions: np.ndarray,
 ) -> Moneda:
     """Moneda con las señales de un modelo (ver run_backtest_with_predictions).
 
@@ -566,18 +565,15 @@ def moneda_con_predicciones(
     preds = np.asarray(predictions).astype(int)
     sin_dato = filas_sin_dato(strategy, df)
     if sin_dato is not None:  # should_close sigue: es el stop y el objetivo de la estrategia, no una predicción
-        preds = np.where(sin_dato, NEUTRAL, preds)
-    # NEUTRAL (la banda neutra de una sigmoide) no entra ni cierra, como en engine_ai_rt.
-    long_exit = (lambda i: preds[i] == -1) if hold_on_neutral else (lambda i: preds[i] not in (1, NEUTRAL))
-    short_exit = (lambda i: preds[i] == 1) if hold_on_neutral else (lambda i: preds[i] not in (-1, NEUTRAL))
+        preds = np.where(sin_dato, 0, preds)
     moneda = Moneda(
         symbol, df,
         entry_signal=lambda i, row: preds[i] == 1,
-        exit_signal=lambda i, row, entry: bool(long_exit(i) or strategy.should_close(row(), entry)),
+        exit_signal=lambda i, row, entry: bool(preds[i] == -1 or strategy.should_close(row(), entry)),
     )
     if getattr(strategy, "allow_short", False):
         moneda.short_entry_signal = lambda i, row: preds[i] == -1
-        moneda.short_exit_signal = lambda i, row, entry: bool(short_exit(i))
+        moneda.short_exit_signal = lambda i, row, entry: bool(preds[i] == 1)
     if sin_dato is not None:
         moneda.velas_sin_externos = int(sin_dato.sum())
     return moneda
@@ -591,7 +587,6 @@ def run_backtest_with_predictions(
     fee_rate: float = DEFAULT_FEE_RATE,
     slippage: float = DEFAULT_SLIPPAGE,
     execution: str = "market",
-    hold_on_neutral: bool = False,
     on_trade: Callable[[str, float, int, float | None, float | None], None] | None = None,
 ) -> dict[str, Any]:
     """
@@ -601,10 +596,8 @@ def run_backtest_with_predictions(
     A diferencia de run_backtest:
       - NO llama strategy.populate_indicators (df ya tiene los indicadores).
       - NO escribe trades a CSV.
-      - Usa predictions[i] == 1 (etiqueta original) como señal de compra.
-      - Cierra posición si predictions[i] no es 1 ni NEUTRAL, O si strategy.should_close() es True.
-        Con hold_on_neutral (modelos de 3 clases) la predicción neutral no cierra: solo -1, como en el motor RT
-        con IA (engine_ai_rt: BUY con 1, SELL con -1, sin acción con 0). Los cortos son el espejo.
+      - predictions son señales de model_loader.senales_del_modelo: 1 compra, -1 vende, 0 no hace nada.
+      - Cierra el largo con -1 o si strategy.should_close() es True. Los cortos son el espejo.
 
     Parámetros
     ----------
@@ -612,8 +605,7 @@ def run_backtest_with_predictions(
     df       : DataFrame con columnas timestamp, close, y todos los indicadores.
                Debe estar ordenado por timestamp. NO debe llamarse populate_indicators
                sobre él antes de pasarlo aquí.
-    predictions : array de etiquetas en el espacio original (−1, 0, 1),
-                  con len(predictions) == len(df).
+    predictions : array de señales (1, -1, 0), con len(predictions) == len(df).
     symbol   : ticker (para el informe de stats).
 
     Devuelve
@@ -624,7 +616,7 @@ def run_backtest_with_predictions(
     if df is None or df.empty:
         return _generate_empty_stats(symbol, strategy)
 
-    moneda = moneda_con_predicciones(strategy, symbol, df, predictions, hold_on_neutral)
+    moneda = moneda_con_predicciones(strategy, symbol, df, predictions)
     # la de una sola moneda no lleva el símbolo en on_trade
     registrar = (lambda _symbol, *trade: on_trade(*trade)) if on_trade else None
     cartera = _simulate(strategy, [moneda], fee_rate, slippage, execution, registrar)

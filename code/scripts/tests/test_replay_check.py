@@ -158,24 +158,35 @@ def test_el_motor_con_ia_hace_las_mismas_operaciones_que_el_backtest_con_predicc
     assert not r["only_backtest"] and not r["only_rt"]
 
 
-def test_la_prediccion_neutral_no_cierra_en_el_backtest_igual_que_en_vivo(monkeypatch):
-    import backtest_engine
+class _ModeloDudoso:
+    """2 clases: sube o baja según el momento; con movimientos pequeños no llega al umbral del motor en vivo."""
+    classes_ = (0, 1)
+    feature_cols = ("mom",)
 
-    llamadas = []
-    original = backtest_engine.run_backtest_with_predictions
-    monkeypatch.setattr(backtest_engine, "run_backtest_with_predictions",
-                        lambda *a, **k: llamadas.append(k["hold_on_neutral"]) or original(*a, **k))
+    def predict(self, x):
+        return (x[:, 0] > 0).astype(int)
 
-    replay_vs_backtest(_EstrategiaIA, _velas_ia(), window=100, candles=100, ai_model=(_ModeloMomento(), None))
+    def predict_proba(self, x):
+        seguridad = np.where(np.abs(x[:, 0]) > 0.006, 0.9, 0.51)
+        sube = np.where(self.predict(x) == 1, seguridad, 1 - seguridad)
+        return np.column_stack([1 - sube, sube])
 
-    assert llamadas == [True]
+
+def test_un_modelo_binario_que_duda_opera_igual_en_el_backtest_y_en_vivo():
+    r = replay_vs_backtest(_EstrategiaIA, _velas_ia(), window=100, candles=250, ai_model=(_ModeloDudoso(), [0, 1]))
+
+    assert r["backtest"] >= 6, "el escenario debe operar para que la comparación valga"
+    assert not r["only_backtest"] and not r["only_rt"]
 
 
-def test_con_la_regla_antigua_el_backtest_diverge_del_motor_con_ia(monkeypatch):
+def test_la_comparacion_detecta_un_backtest_que_decide_sin_umbral(monkeypatch):
     import engine_backtest
 
-    monkeypatch.setattr(engine_backtest, "_holds_on_neutral", lambda *a: False)  # cerraba con cualquier no-1
+    def sin_umbral(model, model_type, x, label_classes):
+        return np.where(model.predict(x) == 1, 1, -1), None
 
-    r = replay_vs_backtest(_EstrategiaIA, _velas_ia(), window=100, candles=250, ai_model=(_ModeloMomento(), None))
+    monkeypatch.setattr(engine_backtest, "senales_del_modelo", sin_umbral)
+
+    r = replay_vs_backtest(_EstrategiaIA, _velas_ia(), window=100, candles=250, ai_model=(_ModeloDudoso(), [0, 1]))
 
     assert r["only_backtest"] or r["only_rt"]

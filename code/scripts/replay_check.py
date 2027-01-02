@@ -163,14 +163,14 @@ def _backtest_events(strategy_bt, df: pd.DataFrame, timeframe: str, ai_model=Non
 
     if ai_model is not None:
         from backtest_engine import run_backtest_with_predictions
-        from engine_backtest import _generar_predicciones, _holds_on_neutral
+        from engine_backtest import _generar_predicciones
 
         model, label_classes = ai_model
         enriched = (datos or DatosExternos()).enriquecer(
             strategy_bt, df.copy(), symbol, timeframe).reset_index(drop=True)
         preds = _generar_predicciones(model, "ml_standard", strategy_bt, enriched, label_classes)
         run_backtest_with_predictions(strategy_bt, enriched, preds, symbol, fee_rate=0.0, slippage=0.0,
-                                      hold_on_neutral=_holds_on_neutral(model, label_classes), on_trade=on_trade)
+                                      on_trade=on_trade)
         return events
 
     import csv

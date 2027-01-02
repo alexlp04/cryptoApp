@@ -91,6 +91,28 @@ def _trained_strategy(model: Any, path: str) -> str | None:
     return None
 
 
+def _comprobar_moneda_y_temporalidad(model: Any, path: str, symbol: str, timeframe: str) -> None:
+    """Rechaza un modelo entrenado para otra moneda o temporalidad (un nombre libre no lo dice)."""
+    procedencia: dict = {}
+    metadata_path = os.path.splitext(path)[0] + ".metadata.json"
+    if os.path.exists(metadata_path):
+        with open(metadata_path, encoding="utf-8") as f:
+            procedencia = json.load(f).get("provenance", {})
+    symbol_entrenado = getattr(model, "trained_symbol", None) or procedencia.get("symbol")
+    timeframe_entrenado = getattr(model, "trained_timeframe", None) or procedencia.get("timeframe")
+
+    otra_moneda = symbol_entrenado and symbol_entrenado != symbol
+    otra_temporalidad = timeframe_entrenado and timeframe_entrenado != timeframe
+    if otra_moneda or otra_temporalidad:
+        raise ValueError(
+            f"El modelo {os.path.basename(path)} se entrenó para {symbol_entrenado or symbol} en "
+            f"{timeframe_entrenado or timeframe}, no para {symbol} en {timeframe}."
+        )
+    if not symbol_entrenado or not timeframe_entrenado:
+        logger.warning("El modelo %s no dice para qué moneda y temporalidad se entrenó; se acepta.",
+                       os.path.basename(path))
+
+
 def _attach_training_metadata(model: Any, path: str) -> None:
     """Expone warmup_candles y train_end_ts también en los .keras (viven en su .metadata.json)."""
     metadata_path = os.path.splitext(path)[0] + ".metadata.json"
@@ -147,9 +169,13 @@ def load_model(
             f"El modelo {os.path.basename(path)} se entrenó con '{trained_with}' "
             f"pero el motor usa '{strategy_name}': las features no coinciden."
         )
+    _comprobar_moneda_y_temporalidad(loaded[0], path, symbol, timeframe)
     return loaded
 
 
+#: Probabilidad mínima de la clase predicha para operar con un modelo binario de scikit-learn.
+#: shortcut: umbral único para todos los modelos; si hace falta uno por modelo, guardarlo en su metadata.
+BINARY_MIN_PROB = 0.52
 #: Marca de "ni compra ni vende" para la sigmoide binaria (banda entre los dos umbrales).
 NEUTRAL = -99
 #: Probabilidades de la sigmoide a partir de las cuales el modelo binario decide comprar o vender.
@@ -173,3 +199,50 @@ def decode_deep_learning(raw: np.ndarray, label_classes: list[int] | None) -> np
     prob = raw.reshape(-1)
     return np.where(prob >= SIGMOID_BUY_PROB, 1, np.where(prob <= SIGMOID_SELL_PROB, 0, NEUTRAL)).astype(int)
 
+
+def senales_del_modelo(
+    model: Any, model_type: str, x: np.ndarray, label_classes: list[int] | None,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """(señales, probabilidades o None). Señal por fila: 1 compra, -1 vende (o corto), 0 no hace nada.
+
+    La usan el backtest y el motor RT: así los dos deciden igual.
+    """
+    if model_type == "deep_learning":
+        raw = np.asarray(model.predict(x, verbose=0))
+        clases = decode_deep_learning(raw, label_classes)
+        if label_classes is not None:
+            tres_clases = -1 in label_classes
+        else:
+            tres_clases = raw.ndim == 2 and raw.shape[1] > 2
+        senales = np.where(clases == NEUTRAL, 0, clases)
+        if not tres_clases:
+            senales = np.where(clases == 0, -1, senales)
+        return senales.astype(int), raw
+
+    def a_originales(codificadas) -> np.ndarray:
+        # El modelo se entrena con etiquetas codificadas (LabelEncoder).
+        codificadas = np.asarray(codificadas).astype(int)
+        return codificadas if label_classes is None else np.asarray(label_classes, dtype=int)[codificadas]
+
+    clases = a_originales(model.predict(x))
+    clases_modelo = a_originales(getattr(model, "classes_", [])).tolist()
+    # Mandan las del modelo: puede no haber visto alguna de las que conoce el codificador.
+    clases_originales = clases_modelo or list(label_classes or [])
+    try:
+        probabilidades = np.asarray(model.predict_proba(x))
+    except AttributeError:  # SVM final: se guarda sin predict_proba, así que decide sin umbral
+        probabilidades = None
+
+    columnas = 0 if probabilidades is None else probabilidades.shape[1]
+    if -1 in clases_originales or len(clases_originales) > 2 or columnas > 2:
+        return np.where(np.isin(clases, (1, -1)), clases, 0), probabilidades
+
+    compra = clases == 1
+    venta = clases == 0
+    if probabilidades is not None:
+        claves = clases_modelo if len(clases_modelo) == columnas else list(range(columnas))
+        prob_por_clase = {clave: probabilidades[:, i].astype(float) for i, clave in enumerate(claves)}
+        sin_probabilidad = np.zeros(len(clases))
+        compra &= prob_por_clase.get(1, sin_probabilidad) >= BINARY_MIN_PROB
+        venta &= prob_por_clase.get(0, sin_probabilidad) >= BINARY_MIN_PROB
+    return np.where(compra, 1, np.where(venta, -1, 0)), probabilidades

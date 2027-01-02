@@ -100,20 +100,34 @@ def test_entrena_guarda_modelo_firmado_y_describe_su_procedencia(entrenar, monke
     assert {"trained_at", "git_sha", "data_from_ts", "data_to_ts", "metrics"} <= meta["provenance"].keys()
 
 
-def test_la_simulacion_de_test_no_cierra_con_la_prediccion_neutral(entrenar, monkeypatch):
-    """Con 3 clases, en vivo el 0 no hace nada: la simulación que se enseña debe seguir la misma regla (#180)."""
+def test_el_pkl_dice_para_que_moneda_y_temporalidad_se_entreno(entrenar, monkeypatch, tmp_path):
+    _referencia(monkeypatch, 0.0)
+    salida = entrenar(_payload())["body"]
+
+    modelo = joblib.load(tmp_path / "models" / salida["model_saved_at"])
+    assert (modelo.trained_symbol, modelo.trained_timeframe) == ("BTCUSDT", "1h")
+
+
+def test_la_simulacion_de_test_recibe_las_senales_del_motor_en_vivo(entrenar, monkeypatch):
+    """La simulación que se enseña sigue la misma regla que el motor en vivo (#194)."""
     original = engine_train.run_backtest_with_predictions
-    reglas = []
+    marcas, simuladas = [], []
 
-    def espia(*args, **kwargs):
-        reglas.append(kwargs.get("hold_on_neutral"))
-        return original(*args, **kwargs)
+    def senales(model, model_type, x, label_classes):
+        marcas.append((model_type, label_classes))
+        return np.full(len(x), 7), None
 
+    def espia(strategy, df, predicciones, *args, **kwargs):
+        simuladas.append(set(predicciones.tolist()))
+        return original(strategy, df, predicciones, *args, **kwargs)
+
+    monkeypatch.setattr(engine_train, "senales_del_modelo", senales)
     monkeypatch.setattr(engine_train, "run_backtest_with_predictions", espia)
 
     entrenar(_payload())
 
-    assert reglas == [True]
+    assert marcas == [("ml_standard", [-1, 0, 1])]
+    assert simuladas == [{7}]
 
 
 def test_la_ultima_fila_de_train_se_descarta_para_no_tocar_el_test(entrenar):
