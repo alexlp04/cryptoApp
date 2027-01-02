@@ -63,7 +63,7 @@ public class ApiControlService {
         exigirTimeframe(s.timeframe());
         exigirRiesgo(s.riesgo());
         List<String> simbolos = simbolos(s.simbolos());
-        exigirModelos(s.modelo(), s.timeframe(), simbolos);
+        exigirModelos(s.modelo(), s.estrategia(), s.timeframe(), simbolos);
         ExchangeSimulado exchange = ExchangeSimulado.de(s.exchange());
         exigir(s.walletId() != null, "walletId es obligatorio");
         Wallet wallet = walletRepo.findById(s.walletId())
@@ -116,10 +116,14 @@ public class ApiControlService {
                 "riesgo debe estar entre 0 (exclusivo) y 0.10");
     }
 
-    static void exigirModelos(String modelo, String timeframe, List<String> simbolos) {
+    static void exigirModelos(String modelo, String estrategia, String timeframe, List<String> simbolos) {
+        if (modelo == null) {
+            return;
+        }
         for (String simbolo : simbolos) {
-            exigir(modelo == null || PathConfig.existeModelo(modelo, timeframe, simbolo),
-                    "no existe el modelo " + modelo + " para " + simbolo + " en " + timeframe);
+            PathConfig.motivoParaNoUsarModelo(modelo, estrategia, timeframe, simbolo).ifPresent(motivo -> {
+                throw new ValidationException(motivo);
+            });
         }
     }
 

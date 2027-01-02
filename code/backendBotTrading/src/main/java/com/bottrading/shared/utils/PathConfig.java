@@ -23,7 +23,13 @@ import java.util.List;
 import java.util.Optional;
 
 import com.bottrading.shared.exceptions.FileOperationException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.MissingNode;
 
+import lombok.extern.slf4j.Slf4j;
+
+@Slf4j
 public final class PathConfig {
 
     private PathConfig() {
@@ -127,35 +133,87 @@ public final class PathConfig {
     }
 
     /**
-     * Localiza el fichero de un modelo entrenado siguiendo el mismo orden de precedencia
-     * que usa {@code engine_ai_rt.load_model} en Python:
-     * 1) nombre libre, 2) formato estándar {modelo}_{timeframe}_{symbol},
-     * 3) variante con sufijo de estrategia.
+     * Localiza el fichero de un modelo entrenado en el mismo orden que {@code load_model} en model_loader.py:
+     * 1) {modelo}_{timeframe}_{symbol}_{estrategia}, si se da la estrategia, 2) nombre libre,
+     * 3) {modelo}_{timeframe}_{symbol}, 4) variantes con sufijo de estrategia.
      */
-    private static Optional<String> findModelPath(String nombreModelo, String timeframe, String symbol) {
-        Path modelDir = Paths.get(MODELS_DIR);
-
-        // 1. Buscar por nombre libre (usuario ha renombrado el archivo)
-        // 2. Buscar con formato estándar {modelo}_{timeframe}_{symbol}
-        String baseName = String.format("%s_%s_%s", nombreModelo, timeframe, symbol);
-        for (String name : new String[]{nombreModelo, baseName}) {
+    private static Optional<Path> findModelPath(Path carpeta, String modelo, String estrategia, String timeframe,
+            String symbol) {
+        String baseName = String.format("%s_%s_%s", modelo, timeframe, symbol);
+        List<String> nombres = estrategia == null
+                ? List.of(modelo, baseName)
+                : List.of(baseName + "_" + estrategia, modelo, baseName);
+        for (String nombre : nombres) {
             for (String ext : MODEL_EXTENSIONS) {
-                Path candidate = modelDir.resolve(name + ext);
+                Path candidate = carpeta.resolve(nombre + ext);
                 if (Files.exists(candidate)) {
-                    return Optional.of(candidate.toAbsolutePath().toString());
+                    return Optional.of(candidate);
                 }
             }
         }
 
-        // 3. Buscar variantes con sufijo de estrategia: {baseName}_{strategy}.ext
-        try (var stream = Files.list(modelDir)) {
+        try (var stream = Files.list(carpeta)) {
             return stream
                 .filter(p -> esVarianteDeEstrategia(p, baseName))
-                .findFirst()
-                .map(p -> p.toAbsolutePath().toString());
+                .sorted()
+                .findFirst();
         } catch (IOException e) {
             // Carpeta de modelos ilegible o inexistente: se trata como "no encontrado"
             return Optional.empty();
+        }
+    }
+
+    /**
+     * Motivo por el que un modelo no se puede usar: no existe, o sus metadatos dicen que se entrenó para otra moneda,
+     * temporalidad o estrategia. Vacío si se puede usar.
+     */
+    public static Optional<String> motivoParaNoUsarModelo(String modelo, String estrategia, String timeframe,
+            String symbol) {
+        return motivoParaNoUsarModelo(Paths.get(MODELS_DIR), modelo, estrategia, timeframe, symbol);
+    }
+
+    static Optional<String> motivoParaNoUsarModelo(Path carpeta, String modelo, String estrategia, String timeframe,
+            String symbol) {
+        String noEncontrado = "No se encuentra el modelo '" + modelo + "' para " + symbol + " en " + timeframe + ".";
+        if (contieneTraversal(modelo, estrategia, timeframe, symbol)) {
+            return Optional.of(noEncontrado);
+        }
+        // El entrenamiento guarda el nombre sin extensión: "X" y "X.py" son la misma estrategia.
+        String nombreEstrategia = estrategia.replaceFirst("\\.py$", "");
+        Optional<Path> fichero = findModelPath(carpeta, modelo, nombreEstrategia, timeframe, symbol);
+        if (fichero.isEmpty()) {
+            return Optional.of(noEncontrado);
+        }
+
+        JsonNode origen = leerProcedencia(fichero.get());
+        String symbolEntrenado = origen.path("symbol").asText(symbol);
+        String timeframeEntrenado = origen.path("timeframe").asText(timeframe);
+        String estrategiaEntrenada = origen.path("strategy_name").asText(nombreEstrategia);
+        if (symbolEntrenado.equals(symbol) && timeframeEntrenado.equals(timeframe)
+                && estrategiaEntrenada.equals(nombreEstrategia)) {
+            return Optional.empty();
+        }
+        return Optional.of("El modelo '" + modelo + "' se entrenó para " + symbolEntrenado + " en "
+                + timeframeEntrenado + " con " + estrategiaEntrenada + ".");
+    }
+
+    /**
+     * Bloque "provenance" del .metadata.json que acompaña al modelo. Si no se puede leer se devuelve vacío y el modelo
+     * se acepta: Python vuelve a comprobarlo al cargarlo.
+     */
+    private static JsonNode leerProcedencia(Path modelo) {
+        String nombre = modelo.getFileName().toString();
+        String sinExtension = nombre.substring(0, nombre.lastIndexOf('.'));
+        Path metadatos = modelo.resolveSibling(sinExtension + ".metadata.json");
+        try {
+            JsonNode origen = new ObjectMapper().readTree(metadatos.toFile()).path("provenance");
+            if (origen.isMissingNode()) {
+                log.warn("{} no dice para qué se entrenó el modelo: se acepta sin comprobar", metadatos);
+            }
+            return origen;
+        } catch (IOException e) {
+            log.warn("No se puede leer {}: el modelo se acepta sin comprobar", metadatos, e);
+            return MissingNode.getInstance();
         }
     }
 
@@ -197,7 +255,7 @@ public final class PathConfig {
      */
     public static boolean existeModelo(String modelo, String timeframe, String symbol) {
         return !contieneTraversal(modelo, timeframe, symbol)
-                && findModelPath(modelo, timeframe, symbol).isPresent();
+                && findModelPath(Paths.get(MODELS_DIR), modelo, null, timeframe, symbol).isPresent();
     }
 
     /**

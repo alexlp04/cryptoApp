@@ -95,7 +95,7 @@ public class ApiJobService {
         ApiControlService.exigirEstrategia(b.estrategia());
         ApiControlService.exigirTimeframe(b.timeframe());
         ApiControlService.exigirRiesgo(b.riesgo());
-        ApiControlService.exigirModelos(b.modelo(), b.timeframe(), simbolos);
+        ApiControlService.exigirModelos(b.modelo(), b.estrategia(), b.timeframe(), simbolos);
         BigDecimal capital = Optional.ofNullable(b.capital()).orElse(DEFAULT_CAPITAL);
         exigir(capital.signum() > 0, "capital debe ser mayor que cero");
         // Antes de encolar: un exchange o unas fechas mal puestas dan 400, no un trabajo fallido.

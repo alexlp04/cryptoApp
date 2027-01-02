@@ -12,6 +12,8 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -59,6 +61,7 @@ import com.bottrading.shared.exceptions.EnvironmentConfigException;
 import com.bottrading.shared.exceptions.ExchangeException;
 import com.bottrading.shared.exceptions.StrategyExecutionException;
 import com.bottrading.shared.exceptions.ValidationException;
+import com.bottrading.shared.utils.PathConfig;
 import com.bottrading.external.application.port.in.ActualizarDatosExternosUseCase;
 import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
 import com.bottrading.strategy.application.port.in.StrategyCatalogUseCase;
@@ -468,6 +471,24 @@ class ApiControlControllerTest {
     @DisplayName("Un trabajo con datos inválidos se rechaza sin encolarlo")
     void rejects_invalid_jobs(String tipo, String body) throws Exception {
         enviar("/jobs/" + tipo, CONTROL, body).andExpect(status().isBadRequest());
+        assertTrue(jobs.trabajos().isEmpty());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"/strategies, ',\"walletId\":3,\"capital\":1000'", "/jobs/backtest, ''"})
+    @DisplayName("Lanzar o probar con un modelo ajeno da 400 y no reserva ni encola nada (#194)")
+    void a_foreign_model_is_rejected(String ruta, String extra) throws Exception {
+        String ajeno = "El modelo 'mio' se entrenó para ETHUSDT en 1h con BreakoutStrategy.";
+        try (var modelos = mockStatic(PathConfig.class, CALLS_REAL_METHODS)) {
+            modelos.when(() -> PathConfig.motivoParaNoUsarModelo("mio", "BreakoutStrategy", "12h", "BTCUSDT"))
+                    .thenReturn(Optional.of(ajeno));
+
+            enviar(ruta, CONTROL, """
+                    {"estrategia":"BreakoutStrategy","modelo":"mio","timeframe":"12h","simbolos":["BTCUSDT"],
+                     "riesgo":0.02%s}""".formatted(extra))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value(ajeno));
+        }
+        verifyNoInteractions(lifecycle);
         assertTrue(jobs.trabajos().isEmpty());
     }
 

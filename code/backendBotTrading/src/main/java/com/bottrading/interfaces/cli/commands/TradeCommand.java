@@ -1,6 +1,7 @@
 package com.bottrading.interfaces.cli.commands;
 
 import java.math.BigDecimal;
+import java.util.Optional;
 
 import com.bottrading.interfaces.cli.CliCommandContext;
 import com.bottrading.interfaces.cli.CliInputValidator;
@@ -99,12 +100,16 @@ public final class TradeCommand implements CliCommand {
 
         if (args.getModelo() != null) {
             for (String coin : args.getCoins()) {
-                if (!PathConfig.existeModelo(args.getModelo(), args.getTimeframe(), coin)) {
-                    context.println().accept("Error: No se encuentra el modelo '" + args.getModelo()
-                            + "' para " + coin + " en timeframe " + args.getTimeframe() + ".");
-                    context.println().accept("Pista: Ejecuta primero -> train -model " + args.getModelo()
-                            + " -strategy " + args.getEstrategia()
-                            + " -tf " + args.getTimeframe() + " -coins " + coin);
+                Optional<String> motivo = PathConfig.motivoParaNoUsarModelo(
+                        args.getModelo(), args.getEstrategia(), args.getTimeframe(), coin);
+                if (motivo.isPresent()) {
+                    context.println().accept("Error: " + motivo.get());
+                    // La pista solo sirve si no existe: a un modelo de otra moneda no lo arregla el mensaje genérico.
+                    if (!PathConfig.existeModelo(args.getModelo(), args.getTimeframe(), coin)) {
+                        context.println().accept("Pista: Ejecuta primero -> train -model " + args.getModelo()
+                                + " -strategy " + args.getEstrategia()
+                                + " -tf " + args.getTimeframe() + " -coins " + coin);
+                    }
                     return false;
                 }
             }
