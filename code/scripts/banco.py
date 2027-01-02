@@ -23,6 +23,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from external_features import DatosExternos
 from shared_utils import PROJECT_ROOT, _klines_page
 
 IDEAS = Path(PROJECT_ROOT) / "code" / "ideas"
@@ -36,8 +37,6 @@ PRIMERA_APERTURA = pd.Timestamp("2017-08-01", tz="UTC")
 DURACION_VELA = pd.Timedelta("12h")
 VELAS_AL_ANIO = 730
 HUECO_ENTRENAMIENTO = pd.Timedelta("7D")  # para que ninguna etiqueta cruce al año de prueba
-# Un dato externo deja de valer pasado este tiempo sin otro nuevo: cubre fines de semana y festivos.
-CADUCIDAD_EXTERNO = pd.Timedelta("7D")
 CORTES_DEL_FUTURO = 20
 SORTEOS = 2000
 SEMILLA = 1
@@ -146,17 +145,6 @@ def _cargar_valores_externos(carpeta: Path) -> pd.DataFrame:
     return tabla
 
 
-def _alinear(filas: pd.DataFrame, indice: pd.DatetimeIndex) -> pd.Series:
-    """En cada vela, el último valor que ya se conocía a su cierre."""
-    import external_data
-
-    if filas.empty:
-        return pd.Series(np.nan, index=indice)
-    desde = [external_data.disponible_desde(f.nombre, f.fecha.date()) for f in filas.itertuples()]
-    serie = pd.Series(filas["valor"].to_numpy(float), index=pd.to_datetime(desde, utc=True)).sort_index()
-    return serie.reindex(indice, method="ffill", tolerance=CADUCIDAD_EXTERNO)
-
-
 def cargar_panel(hasta: int, carpeta: Path = CARPETA) -> Panel:
     if hasta > ULTIMO_ANIO:
         raise ValueError(f"El banco no lee años posteriores a {ULTIMO_ANIO}: ya se han usado como examen")
@@ -165,10 +153,14 @@ def cargar_panel(hasta: int, carpeta: Path = CARPETA) -> Panel:
     tablas = _tablas_de_velas(external_data.MONEDAS, carpeta)
     indice = tablas["close"].index
     valores = _cargar_valores_externos(carpeta)
+    # La copia del banco no dice cuándo se vio cada valor (visto_en = 0): hay una versión por día.
+    datos = DatosExternos({"nombre": valores["nombre"].tolist(), "moneda": valores["moneda"].tolist(),
+                           "fecha": pd.to_datetime(valores["fecha"]).dt.strftime("%Y-%m-%d").tolist(),
+                           "valor": valores["valor"].tolist(), "visto_en": [0] * len(valores)})
+    cierres = indice.as_unit("ms").asi8
     nombres = [n for n in external_data.RETRASO_DIAS if n != "funding"]
-    externos = pd.DataFrame({n: _alinear(valores[valores["nombre"] == n], indice) for n in nombres}, index=indice)
-    funding = valores[valores["nombre"] == "funding"]
-    funding_por_moneda = pd.DataFrame({m: _alinear(funding[funding["moneda"] == m], indice)
+    externos = pd.DataFrame({n: datos.valores(n, "", cierres) for n in nombres}, index=indice)
+    funding_por_moneda = pd.DataFrame({m: datos.valores("funding", m, cierres)
                                        for m in external_data.MONEDAS}, index=indice)
     return Panel(funding=funding_por_moneda, externos=externos, **tablas)
 

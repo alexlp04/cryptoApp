@@ -246,9 +246,9 @@ def test_una_respuesta_de_mas_de_20_mb_se_rechaza(red):
 
 
 @pytest.mark.parametrize(("nombre", "fecha", "desde"), [
-    ("miedo_codicia", date(2024, 1, 10), datetime(2024, 1, 12, tzinfo=UTC)),
-    ("funding", date(2024, 1, 10), datetime(2024, 1, 11, tzinfo=UTC)),
-    ("dolar", date(2024, 1, 10), datetime(2024, 1, 19, tzinfo=UTC)),
+    ("miedo_codicia", date(2024, 1, 10), datetime(2024, 1, 12, 2, tzinfo=UTC)),
+    ("funding", date(2024, 1, 10), datetime(2024, 1, 11, 2, tzinfo=UTC)),
+    ("dolar", date(2024, 1, 10), datetime(2024, 1, 19, 2, tzinfo=UTC)),
 ])
 def test_disponible_desde(nombre, fecha, desde):
     assert external_data.disponible_desde(nombre, fecha) == desde
