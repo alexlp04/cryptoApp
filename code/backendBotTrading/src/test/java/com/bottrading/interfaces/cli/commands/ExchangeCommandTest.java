@@ -3,7 +3,12 @@ package com.bottrading.interfaces.cli.commands;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -12,10 +17,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.bottrading.shared.exceptions.ExchangeException;
 import com.bottrading.trading.application.port.out.ExchangePort;
@@ -42,9 +50,82 @@ class ExchangeCommandTest {
                 new BigDecimal(minEuros), 8, new BigDecimal("0.01")));
     }
 
+    private boolean hayReales;
+
     private void ejecutar(Supplier<ExchangePort> conexion) throws Exception {
-        new ExchangeCommand(conexion).execute(new String[] {"exchange"},
+        new ExchangeCommand(conexion, () -> hayReales).execute(new String[] {"exchange"},
                 CliTestContexts.create("", out::add, 4, session));
+    }
+
+    private void probar(String tecleado, String... argumentos) throws Exception {
+        String[] partes = Stream.concat(Stream.of("exchange", "probar"), Stream.of(argumentos)).toArray(String[]::new);
+        new ExchangeCommand(() -> exchange, () -> hayReales).execute(partes,
+                CliTestContexts.create(tecleado + "\n", out::add, 4, session));
+    }
+
+    /** Lo justo para que se pueda preparar la prueba. */
+    private void conDinero() {
+        when(exchange.nombre()).thenReturn("Bitvavo");
+        when(exchange.precio(anyString())).thenReturn(new BigDecimal("50000"));
+        when(exchange.saldos()).thenReturn(Map.of("EUR", new BigDecimal("20")));
+    }
+
+    private void sinOrdenes() {
+        verify(exchange, never()).comprar(any(), any(), any());
+        verify(exchange, never()).vender(any(), any(), any());
+        verify(exchange, never()).ponerStop(any(), any(), any(), any());
+    }
+
+    private String pantalla() {
+        return String.join("\n", out);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "comprar", "si"})
+    @DisplayName("sin escribir COMPRAR no se envía ninguna orden")
+    void sin_confirmar(String tecleado) throws Exception {
+        conDinero();
+
+        probar(tecleado);
+
+        assertTrue(pantalla().contains("BTC") && pantalla().contains("6.50") && pantalla().contains("dinero de verdad"),
+                pantalla());
+        assertTrue(pantalla().contains("No se ha enviado ninguna orden."), pantalla());
+        sinOrdenes();
+    }
+
+    @Test
+    @DisplayName("con COMPRAR empieza la prueba, con la moneda pedida")
+    void confirmado() throws Exception {
+        conDinero();
+        reglas("ETH", "5", "0.0001");
+        when(exchange.comprar(any(), any(), any())).thenThrow(new ExchangeException("rechazada"));
+
+        probar("COMPRAR", "eth");
+
+        verify(exchange).comprar(eq("ETH"), eq(new BigDecimal("6.50")), any());
+    }
+
+    @Test
+    @DisplayName("con una estrategia real sin terminar no sigue")
+    void con_estrategia_real() throws Exception {
+        conDinero();
+        hayReales = true;
+
+        probar("COMPRAR");
+
+        assertTrue(pantalla().contains("estrategias reales"), pantalla());
+        sinOrdenes();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DOGE", "BTC extra"})
+    @DisplayName("otra moneda o argumentos de más: error y el uso, sin conectar")
+    void moneda_no_valida(String argumentos) throws Exception {
+        probar("COMPRAR", argumentos.split(" "));
+
+        assertTrue(pantalla().contains("exchange probar [BTC|ETH|SOL]"), pantalla());
+        verifyNoInteractions(exchange);
     }
 
     @Test

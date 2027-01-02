@@ -27,7 +27,14 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-/** Lo común a los exchanges: enviar, comprobar mínimos y no repetir nunca una orden a ciegas. */
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * Lo común a los exchanges: enviar, comprobar mínimos y no repetir nunca una orden a ciegas.
+ *
+ * <p>Cada orden y su respuesta quedan en el log. Las cabeceras no se registran nunca: llevan la clave y la firma.
+ */
+@Slf4j
 abstract class ExchangeRest implements ExchangePort {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(15);
@@ -94,7 +101,16 @@ abstract class ExchangeRest implements ExchangePort {
 
     @Override
     public Optional<Orden> buscar(String base, UUID id) {
-        return Optional.ofNullable(leer(base, id)).map(orden -> traducir(id, orden));
+        JsonNode respuesta = leer(base, id);
+        if (respuesta == null) {
+            return Optional.empty();
+        }
+        Orden orden = traducir(id, respuesta);
+        // Abierta no: el repaso consulta cada stop cada 30 s y llenaría el log.
+        if (orden.estado() != Estado.ABIERTA) {
+            log.info("{} da la orden {}: {}", nombre(), id, respuesta);
+        }
+        return Optional.of(orden);
     }
 
     @Override
@@ -148,10 +164,19 @@ abstract class ExchangeRest implements ExchangePort {
     JsonNode privada(String metodo, String ruta, Map<String, ?> cuerpo) {
         try {
             String json = cuerpo == null ? null : JSON.writeValueAsString(cuerpo);
-            return pedir(metodo, ruta, json,
-                    firmar(clave, secreto, System.currentTimeMillis(), metodo, ruta, json));
+            Map<String, String> cabeceras = firmar(clave, secreto, System.currentTimeMillis(), metodo, ruta, json);
+            if (!"GET".equals(metodo)) {
+                log.info("{} envía {} {} {}", nombre(), metodo, ruta, json == null ? "" : json);
+            }
+            return pedir(metodo, ruta, json, cabeceras);
         } catch (JsonProcessingException e) {
             throw new ExchangeException("No se pudo preparar la petición", false, e);
+        } catch (ExchangeException e) {
+            if (e.isIncierta()) { // solo puede serlo un envío
+                log.warn("{}: respuesta perdida a {} {}, no se sabe si se hizo: {}", nombre(), metodo, ruta,
+                        e.getMessage(), e.getCause());
+            }
+            throw e;
         }
     }
 
@@ -167,6 +192,9 @@ abstract class ExchangeRest implements ExchangePort {
         try {
             HttpResponse<String> respuesta = HTTP.send(peticion.build(), BodyHandlers.ofString());
             int estado = respuesta.statusCode();
+            if (cambiaAlgo) { // antes de interpretarla: un cuerpo ilegible también tiene que verse
+                log.info("{} contesta a {} {}: HTTP {} {}", nombre(), metodo, ruta, estado, respuesta.body());
+            }
             if (estado >= 500) {
                 throw new ExchangeException(nombre() + " no responde bien (HTTP " + estado + ")", cambiaAlgo, null);
             }

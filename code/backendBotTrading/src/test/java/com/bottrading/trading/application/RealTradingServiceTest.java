@@ -3,6 +3,7 @@ package com.bottrading.trading.application;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -305,6 +306,26 @@ class RealTradingServiceTest {
         assertEquals(1, exchange.vivas());
         service.vigilar();
         assertEquals(1, exchange.vivas(), "no pone dos");
+    }
+
+    @Test
+    @DisplayName("Un stop que el exchange cancela (en Bit2Me caducan) se vuelve a poner en el siguiente repaso")
+    void expired_stop() {
+        senal("BUY", "50000");
+        String caducado = unica().getOrdenStop();
+        exchange.cancelarTodo();
+
+        service.vigilar();
+
+        String nuevo = unica().getOrdenStop();
+        assertNotEquals(caducado, nuevo);
+        assertEquals(1, exchange.vivas());
+        igual("0.000199", exchange.retenidas());
+        assertTrue(unica().isAbierta());
+
+        service.vigilar();
+        assertEquals(nuevo, unica().getOrdenStop(), "no pone otro");
+        assertEquals(1, exchange.vivas());
     }
 
     @Test

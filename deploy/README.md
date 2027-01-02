@@ -132,6 +132,27 @@ secret=...
 Tras cambiarlo, `docker compose restart app`. El comando `exchange` de la CLI comprueba las claves sin operar. Si algún día
 se enciende, `CRYPTOAPP_REAL_MAX_EUROS` en `.env` es el máximo entre todas las estrategias reales.
 
+### Primera orden real
+`exchange probar` comprueba el exchange con dinero de verdad: compra el mínimo (nunca más de 10 €), pone el stop, lo cancela y
+vende. Cuesta las comisiones, unos céntimos. No hace falta encender el modo real, y solo se puede lanzar desde la consola.
+
+1. **Crea la clave** en la web del exchange con permiso de lectura y de operar, **nunca de retirada**. Si la IP de casa no cambia,
+   limita la clave a esa IP.
+2. **Ten unos 10 € en la cuenta.** En Bit2Me hay que pasarlos del monedero normal a Pro, desde su web.
+3. **Escribe las claves** en `secrets/exchange.properties` y reinicia la app con `docker compose restart app`.
+4. **Entra en la consola** con `docker attach cryptoapp-app-1` y haz `login`. Con `exchange` ves si las claves funcionan y el saldo.
+5. **Lanza la prueba** con `exchange probar`. Te enseña el importe y el coste; escribe `COMPRAR` para seguir o cualquier otra cosa para
+   dejarlo. No cierres la consola hasta que termine: tarda unos segundos. Se sale con `Ctrl-P` `Ctrl-Q`.
+6. **Mira el resultado.** Cada comprobación sale como `bien` o `REVISAR`, con lo que se esperaba y lo que salió. Con un `REVISAR`, no
+   enciendas el modo real hasta saber por qué: lo que se envió y lo que contestó el exchange está en `data/logs/app-general.logs`, sin claves.
+7. **Repite con el otro exchange**, si quieres compararlos: cambia el fichero y vuelve al paso 3.
+
+Si algo queda a medias (se corta la red o la app), la prueba no continúa sola. Entra en la web del exchange, cancela el stop si sigue
+abierto y vende lo comprado: los números de las órdenes salen en pantalla y en el log antes de enviarse.
+
+En Bit2Me las órdenes caducan a los 30 días, también el stop. Con una estrategia real en marcha la app pone otro en unos 30 segundos, pero si la
+Pi está apagada en ese momento la posición se queda sin stop hasta que vuelva.
+
 ## API
 JSON, con `Authorization: Bearer <token>` (salvo `/health`). El token de consulta (`secrets/api.token`) solo sirve para los
 `GET`; el de control (`secrets/api-control.token`), también para operar. Si ese fichero está vacío (`: > secrets/api-control.token`),
