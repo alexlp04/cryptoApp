@@ -300,8 +300,14 @@ posición (rango válido 0 < r ≤ 0,10). Implementado en `scripts/risk_manageme
   misma vela) son dos señales seguidas. No se admiten con `execution="limit"`. En el modo IA, la predicción -1 abre
   el corto y la 1 lo cubre.
 - **Modo real: escrito, apagado y sin probar con dinero.** `cryptoapp.real.max-euros` (`CRYPTOAPP_REAL_MAX_EUROS`) vale 0 y así ninguna
-  estrategia real se crea ni arranca; encendido es el tope entre todas. Ni `trade -r` ni la API permiten lanzarla todavía. Falta una
-  orden real mínima, hecha por el usuario, y avisos.
+  estrategia real se crea ni arranca; encendido es el tope entre todas. Ni `trade -r` ni la API permiten lanzarla todavía. Falta que
+  el usuario haga la orden real mínima, y avisos.
+- **Orden real mínima:** `exchange probar` (`PruebaExchange`), solo en la CLI: compra, pone el stop, lo cancela y vende, con un tope de 10 €, y no
+  depende de `max-euros`. Usa las mismas cuentas que `RealTradingService` (`unidadesRecibidas`, `comisionEnEuros`); no las dupliques. Nunca vende
+  monedas que ya estuvieran en la cuenta ni reenvía una orden de respuesta perdida. Ninguno de los dos exchanges documenta si la comisión de
+  una compra va aparte o incluida: solo lo dirá esa prueba.
+- Cada orden real y su respuesta quedan en `app-general.logs`, sin cabeceras (ahí van la clave y la firma). Bit2Me caduca las órdenes, también el
+  stop, a los 30 días; `vigilar` lo ve cancelado y pone otro.
 - `SignalRouter` manda las señales de una estrategia `esReal` a `RealTradingService` y el resto a `PaperTradingService`; las reglas de
   tamaño son las mismas (`PaperTradingService.dimensionar`). Solo largos y pares `*EUR`. En real, precio, unidades y comisión son los del
   exchange. Lo que no debe deshacerse (`RealTradingServiceTest` lo comprueba con un exchange falso):
