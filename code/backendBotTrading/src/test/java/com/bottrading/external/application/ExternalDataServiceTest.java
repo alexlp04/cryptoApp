@@ -220,4 +220,27 @@ class ExternalDataServiceTest {
         verify(eventos).publishEvent((Object) new DatosExternosActualizados(HOY.minusDays(50)));
         assertEquals(Map.of(), servicio.errores());
     }
+
+    @Test
+    @DisplayName("Leer no espera a una descarga en marcha (#192)")
+    void leer_no_espera_a_la_descarga() throws Exception {
+        CountDownLatch descargando = new CountDownLatch(1);
+        CountDownLatch soltar = new CountDownLatch(1);
+        when(motor.descargarSeries(any(), any())).thenAnswer(inv -> {
+            descargando.countDown();
+            soltar.await();
+            return descarga(Map.of());
+        });
+        CompletableFuture<Void> descarga = CompletableFuture.runAsync(servicio::descargarSeries);
+        try {
+            assertTrue(descargando.await(5, TimeUnit.SECONDS));
+
+            CompletableFuture.supplyAsync(() -> servicio.leer(List.of("BTCUSDT"), null)).get(2, TimeUnit.SECONDS);
+
+            verify(repositorio).leer(List.of("BTCUSDT"), null);
+        } finally {
+            soltar.countDown();
+            descarga.get(5, TimeUnit.SECONDS);
+        }
+    }
 }

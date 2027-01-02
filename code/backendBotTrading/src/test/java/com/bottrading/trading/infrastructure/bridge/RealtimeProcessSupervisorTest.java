@@ -1,5 +1,6 @@
 package com.bottrading.trading.infrastructure.bridge;
 
+import com.bottrading.external.application.TablaExterna;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -24,6 +25,15 @@ class RealtimeProcessSupervisorTest {
 
     private final RealtimeProcessSupervisor supervisor =
             new RealtimeProcessSupervisor(mock(PythonBridgeFacade.class));
+
+    private static final Map<String, Object> ESPERADO = Map.of("nombre", List.of("funding"), "moneda",
+            List.of("BTC"), "fecha", List.of("2024-01-31"), "valor", List.of(0.0003), "visto_en",
+            List.of(1_800_000_000_000L));
+
+    private static TablaExterna tabla() {
+        return new TablaExterna(List.of("funding"), List.of("BTC"), List.of("2024-01-31"), List.of(0.0003),
+                List.of(1_800_000_000_000L));
+    }
 
     private InstanciaEstrategia instancia(boolean real, BigDecimal risk) {
         return InstanciaEstrategia.inicializar(null, null, "1h", List.of("BTCUSDT"), real, 1L,
@@ -100,9 +110,10 @@ class RealtimeProcessSupervisorTest {
         Map<String, Object> posicion = Map.of("stop", 95.0, "take_profit", 110.0, "side", "LONG");
 
         supervisor.enviarPayload(proceso, instancia(false, null), List.of("BTCUSDT"), Map.of(), Map.of(),
-                Map.of("BTCUSDT", 1_800_000_000_000L));
+                Map.of("BTCUSDT", 1_800_000_000_000L), tabla());
         supervisor.enviarPosicion(proceso, "BTCUSDT", posicion, 1_800_000_000_000L);
         supervisor.enviarPosicion(proceso, "ETHUSDT", null, null);
+        supervisor.enviarDatosExternos(proceso, tabla());
 
         assertFalse(stdin.cerrada);
         InputStream enviado = new ByteArrayInputStream(stdin.toByteArray());
@@ -121,5 +132,10 @@ class RealtimeProcessSupervisorTest {
         vacio.put("position", null);
         vacio.put("stopped_at", null);
         assertEquals(vacio, IpcMessagePackCodec.readEnvelope(enviado).get("payload"));
+
+        Map<String, Object> externos = IpcMessagePackCodec.readEnvelope(enviado);
+        assertEquals("RT_EXTERNAL", externos.get("message_type"));
+        assertEquals(Map.of("external_data", ESPERADO), externos.get("payload"));
+        assertEquals(ESPERADO, ((Map<?, ?>) configuracion.get("payload")).get("external_data"));
     }
 }

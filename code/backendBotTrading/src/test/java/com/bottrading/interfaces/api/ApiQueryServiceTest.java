@@ -212,4 +212,17 @@ class ApiQueryServiceTest {
         when(posicionRepo.findByInstanciaIdAndAbiertaOrderByIdDesc(eq(1L), eq(true), any())).thenReturn(List.of());
         assertTrue(service.positions(1L, true, 10).isEmpty());
     }
+
+    @Test
+    @DisplayName("Sin datos externos no puede comprar pero sigue UP, y solo cuentan las activas (#192)")
+    void sin_externos_no_cambia_el_estado() {
+        when(instanciaRepo.findByEstado(EstadoEstrategia.ACTIVA)).thenReturn(List.of(activa(1)));
+        when(lifecycle.idsConProceso()).thenReturn(Set.of(1L));
+        when(lifecycle.sinExternos()).thenReturn(Map.of(1L, List.of("funding"), 9L, List.of("vix")));
+
+        Status status = service.status();
+
+        assertEquals("UP", status.status());
+        assertEquals(Map.of(1L, List.of("funding")), status.sinExternos());
+    }
 }

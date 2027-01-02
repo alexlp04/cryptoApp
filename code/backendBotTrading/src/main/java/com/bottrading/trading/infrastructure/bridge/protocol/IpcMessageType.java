@@ -20,5 +20,6 @@ public enum IpcMessageType {
     RT_SIGNAL,
     RT_LOG,
     RT_POSITION,
+    RT_EXTERNAL,
     ERROR
 }

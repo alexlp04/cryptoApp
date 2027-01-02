@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -18,6 +19,9 @@ import java.util.concurrent.TimeUnit;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
+import com.bottrading.external.application.DatosExternosActualizados;
+import com.bottrading.external.application.TablaExterna;
+import com.bottrading.external.application.port.in.LeerDatosExternosUseCase;
 import com.bottrading.shared.exceptions.PythonProcessException;
 import com.bottrading.shared.exceptions.SignalProcessingException;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
@@ -46,6 +50,7 @@ public class StrategyRuntimeCoordinator {
     private final PythonBridgeFacade pythonBridgeFacade;
     private final PosicionRepositoryPort posicionRepo;
     private final RegistroVigilancia registroVigilancia;
+    private final LeerDatosExternosUseCase datosExternos;
 
     /** Sin salida inicial en este plazo => el proceso no llegó a arrancar. */
     private static final long STARTUP_TIMEOUT_MS = 90_000L;
@@ -69,6 +74,7 @@ public class StrategyRuntimeCoordinator {
 
     private long restartBaseDelayMs = RESTART_BASE_DELAY_MS;
     private long restartMaxDelayMs = RESTART_MAX_DELAY_MS;
+    private long startupTimeoutMs = STARTUP_TIMEOUT_MS;
 
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
@@ -79,7 +85,8 @@ public class StrategyRuntimeCoordinator {
             ProcessSignalUseCase paperTradingService,
             PythonBridgeFacade pythonBridgeFacade,
             PosicionRepositoryPort posicionRepo,
-            RegistroVigilancia registroVigilancia) {
+            RegistroVigilancia registroVigilancia,
+            LeerDatosExternosUseCase datosExternos) {
         this.processSupervisor = processSupervisor;
         this.signalParser = signalParser;
         this.retryQueueService = retryQueueService;
@@ -87,12 +94,18 @@ public class StrategyRuntimeCoordinator {
         this.pythonBridgeFacade = pythonBridgeFacade;
         this.posicionRepo = posicionRepo;
         this.registroVigilancia = registroVigilancia;
+        this.datosExternos = datosExternos;
     }
 
     /** Solo para los tests: las esperas reales llegan a los 5 minutos. */
     void acortarEsperasDeReinicio(long baseDelayMs, long maxDelayMs) {
         this.restartBaseDelayMs = baseDelayMs;
         this.restartMaxDelayMs = maxDelayMs;
+    }
+
+    /** Solo para los tests. */
+    void acortarPlazoDeArranque(long ms) {
+        this.startupTimeoutMs = ms;
     }
 
     /**
@@ -187,6 +200,31 @@ public class StrategyRuntimeCoordinator {
     }
 
     /**
+     * Reenvía a los motores en marcha lo descargado. Cada uno en su hilo: un motor que no lee su stdin no retiene a la
+     * descarga ni a los demás (su watchdog acaba matándolo y eso libera la escritura).
+     */
+    @EventListener
+    public void enviarDatosExternos(DatosExternosActualizados aviso) {
+        ejecuciones.values().forEach(e -> executor.execute(() -> enviarDatosExternos(e, aviso.desde())));
+    }
+
+    private void enviarDatosExternos(Ejecucion ejecucion, LocalDate desde) {
+        try {
+            TablaExterna externos = datosExternos.leer(ejecucion.simbolos, desde);
+            synchronized (ejecucion) {
+                // Sin configurar no hace falta: la configuración leerá la base después de esta descarga.
+                if (ejecucion.configurado != null && !ejecucion.paradaPedida) {
+                    processSupervisor.enviarDatosExternos(ejecucion.configurado, externos);
+                }
+            }
+        } catch (Exception e) {
+            // El próximo arranque del motor lo lleva todo.
+            log.warn("No se pudieron enviar los datos externos al motor de la estrategia {}: {}",
+                    ejecucion.instancia.getId(), e.getMessage());
+        }
+    }
+
+    /**
      * Lanza la ejecución en tiempo real de una estrategia en un Virtual Thread.
      */
     public void ejecutarTradeEnTiempoReal(InstanciaEstrategia instancia, List<String> symbols) {
@@ -199,7 +237,7 @@ public class StrategyRuntimeCoordinator {
             }
             log.info("Hilo de ejecución lanzado para estrategia {}", id);
             registroVigilancia.iniciar(id, symbols);
-            Ejecucion nueva = new Ejecucion(instancia);
+            Ejecucion nueva = new Ejecucion(instancia, symbols);
             // execute y no submit: al cancelar un Future el ejecutor deja de esperar a su hilo al apagar.
             executor.execute(() -> runEngineRT(nueva, instancia, symbols));
             return nueva;
@@ -246,6 +284,7 @@ public class StrategyRuntimeCoordinator {
     private void runOneProcess(Ejecucion ejecucion, InstanciaEstrategia instancia, List<String> symbols) {
         Process process = null;
         Future<?> stderrFuture = null;
+        Future<?> watchdog = null;
         long startTime = System.currentTimeMillis();
 
         try {
@@ -257,14 +296,21 @@ public class StrategyRuntimeCoordinator {
 
             stderrFuture = iniciarLecturaErroresPython(process, instancia);
 
+            // Antes de configurar: la configuración no cabe en el buffer del pipe y un motor que no la lea dejaría la
+            // escritura bloqueada para siempre.
+            RealtimeActivityTracker tracker = new RealtimeActivityTracker(
+                    startTime, startupTimeoutMs, INACTIVITY_TIMEOUT_MS);
+            watchdog = lanzarWatchdogInactividad(process, instancia, tracker);
+
             // Con el mismo bloqueo que los avisos: ninguno se adelanta a la configuración ni se pierde mientras va.
             synchronized (ejecucion) {
                 processSupervisor.enviarPayload(process, instancia, symbols, posicionesAbiertas(instancia),
-                        registroVigilancia.guardada(instancia.getId()), ultimasSalidas(instancia, symbols));
+                        registroVigilancia.guardada(instancia.getId()), ultimasSalidas(instancia, symbols),
+                        datosExternos.leer(symbols, null));
                 ejecucion.configurado = process;
             }
 
-            escucharSalidaPythonConTimeout(ejecucion, process, startTime);
+            escucharSalidaPythonConTimeout(ejecucion, process, tracker);
 
             if (process.isAlive()) {
                 boolean finished = process.waitFor(5, TimeUnit.SECONDS);
@@ -288,6 +334,9 @@ public class StrategyRuntimeCoordinator {
                 log.error("Error en motor Python ({}): {}", instancia.getNombreEstrategia(), e.getMessage(), e);
             }
         } finally {
+            if (watchdog != null) {
+                watchdog.cancel(true);
+            }
             if (stderrFuture != null) {
                 stderrFuture.cancel(true);
             }
@@ -310,13 +359,9 @@ public class StrategyRuntimeCoordinator {
     /**
      * Lee la salida de Python monitorizando liveness con un watchdog externo.
      */
-    private void escucharSalidaPythonConTimeout(Ejecucion ejecucion, Process process, long startTime)
+    private void escucharSalidaPythonConTimeout(Ejecucion ejecucion, Process process, RealtimeActivityTracker tracker)
             throws PythonProcessException {
         InstanciaEstrategia instancia = ejecucion.instancia;
-
-        RealtimeActivityTracker tracker = new RealtimeActivityTracker(
-                startTime, STARTUP_TIMEOUT_MS, INACTIVITY_TIMEOUT_MS);
-        Future<?> watchdog = lanzarWatchdogInactividad(process, instancia, tracker);
 
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
@@ -344,8 +389,6 @@ public class StrategyRuntimeCoordinator {
                         "Estrategia " + instancia.getId() + " detenida por watchdog: " + reason, e);
             }
             throw new PythonProcessException("Error al leer salida del proceso Python: " + e.getMessage(), e);
-        } finally {
-            watchdog.cancel(true);
         }
     }
 
@@ -379,6 +422,8 @@ public class StrategyRuntimeCoordinator {
     private void procesarLineaYSignal(String line, Ejecucion ejecucion) {
         InstanciaEstrategia instancia = ejecucion.instancia;
         registroVigilancia.anotar(instancia.getId(), signalParser.vigiladaHasta(line));
+        signalParser.sinExternos(line)
+                .ifPresent(series -> registroVigilancia.anotarSinExternos(instancia.getId(), series));
         SignalDTO signal = signalParser.parseLineaLog(line, instancia.getId());
         
         if (signal != null) {
@@ -491,6 +536,11 @@ public class StrategyRuntimeCoordinator {
         return registroVigilancia.sinDatos();
     }
 
+    /** Series sin dato válido de cada estrategia lanzada, según su último latido. */
+    public Map<Long, List<String>> sinExternos() {
+        return registroVigilancia.sinExternos();
+    }
+
     /**
      * Hook de cierre al apagar la aplicación.
      */
@@ -514,6 +564,7 @@ public class StrategyRuntimeCoordinator {
      */
     private static final class Ejecucion {
         private final InstanciaEstrategia instancia;
+        private final List<String> simbolos;
         /** El proceso que ya tiene su configuración y admite avisos. Protegido por el bloqueo de la ejecución. */
         private Process configurado;
         /** Monedas de las que el motor puede creer algo falso y aún no se le ha podido decir. */
@@ -522,8 +573,9 @@ public class StrategyRuntimeCoordinator {
         private volatile Process proceso;
         private volatile boolean paradaPedida;
 
-        private Ejecucion(InstanciaEstrategia instancia) {
+        private Ejecucion(InstanciaEstrategia instancia, List<String> simbolos) {
             this.instancia = instancia;
+            this.simbolos = List.copyOf(simbolos);
         }
     }
 }

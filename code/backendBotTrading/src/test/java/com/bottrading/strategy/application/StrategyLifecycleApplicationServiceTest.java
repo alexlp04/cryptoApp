@@ -51,6 +51,9 @@ class StrategyLifecycleApplicationServiceTest {
     private AccountingUseCase accountingService;
 
     @Mock
+    private com.bottrading.strategy.application.port.out.ComprobarDatosExternosPort datosExternos;
+
+    @Mock
     private ProcessSignalUseCase paperTradingService;
 
     @Mock
@@ -837,5 +840,20 @@ class StrategyLifecycleApplicationServiceTest {
             orden.verify(useCase, times(2)).reconciliarEstadoConRuntime();
             orden.verify(useCase).reanudarMarcadas();
         }
+    }
+
+    @Test
+    @DisplayName("Con una serie inventada no se crea la estrategia ni se reservan fondos (#192)")
+    void serie_inventada_no_reserva_fondos() {
+        doThrow(new com.bottrading.shared.exceptions.ValidationException("serie desconocida"))
+                .when(datosExternos).comprobar("Rara", List.of("BTCUSDT"));
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                com.bottrading.shared.exceptions.ValidationException.class,
+                () -> lifecycleService.iniciarTradeRT("Rara.py", null, "1h", List.of("BTCUSDT"), false, 1L,
+                        new BigDecimal("0.01"), new BigDecimal("100"), 1L, ExchangeSimulado.BIT2ME));
+
+        verify(instanciaRepo, never()).save(any());
+        org.mockito.Mockito.verifyNoInteractions(accountingService, runtimeCoordinator);
     }
 }

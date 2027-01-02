@@ -16,6 +16,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.bottrading.shared.domain.ExchangeSimulado;
 import com.bottrading.strategy.application.port.in.StrategyLifecycleUseCase;
+import com.bottrading.strategy.application.port.out.ComprobarDatosExternosPort;
 import com.bottrading.strategy.application.port.out.InstanciaEstrategiaRepositoryPort;
 import com.bottrading.strategy.domain.EstadoEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
@@ -51,6 +52,7 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
      * @Transactional y el lock pesimista no tenían efecto.
      */
     private final TransactionTemplate tx;
+    private final ComprobarDatosExternosPort datosExternos;
 
     public StrategyLifecycleApplicationService(
             InstanciaEstrategiaRepositoryPort instanciaRepo,
@@ -58,13 +60,15 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
             ProcessSignalUseCase paperTradingService,
             StrategyRuntimeCoordinator runtimeCoordinator,
             RealModeUseCase modoReal,
-            TransactionTemplate tx) {
+            TransactionTemplate tx,
+            ComprobarDatosExternosPort datosExternos) {
         this.instanciaRepo = instanciaRepo;
         this.accountingService = accountingService;
         this.paperTradingService = paperTradingService;
         this.runtimeCoordinator = runtimeCoordinator;
         this.modoReal = modoReal;
         this.tx = tx;
+        this.datosExternos = datosExternos;
     }
 
     /**
@@ -121,6 +125,9 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
 
         // "X" y "X.py" son el mismo script: se guarda sin extensión para que la comprobación de repetidas los iguale.
         String estrategia = nombreEstra == null ? null : nombreEstra.replaceFirst("\\.py$", "");
+
+        // Antes de reservar fondos: una serie mal escrita dejaría el motor reiniciándose sin parar.
+        datosExternos.comprobar(estrategia, coins);
 
         // READ_COMMITTED: con REPEATABLE READ (MySQL) no se vería la estrategia que otra petición acaba de confirmar.
         TransactionTemplate alta = new TransactionTemplate(Objects.requireNonNull(tx.getTransactionManager()));
@@ -340,6 +347,11 @@ public class StrategyLifecycleApplicationService implements StrategyLifecycleUse
     @Override
     public Map<Long, List<String>> simbolosSinDatos() {
         return runtimeCoordinator.simbolosSinDatos();
+    }
+
+    @Override
+    public Map<Long, List<String>> sinExternos() {
+        return runtimeCoordinator.sinExternos();
     }
 
     @Override

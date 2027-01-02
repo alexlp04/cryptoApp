@@ -1,7 +1,10 @@
 package com.bottrading.trading.infrastructure.bridge;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.springframework.stereotype.Service;
 
@@ -51,22 +54,38 @@ public class SignalProtocolParser {
      * no lo dice o su JSON está roto.
      */
     public Map<String, Long> vigiladaHasta(String line) {
+        Map<String, Long> vigiladaHasta = new HashMap<>();
+        latido(line).ifPresent(latido -> latido.path("watched_until").fields().forEachRemaining(moneda -> {
+            if (moneda.getValue().isIntegralNumber()) {
+                vigiladaHasta.put(moneda.getKey(), moneda.getValue().asLong());
+            }
+        }));
+        return vigiladaHasta;
+    }
+
+    /**
+     * Las series externas que un latido dice no tener al día (sin la clave, ninguna). Vacío si la línea no es un
+     * latido con JSON válido: no dice nada.
+     */
+    public Optional<List<String>> sinExternos(String line) {
+        return latido(line).map(latido -> {
+            List<String> series = new ArrayList<>();
+            latido.path("sin_externos").forEach(serie -> series.add(serie.asText()));
+            return series;
+        });
+    }
+
+    private Optional<JsonNode> latido(String line) {
         String trimmedLine = line.trim();
         if (!trimmedLine.startsWith(HEARTBEAT_JSON_PREFIX)) {
-            return Map.of();
+            return Optional.empty();
         }
-        Map<String, Long> vigiladaHasta = new HashMap<>();
         try {
-            JsonNode latido = MAPPER.readTree(trimmedLine.substring(HEARTBEAT_JSON_PREFIX.length()));
-            latido.path("watched_until").fields().forEachRemaining(moneda -> {
-                if (moneda.getValue().isIntegralNumber()) {
-                    vigiladaHasta.put(moneda.getKey(), moneda.getValue().asLong());
-                }
-            });
+            return Optional.of(MAPPER.readTree(trimmedLine.substring(HEARTBEAT_JSON_PREFIX.length())));
         } catch (JsonProcessingException e) {
             log.warn("Latido con JSON roto (se ignora): {} - {}", trimmedLine, e.getMessage());
+            return Optional.empty();
         }
-        return vigiladaHasta;
     }
 
     /**

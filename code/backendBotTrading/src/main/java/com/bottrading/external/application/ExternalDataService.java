@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +18,7 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 import com.bottrading.external.application.port.in.ActualizarDatosExternosUseCase;
+import com.bottrading.external.application.port.in.LeerDatosExternosUseCase;
 import com.bottrading.external.application.port.out.ExternalDataEnginePort;
 import com.bottrading.external.application.port.out.ExternalDataEnginePort.Descarga;
 import com.bottrading.external.application.port.out.ExternalDataEnginePort.Valor;
@@ -32,7 +34,7 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Slf4j
 @Service
-public class ExternalDataService implements ActualizarDatosExternosUseCase {
+public class ExternalDataService implements ActualizarDatosExternosUseCase, LeerDatosExternosUseCase {
 
     /** Lo que, como mínimo, se vuelve a mandar a los motores en marcha tras guardar algo. */
     private static final int DIAS_DE_AVISO = 30;
@@ -96,6 +98,12 @@ public class ExternalDataService implements ActualizarDatosExternosUseCase {
             descargarSeries();
         }
         return erroresSeries;
+    }
+
+    /** Sin {@code synchronized}: un arranque en vivo no puede esperar los minutos que dura una descarga. */
+    @Override
+    public TablaExterna leer(Collection<String> simbolos, LocalDate desde) {
+        return repositorio.leer(simbolos, desde);
     }
 
     /** Los últimos 30 días, o desde antes si la descarga ha rellenado un hueco más largo. */

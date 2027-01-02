@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import org.springframework.stereotype.Component;
 
 import com.bottrading.config.ProcessExecutorConfig;
+import com.bottrading.external.application.port.in.LeerDatosExternosUseCase;
 import com.bottrading.market.domain.Vela;
 import com.bottrading.shared.utils.PathConfig;
 import com.bottrading.trading.infrastructure.bridge.PythonBridgeExecutionException;
@@ -33,6 +34,7 @@ public class PythonOptimizationAdapter implements OptimizationEnginePort {
     private static final int DEFAULT_CV_FOLDS = 5;
 
     private final PythonBridgeFacade pythonBridgeFacade;
+    private final LeerDatosExternosUseCase datosExternos;
 
     @Override
     public OptimizationResult ejecutarOptimizacion(String modelType,
@@ -87,6 +89,7 @@ public class PythonOptimizationAdapter implements OptimizationEnginePort {
         payload.put("symbol", primarySymbol);
         payload.put("timeframe", timeframe);
         payload.put("dataset", EnginePayloads.serializarVelas(symbolCandles));
+        payload.put("external_data", datosExternos.leer(symbolCandles.keySet(), null).comoPayload());
         payload.put("min_composite", minComposite);
         payload.put("n_trials", nTrials);
         payload.put("cv_folds", cvFolds);

@@ -338,4 +338,18 @@ class SignalProtocolParserTest {
         assertEquals(Map.of(), parser.vigiladaHasta("HEARTBEAT"));
         assertEquals(Map.of(), parser.vigiladaHasta("un log cualquiera"));
     }
+
+    @Test
+    @DisplayName("El latido dice las series que faltan; sin la clave, ninguna; lo demás no dice nada (#192)")
+    void sin_externos_del_latido() {
+        SignalProtocolParser parser = new SignalProtocolParser();
+
+        org.junit.jupiter.api.Assertions.assertEquals(java.util.Optional.of(java.util.List.of("funding", "vix")),
+                parser.sinExternos("HEARTBEAT\t{\"sin_externos\": [\"funding\", \"vix\"]}"));
+        org.junit.jupiter.api.Assertions.assertEquals(java.util.Optional.of(java.util.List.of()),
+                parser.sinExternos("HEARTBEAT\t{\"type\": \"heartbeat\"}"));
+        for (String linea : new String[] {"HEARTBEAT", "HEARTBEAT\t{roto", "un log", "SIGNAL\t{}"}) {
+            org.junit.jupiter.api.Assertions.assertEquals(java.util.Optional.empty(), parser.sinExternos(linea), linea);
+        }
+    }
 }
