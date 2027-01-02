@@ -105,20 +105,6 @@ def _predict(
     return {1: "BUY", -1: "SELL"}.get(senal)
 
 
-def _predict_ml_standard(
-    model, x_pred, model_name: str, symbol: str, label_classes: list[int] | None = None,
-) -> str | None:
-    """Modelos scikit-learn, XGBoost y LightGBM."""
-    return _predict(model, "ml_standard", x_pred, model_name, symbol, label_classes)
-
-
-def _predict_deep_learning(
-    model, x_pred, model_name: str, symbol: str, label_classes: list[int] | None = None,
-) -> str | None:
-    """Modelos TensorFlow/Keras."""
-    return _predict(model, "deep_learning", x_pred, model_name, symbol, label_classes)
-
-
 def _emit_signal(
     symbol: str, action: str, timeframe: str, new_row: dict,
     model_name: str, is_real: bool,
@@ -178,11 +164,7 @@ def _decide_action(df_buffer: deque, strategy, symbol, model, model_type, model_
     x_pred = _prepare_feature_row(df_buffer, strategy, symbol, model_name, model, datos, timeframe)
     if x_pred is None:
         return None
-    if model_type == "ml_standard":
-        return _predict_ml_standard(model, x_pred, model_name, symbol, label_classes)
-    if model_type == "deep_learning":
-        return _predict_deep_learning(model, x_pred, model_name, symbol, label_classes)
-    return None
+    return _predict(model, model_type, x_pred, model_name, symbol, label_classes)
 
 
 async def run_symbol(

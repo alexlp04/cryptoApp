@@ -98,17 +98,17 @@ def _comprobar_moneda_y_temporalidad(model: Any, path: str, symbol: str, timefra
     if os.path.exists(metadata_path):
         with open(metadata_path, encoding="utf-8") as f:
             procedencia = json.load(f).get("provenance", {})
-    suyo_symbol = getattr(model, "trained_symbol", None) or procedencia.get("symbol")
-    suyo_timeframe = getattr(model, "trained_timeframe", None) or procedencia.get("timeframe")
+    symbol_entrenado = getattr(model, "trained_symbol", None) or procedencia.get("symbol")
+    timeframe_entrenado = getattr(model, "trained_timeframe", None) or procedencia.get("timeframe")
 
-    otra_moneda = suyo_symbol and suyo_symbol != symbol
-    otra_temporalidad = suyo_timeframe and suyo_timeframe != timeframe
+    otra_moneda = symbol_entrenado and symbol_entrenado != symbol
+    otra_temporalidad = timeframe_entrenado and timeframe_entrenado != timeframe
     if otra_moneda or otra_temporalidad:
         raise ValueError(
-            f"El modelo {os.path.basename(path)} se entrenó para {suyo_symbol or symbol} en "
-            f"{suyo_timeframe or timeframe}, no para {symbol} en {timeframe}."
+            f"El modelo {os.path.basename(path)} se entrenó para {symbol_entrenado or symbol} en "
+            f"{timeframe_entrenado or timeframe}, no para {symbol} en {timeframe}."
         )
-    if not suyo_symbol or not suyo_timeframe:
+    if not symbol_entrenado or not timeframe_entrenado:
         logger.warning("El modelo %s no dice para qué moneda y temporalidad se entrenó; se acepta.",
                        os.path.basename(path))
 

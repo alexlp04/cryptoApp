@@ -422,7 +422,7 @@ def test_los_folds_simulan_las_senales_del_motor_en_vivo(monkeypatch):
     assert recibidas == [{7}] * 3
 
 
-def test_los_folds_de_la_red_tampoco(monkeypatch):
+def test_los_folds_de_la_red_tambien_las_simulan(monkeypatch):
     pytest.importorskip("tensorflow")
     import engine_optimize as eo
     import pandas as pd
