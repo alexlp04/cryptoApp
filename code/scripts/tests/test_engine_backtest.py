@@ -447,11 +447,13 @@ def test_una_serie_declarada_sin_ningun_dato_hace_fallar_el_backtest_entero(
     errores: list = []
     monkeypatch.setattr(engine_backtest, "write_error", lambda t, msg: errores.append(msg))
     velas = {s: _velas_diarias([100, 101]) for s in ("BTCUSDT", "ETHUSDT")}
+    estrategia = Estrategia()
 
     with pytest.raises(SystemExit):
-        _ejecutar(monkeypatch, tmp_path, velas, estrategia=Estrategia(), timeframe="1d", external_data=externos)
+        _ejecutar(monkeypatch, tmp_path, velas, estrategia=estrategia, timeframe="1d", external_data=externos)
 
-    assert mensaje in errores[0] and "haz fetch" in errores[0]
+    assert mensaje in errores[0]
+    assert "haz fetch" in errores[0]
 
 
 def test_sin_external_data_en_la_estrategia_lo_que_mande_java_no_cambia_nada(monkeypatch, tmp_path):

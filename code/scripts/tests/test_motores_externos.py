@@ -113,7 +113,8 @@ def test_el_replay_coincide_con_datos_que_llegan_se_corrigen_y_caducan(modelo):
 
     r = replay_vs_backtest(_ConMiedo, df, window=60, candles=140, ai_model=modelo, datos=datos)
 
-    assert not r["only_backtest"] and not r["only_rt"]
+    assert not r["only_backtest"]
+    assert not r["only_rt"]
     compras = [t for a, t in r["matched_keys"] if a == "BUY"]
     assert compras, "el escenario debe comprar para que la comparación valga"
     sin_dato = datos.valores("miedo_codicia", "", np.array(compras) + VELA)
@@ -133,7 +134,8 @@ def test_el_funding_del_replay_es_el_de_la_moneda_del_symbol():
     con = replay_vs_backtest(ConFunding, df, window=20, candles=60, datos=datos, symbol="BTCEUR")
     sin = replay_vs_backtest(ConFunding, df, window=20, candles=60, datos=datos, symbol="ETHEUR")
 
-    assert con["backtest"] > 0 and con["matched"] == con["backtest"] == con["rt"]
+    assert con["backtest"] > 0
+    assert con["matched"] == con["backtest"] == con["rt"]
     assert sin["backtest"] == sin["rt"] == 0
 
 
@@ -159,8 +161,9 @@ def test_consistency_check_anade_los_externos_en_las_tres_llamadas():
 
     r = check_consistency(Mira(), _velas(), window=20, samples=10, datos=DatosExternos(_miedo()))
 
-    assert len(vistas) == 21 and all(vistas)
-    assert not r["lookahead"]["columns"] and not r["buffer"]["columns"]
+    assert vistas == [True] * 21
+    assert not r["lookahead"]["columns"]
+    assert not r["buffer"]["columns"]
 
 
 # ── Motores en marcha ────────────────────────────────────────────────────────
@@ -312,8 +315,9 @@ def test_una_serie_desconocida_o_sin_funding_para_el_motor_antes_de_conectar(
     monkeypatch.setattr(motor, "load_strategy_by_path", lambda *a, **k: Mala())
     monkeypatch.setattr(motor, "run_symbol", no_debe_arrancar)
 
+    arranque = motor.run_all([symbol], "12h", "x.py", *extra, 1000.0, 0.02, False)
     with pytest.raises(ValueError):
-        asyncio.run(motor.run_all([symbol], "12h", "x.py", *extra, 1000.0, 0.02, False))
+        asyncio.run(arranque)
 
 
 @pytest.mark.parametrize("motor", [engine_rt, engine_ai_rt], ids=["clasico", "ia"])

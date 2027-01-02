@@ -56,7 +56,7 @@ import numpy as np
 import optuna
 import pandas as pd
 from backtest_engine import run_backtest_with_predictions
-from external_features import DatosExternos, series_de
+from external_features import datos_de
 from ipc_protocol import read_request_payload, write_error, write_response
 from optuna.pruners import MedianPruner
 from shared_utils import (
@@ -872,7 +872,7 @@ def _preparar_dataset(
     strategy = load_strategy(strategy_name)
     symbol = str(payload.get("symbol", "UNKNOWN"))  # ya validados en main()
     timeframe = str(payload.get("timeframe", "UNKNOWN"))
-    datos = DatosExternos(payload.get("external_data") if series_de(strategy) else None)
+    datos = datos_de(strategy, payload.get("external_data"))
     datos.exigir(strategy, symbol)
 
     df_raw = df.reset_index() if df.index.name == "timestamp" else df.copy()

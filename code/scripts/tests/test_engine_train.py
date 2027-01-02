@@ -226,4 +226,6 @@ def test_la_columna_externa_se_guarda_entre_las_features_y_las_velas_sin_dato_no
 def test_entrenar_sin_ningun_dato_de_la_serie_falla_y_dice_que_haga_fetch(entrenar, con_miedo):
     salida = entrenar(_payload())
 
-    assert salida["exit"] == 1 and "miedo_codicia" in salida["error"] and "haz fetch" in salida["error"]
+    assert salida["exit"] == 1
+    assert "miedo_codicia" in salida["error"]
+    assert "haz fetch" in salida["error"]

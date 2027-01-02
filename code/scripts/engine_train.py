@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 from backtest_engine import run_backtest_with_predictions
 from engine_optimize import OPTUNA_SVM_MAX_SAMPLES, _prepare_svm_fit_params
-from external_features import DatosExternos, series_de
+from external_features import datos_de
 from ipc_protocol import read_request_payload, write_error, write_response
 from shared_utils import (
     PROJECT_ROOT,
@@ -96,7 +96,7 @@ def main() -> None:
 
         # Enriquecer con indicadores de la estrategia (una sola vez)
         strategy = load_strategy_by_name(strategy_name)
-        datos = DatosExternos(payload.get("external_data") if series_de(strategy) else None)
+        datos = datos_de(strategy, payload.get("external_data"))
         datos.exigir(strategy, symbol)
         logger.info("Iniciando populate_indicators para estrategia '%s'", strategy_name)
         t0 = time.perf_counter()

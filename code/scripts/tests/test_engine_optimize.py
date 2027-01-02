@@ -633,4 +633,6 @@ def test_optimizar_usa_la_columna_externa_en_features_folds_y_backtest_final(opt
 def test_optimizar_sin_ningun_dato_de_la_serie_falla_y_dice_que_haga_fetch(optimizar, con_miedo):
     salida = optimizar(_optimize_payload())
 
-    assert salida["exit"] == 1 and "miedo_codicia" in salida["error"] and "haz fetch" in salida["error"]
+    assert salida["exit"] == 1
+    assert "miedo_codicia" in salida["error"]
+    assert "haz fetch" in salida["error"]

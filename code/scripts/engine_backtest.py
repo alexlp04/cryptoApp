@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
-from external_features import DatosExternos, series_de
+from external_features import datos_de
 from ipc_protocol import read_request_payload, write_error, write_response
 from shared_utils import (
     CODE_DIR,
@@ -165,8 +165,7 @@ def main() -> None:
         logger.info("Loading strategy from: %s", strategy_path)
         strategy = load_strategy_by_path(strategy_path, capital=capital, risk_per_trade=risk_per_trade)
         strategy.timeframe = timeframe
-        # Sin EXTERNAL_DATA ni se leen: lo que mande Java no cambia nada.
-        datos = DatosExternos(payload.get("external_data") if series_de(strategy) else None)
+        datos = datos_de(strategy, payload.get("external_data"))
 
         # Los modelos son por símbolo: se cargan (y cachean) dentro del bucle
         models: dict[str, tuple] = {}

@@ -190,8 +190,10 @@ def test_sin_external_data_la_estrategia_recibe_el_mismo_df():
 
 
 def test_con_external_data_y_sin_timeframe_es_un_error():
+    estrategia, df = _Estrategia(), velas(100)
+
     with pytest.raises(ValueError, match="timeframe"):
-        run_backtest(_Estrategia(), velas(100), "BTCUSDT")
+        run_backtest(estrategia, df, "BTCUSDT")
 
 
 def test_sin_dato_dice_que_series_faltan():

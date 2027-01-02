@@ -125,3 +125,8 @@ class DatosExternos:
         momento = np.array([momento_ms])
         return [nombre for nombre in series_de(strategy)
                 if np.isnan(self.valores(nombre, _moneda_de_la_serie(nombre, symbol), momento)[0])]
+
+
+def datos_de(strategy, tabla: dict | None) -> DatosExternos:
+    """Lo que manda Java, listo para la estrategia. Si no declara EXTERNAL_DATA ni se lee: no cambia nada."""
+    return DatosExternos(tabla if series_de(strategy) else None)
