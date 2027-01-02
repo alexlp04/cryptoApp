@@ -350,8 +350,8 @@ public final class PruebaExchange {
         if (libres == null) {
             comprobar("se puede leer el saldo al acabar", false, "el saldo de " + base, "sin respuesta");
         }
-        // De la prueba no puede sobrar más de lo que se compró.
-        if (sobran.compareTo(recibidas.add(restos())) > 0) {
+        // De la prueba no puede sobrar más de lo comprado. Sin compra confirmada, lo que aparezca es suyo.
+        if (recibidas.signum() > 0 && sobran.compareTo(recibidas.add(restos())) > 0) {
             avisarDeMonedasAjenas(sobran.subtract(pendiente()));
             return pendiente();
         }
@@ -376,7 +376,7 @@ public final class PruebaExchange {
             salida.accept("No se ha comprado nada.");
             return;
         }
-        if (recibidas.signum() == 0) {
+        if (recibidas.signum() == 0 && sinMonedas) {
             salida.accept("No consta ninguna compra. Si apareciera más tarde en la web de " + exchange.nombre()
                     + ", vende esos " + base + " a mano.");
         }

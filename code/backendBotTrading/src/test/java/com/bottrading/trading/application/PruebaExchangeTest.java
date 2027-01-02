@@ -168,6 +168,22 @@ class PruebaExchangeTest {
     }
 
     @Test
+    @DisplayName("compra invisible cuyo saldo aparece al final: es de la prueba, y no se repite")
+    void compra_que_aparece_tarde() {
+        banco.pierdeCompra = true;
+        banco.compraInvisible = true;
+        banco.retrasoSaldo = 10; // las consultas que se hacen antes de darla por no confirmada
+
+        assertFalse(probar());
+
+        assertEquals(List.of("comprar"), banco.envios);
+        contiene("QUEDAN 0.00013 BTC");
+        contiene("compra " + banco.ids.get(0));
+        assertFalse(pantalla().contains("ajeno"), pantalla());
+        assertFalse(pantalla().contains("No consta ninguna compra"), pantalla());
+    }
+
+    @Test
     @DisplayName("compra que nunca llegó: no se repite ni se vende nada")
     void compra_no_llega() {
         banco.libre.put("BTC", BigDecimal.ONE);
