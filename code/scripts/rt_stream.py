@@ -6,7 +6,8 @@ quedan en cada motor. Qué cubre:
   - ponerse al día al conectar, al reconectar y si falta el cierre de la vela anterior: sembrar el buffer por REST
     y, si hay hora vigilada, pedir las velas de 1 minuto desde ella. Si algo falla queda pendiente y se reintenta;
     mientras, la hora vigilada no avanza,
-  - silencio: un stream conectado que no manda nada en STALE_AFTER_SECONDS se da por muerto y se reconecta,
+  - silencio: un stream conectado que no manda nada en STALE_AFTER_SECONDS se da por muerto y se reconecta con la
+    espera inicial (un par sin movimiento no es un fallo de red; no conectar a tiempo sí lo es),
   - mensajes que no son velas, JSON roto o velas fuera de orden se descartan sin reconectar.
 """
 from __future__ import annotations
@@ -134,6 +135,7 @@ async def kline_events(
     closed_open_time: int | None = None  # última vela de la que llegó el cierre
 
     while True:
+        silent = False  # conectado pero sin mensajes: no es un fallo de red, no alarga la espera
         try:
             async with websockets.connect(url) as ws:
                 logger.info("Conectado a WebSocket de Binance para %s", symbol)
@@ -147,6 +149,9 @@ async def kline_events(
                         msg = await asyncio.wait_for(messages.__anext__(), STALE_AFTER_SECONDS)
                     except StopAsyncIteration:
                         break  # cierre ordenado del servidor (Binance corta cada 24 h)
+                    except TimeoutError:
+                        silent = True
+                        break
                     parsed = _parse(msg)
                     if parsed is None:
                         continue
@@ -190,9 +195,11 @@ async def kline_events(
                     yield KlineEvent(data, k, missed, lost_close, caught_up=not pending)
                     if not pending:
                         watched[symbol] = _watched_time(data, k, timeframe)
-            logger.warning("Stream de %s cerrado por el servidor; reconectando en %.0fs", symbol, retry_delay)
-        except TimeoutError:
-            logger.warning("Stream de %s sin datos en %.0fs; reconectando", symbol, STALE_AFTER_SECONDS)
+            if silent:
+                retry_delay = INITIAL_RETRY_DELAY
+                logger.warning("Stream de %s sin datos en %.0fs; reconectando", symbol, STALE_AFTER_SECONDS)
+            else:
+                logger.warning("Stream de %s cerrado por el servidor; reconectando en %.0fs", symbol, retry_delay)
         except websockets.ConnectionClosed as exc:
             logger.warning("Stream de %s cortado (%s); reconectando en %.0fs", symbol, exc, retry_delay)
         except OSError as exc:
