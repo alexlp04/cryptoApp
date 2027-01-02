@@ -64,6 +64,7 @@ class ExchangeTest {
     private boolean existe;
     private String estadoOrden;
     private int falloAlEnviar;
+    private int falloAlConsultar;
     private boolean cuerpoIlegible;
     /** Campos de más en la orden que devuelve el servidor, con la coma delante. */
     private String campoHora;
@@ -72,6 +73,7 @@ class ExchangeTest {
     void arrancar() throws IOException {
         existe = true;
         falloAlEnviar = 0;
+        falloAlConsultar = 0;
         cuerpoIlegible = false;
         log.start();
         registro.addAppender(log);
@@ -96,6 +98,10 @@ class ExchangeTest {
             if (ruta.contains("ZZZ")) { // par que no existe
                 estado = bitvavo ? 400 : 200;
                 respuesta = bitvavo ? "{\"errorCode\":205,\"error\":\"market parameter is invalid.\"}" : "[]";
+            }
+            if (!envio && falloAlConsultar > 0 && ruta.contains("clientOrderId")) {
+                estado = falloAlConsultar;
+                respuesta = error();
             }
             if (envio && cuerpoIlegible) {
                 respuesta = "<html>mantenimiento</html>";
@@ -343,6 +349,21 @@ class ExchangeTest {
         exchange.buscar("BTC", ID);
         assertEquals(1, lineas().size(), () -> lineas().toString());
         assertTrue(lineas().get(0).contains("\"status\":\"filled\""), lineas().get(0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {BITVAVO, "bit2me"})
+    @DisplayName("Con el límite de peticiones, la compra es un rechazo seguro y la búsqueda no da por no existente")
+    void limiteDePeticiones(String nombre) {
+        ExchangePort exchange = conectar(nombre);
+        falloAlEnviar = 429;
+
+        ExchangeException e = assertThrows(ExchangeException.class, () -> exchange.comprar("BTC", BigDecimal.TEN, ID));
+        assertFalse(e.isIncierta(), "no compró");
+        assertEquals(1, envios().size());
+
+        falloAlConsultar = 429;
+        assertThrows(ExchangeException.class, () -> exchange.buscar("BTC", ID));
     }
 
     @Test
