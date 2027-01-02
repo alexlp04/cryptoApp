@@ -528,3 +528,19 @@ def test_sin_external_data_en_la_estrategia_lo_que_mande_java_no_cambia_nada(mon
                     external_data={"basura": 1})
 
     assert con == sin
+
+
+def test_un_backtest_con_modelo_escribe_su_csv_si_se_pide(monkeypatch, tmp_path):
+    class _CompraSiempre:
+        warmup_candles, train_end_ts = 1, None
+
+        def predict(self, x, verbose=0):
+            return np.full((len(x), 1), 0.9)
+
+    monkeypatch.setattr(engine_backtest, "load_model", lambda *a, **k: (_CompraSiempre(), "deep_learning", None))
+    velas = {"BTCUSDT": _velas_diarias([100, 101, 102, 103])}
+
+    _ejecutar(monkeypatch, tmp_path, velas, estrategia=_ConDatos(), timeframe="1d", model_name="nn",
+              external_data=_miedo_del_2_de_enero(), escribir_trades=True)
+
+    assert (tmp_path / "BTCUSDT-1d-trades_backtest.csv").exists()

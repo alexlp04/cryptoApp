@@ -209,7 +209,7 @@ def main() -> None:
 
         resultado: dict = {"stats": [], "cartera": None}  # None: ninguna moneda tenía velas
         if monedas:
-            on_trade = registro_csv(carpeta_estrategia, timeframe) if escribir_trades and not model_name else None
+            on_trade = registro_csv(carpeta_estrategia, timeframe) if escribir_trades else None
             resultado = run_portfolio(strategy, monedas, fee_rate, slippage, execution, on_trade)
         for stats in resultado["stats"]:
             logger.info("Backtest para %s: %d ops, win_rate=%.1f%%, pf=%.4f, resultado: %s", stats["symbol"],
