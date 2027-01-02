@@ -34,9 +34,12 @@ MessagePack válidos. Rechaza con `ValueError` cualquier otra forma (JSON plano,
 msgpack sin frame, frame truncado, longitud inválida, envelope sin `payload`,
 versión no soportada). No hay rutas legacy.
 
-### Avisos a los engines RT (`RT_POSITION`)
+### Avisos a los engines RT (`RT_POSITION`, `RT_EXTERNAL`)
 
-Java los manda por el stdin del motor en marcha para decirle lo que de verdad hay abierto en una moneda. No tienen respuesta.
+Java los manda por el stdin del motor en marcha. No tienen respuesta. Un hilo (`listen_java_messages`) los distingue por
+`message_type`; un tipo desconocido se registra y se ignora.
+
+`RT_POSITION` dice lo que de verdad hay abierto en una moneda:
 
 ```
 {"symbol": "BTCUSDT",
@@ -44,8 +47,18 @@ Java los manda por el stdin del motor en marcha para decirle lo que de verdad ha
  "stopped_at": ms UTC del último stop u objetivo | null}
 ```
 
-Los lee un hilo (`listen_position_updates`), que guarda el último de cada moneda; el motor lo aplica al llegar el siguiente mensaje
-de Binance. La configuración inicial lleva lo mismo en `open_positions` y `last_stops` (`{moneda: ms UTC}`).
+Se guarda el último de cada moneda; el motor lo aplica al llegar el siguiente mensaje de Binance. La configuración inicial lleva
+lo mismo en `open_positions` y `last_stops` (`{moneda: ms UTC}`). Uno ilegible deja al motor sin escuchar más avisos.
+
+`RT_EXTERNAL` trae datos externos nuevos, que se **añaden** a los que el motor ya tenía y valen desde la siguiente evaluación:
+
+```
+{"external_data": {"nombre": [...], "moneda": ["BTC" | "", ...], "fecha": ["YYYY-MM-DD", ...],
+                   "valor": [...], "visto_en": [ms UTC, ...]}}
+```
+
+Son cinco listas del mismo largo. La configuración inicial lleva la misma clave `external_data` (puede faltar o venir vacía).
+Un `RT_EXTERNAL` roto se registra y se descarta; se sigue escuchando.
 
 ### Datos externos (`engine_external.py`)
 
@@ -77,6 +90,11 @@ PREFIJO\t<JSON>
 | Prefijo | Significado | Definición |
 | --- | --- | --- |
 | `SIGNAL\t` | Señal de trading (BUY/SELL) | `shared_utils.build_signal_line()` |
+| `HEARTBEAT\t` | Liveness cada 15 s | `shared_utils.build_heartbeat_line()` |
+
+El latido es `{"type": "heartbeat", "watched_until": {moneda: ms UTC}, "sin_externos": ["funding"]}`. `sin_externos` son las
+series de la estrategia que en ese momento no tienen dato válido en alguna de sus monedas (vacía si no falta ninguna o no usa
+ninguna). Sin dato no se abren posiciones; las salidas por señal (salvo con modelo, que no predice), stop y objetivo siguen.
 
 - **Python emite** con `build_signal_line(signal)` (fuente única del formato).
 - **Java parsea** línea a línea con `SignalProtocolParser.parseLineaLog(...)`.

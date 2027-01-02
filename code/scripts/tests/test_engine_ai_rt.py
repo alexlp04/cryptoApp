@@ -635,10 +635,11 @@ def test_run_all_deja_un_aviso_inicial_por_cada_ultimo_stop(monkeypatch):
     async def fake_run_symbol(symbol, *args, updates=None, **kwargs):
         recibido[symbol] = dict(updates)
 
-    async def sin_latido(watched):
+    async def sin_latido(watched, sin_externos):
         return None
 
     monkeypatch.setattr(engine_ai_rt, "run_symbol", fake_run_symbol)
+    monkeypatch.setattr(engine_ai_rt, "load_strategy_by_path", lambda *a, **k: _FeatStrategy(1.0))
     monkeypatch.setattr(engine_ai_rt, "emit_heartbeats", sin_latido)
     posicion = {"stop": 95.0, "take_profit": 110.0, "side": "LONG"}
     nuevo = {"symbol": "SOLUSDT", "position": None, "stopped_at": 9}  # llegado por stdin antes de arrancar
@@ -666,7 +667,7 @@ def test_main_escucha_stdin_despues_de_la_configuracion(monkeypatch):
 
     monkeypatch.setattr(engine_ai_rt, "open_raw_stdin", lambda: canal)
     monkeypatch.setattr(engine_ai_rt, "read_request_payload", lambda stream: payload if stream is canal else None)
-    monkeypatch.setattr(engine_ai_rt, "listen_position_updates", lambda s, u: escucha.append((s, u)))
+    monkeypatch.setattr(engine_ai_rt, "listen_java_messages", lambda s, u, a: escucha.append((s, u)))
     monkeypatch.setattr(engine_ai_rt, "run_all", fake_run_all)
     engine_ai_rt.main()
 

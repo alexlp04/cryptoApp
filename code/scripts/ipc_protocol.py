@@ -4,6 +4,7 @@ import struct
 import sys
 import threading
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 import msgpack
@@ -59,6 +60,11 @@ def read_request_payload(stream: Any = None) -> dict[str, Any]:
 
     ``stream``: binario con ``read(n)``; por defecto ``sys.stdin.buffer``.
     """
+    return _read_message(stream)[1]
+
+
+def _read_message(stream: Any = None) -> tuple[str | None, dict[str, Any]]:
+    """(message_type, payload) del siguiente frame, con las reglas de ``read_request_payload``."""
     stream = sys.stdin.buffer if stream is None else stream
     header = _read_up_to(stream, HEADER_BYTES)
     if not header:
@@ -100,7 +106,7 @@ def read_request_payload(stream: Any = None) -> dict[str, Any]:
         raise ValueError(  # noqa: TRY004 - error de protocolo, no de tipo
             "IPC envelope sin 'payload' de tipo objeto"
         )
-    return _to_text_keys(payload)
+    return envelope.get("message_type"), _to_text_keys(payload)
 
 
 def open_raw_stdin() -> Any:
@@ -112,14 +118,28 @@ def open_raw_stdin() -> Any:
     return open(sys.stdin.fileno(), "rb", buffering=0, closefd=False)
 
 
-def listen_position_updates(stream: Any, updates: dict[str, dict]) -> threading.Thread:
-    """Hilo que deja en ``updates`` el último aviso de Java (``RT_POSITION``) de cada moneda."""
+def listen_java_messages(
+    stream: Any, updates: dict[str, dict], add_external: Callable[[dict], None],
+) -> threading.Thread:
+    """Hilo que atiende lo que Java manda a un motor RT en marcha.
+
+    ``RT_POSITION``: deja en ``updates`` el último aviso de cada moneda. ``RT_EXTERNAL``: pasa su
+    ``external_data`` a ``add_external``; uno roto se descarta y se sigue escuchando.
+    """
 
     def escuchar() -> None:
         try:
             while True:
-                payload = read_request_payload(stream)
-                updates[payload["symbol"]] = payload
+                message_type, payload = _read_message(stream)
+                if message_type == "RT_POSITION":
+                    updates[payload["symbol"]] = payload
+                elif message_type == "RT_EXTERNAL":
+                    try:
+                        add_external(payload["external_data"])
+                    except Exception:
+                        logger.exception("Datos externos de Java ilegibles: se descartan")
+                else:
+                    logger.warning("Mensaje de Java de tipo desconocido, se ignora: %r", message_type)
         except _FinDeEntrada:
             return
         except Exception:
