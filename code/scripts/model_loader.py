@@ -226,7 +226,8 @@ def senales_del_modelo(
 
     clases = a_originales(model.predict(x))
     clases_modelo = a_originales(getattr(model, "classes_", [])).tolist()
-    clases_originales = clases_modelo if label_classes is None else list(label_classes)
+    # Mandan las del modelo: puede no haber visto alguna de las que conoce el codificador.
+    clases_originales = clases_modelo or list(label_classes or [])
     try:
         probabilidades = np.asarray(model.predict_proba(x))
     except AttributeError:  # SVM final: se guarda sin predict_proba, así que decide sin umbral

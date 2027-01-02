@@ -97,6 +97,16 @@ def test_ml_standard_decodifica_clases_codificadas(encoded, esperado):
     assert _predict_ml_standard(model, None, "xgb", "BTCUSDT", [-1, 0, 1]) == esperado
 
 
+def test_un_modelo_que_solo_vio_dos_de_las_tres_clases_decide_como_binario():
+    """Mandan las clases del modelo, no las del codificador: sin -1 entre las suyas, el 0 vende (#194)."""
+    from engine_ai_rt import _predict_ml_standard
+
+    model = _FakeSklearnModel(1, [0.9, 0.1])
+    model.classes_ = (1, 2)  # codificadas: solo vio las originales 0 y 1
+
+    assert _predict_ml_standard(model, None, "svm", "BTCUSDT", [-1, 0, 1]) == "SELL"
+
+
 # ── Features sin NaN→0, backfill REST y fallos del modelo (#72 #96) ──────────
 
 import asyncio
