@@ -231,7 +231,11 @@ def test_un_aviso_a_mitad_de_sesion_cambia_la_decision_siguiente(monkeypatch, ca
     assert _senales(monkeypatch, capsys, _Siempre(), mensajes, datos) == ["BUY"]
 
 
-def test_sin_dato_se_vende_pero_no_se_gira_a_corto(monkeypatch, capsys):
+@pytest.mark.parametrize(("externos", "esperado"), [
+    ([("miedo_codicia", "", 9, 30.0, 0)], ["SELL", "SHORT"]),
+    ([], ["SELL"]),
+], ids=["con dato", "sin dato"])
+def test_sin_dato_se_vende_pero_no_se_gira_a_corto(monkeypatch, capsys, externos, esperado):
     class Giro(_Siempre):
         allow_short = True
 
@@ -244,21 +248,33 @@ def test_sin_dato_se_vende_pero_no_se_gira_a_corto(monkeypatch, capsys):
         def should_cover(self, row):
             return False
 
+        def get_short_stop_loss(self, entry_price, row):
+            return entry_price * 1.5
+
+        def get_short_take_profit(self, entry_price, row):
+            return entry_price * 0.5
+
+    datos = DatosExternos(_tabla(*externos) if externos else None)
     posicion = {"stop": 50.0, "take_profit": 200.0, "side": "LONG"}
 
-    assert _senales(monkeypatch, capsys, Giro(), lambda: [_cierre(20)], DatosExternos(), posicion) == ["SELL"]
+    assert _senales(monkeypatch, capsys, Giro(), lambda: [_cierre(20)], datos, posicion) == esperado
 
 
-def test_la_ia_no_predice_sin_dato():
+@pytest.mark.parametrize("features", [("mom", "ext_miedo_codicia"), ("mom",)],
+                         ids=["la serie es feature", "la serie no es feature"])
+def test_la_ia_no_predice_sin_dato(features):
+    # Sin la serie entre las features no hay NaN que lo delate: calla por EXTERNAL_DATA, como el backtest.
+    modelo = _Modelo()
+    modelo.feature_cols = features
     buffer = _velas(30).to_dict("records")
 
-    sin = engine_ai_rt._prepare_feature_row(buffer, _ConMiedo(), "BTCUSDT", "m", _Modelo(), DatosExternos(), "12h")
+    sin = engine_ai_rt._prepare_feature_row(buffer, _ConMiedo(), "BTCUSDT", "m", modelo, DatosExternos(), "12h")
     con = engine_ai_rt._prepare_feature_row(
-        buffer, _ConMiedo(), "BTCUSDT", "m", _Modelo(),
+        buffer, _ConMiedo(), "BTCUSDT", "m", modelo,
         DatosExternos(_tabla(("miedo_codicia", "", 13, 30.0, 0))), "12h")
 
     assert sin is None
-    assert con[0][1] == 30
+    assert con.shape == (1, len(features))
 
 
 # ── Latido y arranque ────────────────────────────────────────────────────────
