@@ -17,6 +17,7 @@ Payload de entrada (desde AIOptimizationService.java):
     "cv_folds":      int     — k en k-fold CV (default 5)
     "strategy_name": str?    — nombre de la estrategia Python (opcional)
     "warmup_candles":int?    — velas de calentamiento (solo con strategy_name)
+    "external_data": dict?   — datos externos, si la estrategia declara EXTERNAL_DATA (ver external_features.py)
   }
 
 Payload de salida:
@@ -55,6 +56,7 @@ import numpy as np
 import optuna
 import pandas as pd
 from backtest_engine import run_backtest_with_predictions
+from external_features import DatosExternos, series_de
 from ipc_protocol import read_request_payload, write_error, write_response
 from optuna.pruners import MedianPruner
 from shared_utils import (
@@ -868,6 +870,10 @@ def _preparar_dataset(
 
     logger.info("Modo dinámico activado con estrategia: %s", strategy_name)
     strategy = load_strategy(strategy_name)
+    symbol = str(payload.get("symbol", "UNKNOWN"))  # ya validados en main()
+    timeframe = str(payload.get("timeframe", "UNKNOWN"))
+    datos = DatosExternos(payload.get("external_data") if series_de(strategy) else None)
+    datos.exigir(strategy, symbol)
 
     df_raw = df.reset_index() if df.index.name == "timestamp" else df.copy()
     if "timestamp" not in df_raw.columns:
@@ -890,13 +896,13 @@ def _preparar_dataset(
 
     logger.info("Calculando indicadores — conjunto TRAIN...")
     t0 = time.monotonic()
-    df_train_enriched = strategy.populate_indicators(df_train_raw.copy())
+    df_train_enriched = datos.enriquecer(strategy, df_train_raw.copy(), symbol, timeframe)
     logger.info("populate_indicators TRAIN: %.2fs (%d filas)",
                 time.monotonic() - t0, len(df_train_enriched))
 
     logger.info("Calculando indicadores — conjunto TEST (con buffer de calentamiento)...")
     t1 = time.monotonic()
-    df_test_enriched_buf = strategy.populate_indicators(df_test_buffer_raw.copy())
+    df_test_enriched_buf = datos.enriquecer(strategy, df_test_buffer_raw.copy(), symbol, timeframe)
     buffer_rows = raw_split_idx - buffer_start
     df_test_enriched = df_test_enriched_buf.iloc[buffer_rows:].reset_index(drop=True)
     logger.info("populate_indicators TEST: %.2fs (%d filas)",
