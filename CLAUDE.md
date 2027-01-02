@@ -75,11 +75,11 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (852 tests)
+mvn test          # JUnit + H2 (879 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 685 tests
+pytest code/scripts/tests -q   # 753 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
 
@@ -193,7 +193,7 @@ Python: `ipc_protocol.py` (`read_request_payload`, `write_response`, `write_erro
 | Línea | Significado |
 |---|---|
 | `SIGNAL\t<json>` | Señal de trading → parseada a `SignalDTO` |
-| `HEARTBEAT\t{"type":"heartbeat","watched_until":{"BTCUSDT":<ms>}}` | Liveness (watchdog de inactividad) y hasta qué hora se ha vigilado cada moneda |
+| `HEARTBEAT\t{"type":"heartbeat","watched_until":{"BTCUSDT":<ms>},"sin_externos":["funding"]}` | Liveness (watchdog de inactividad), hasta qué hora se ha vigilado cada moneda y qué datos externos faltan (solo si falta alguno) |
 | cualquier otra | Log, se registra como `PYLOG` |
 
 Parser: `SignalProtocolParser.java`. JSON malformado se ignora, no aborta la sesión.
@@ -206,6 +206,9 @@ El motor apunta su señal al emitirla y se corrige con el aviso (`PositionTracke
 - La configuración y los avisos comparten el bloqueo de la ejecución: ninguno se adelanta ni se pierde al arrancar.
 - Una compra que falla no se reintenta, pero su aviso sí, en cada latido hasta que la base responda.
 - Una posición real que ya se está vendiendo cuenta como cerrada para el motor.
+- El segundo aviso es `RT_EXTERNAL` (`{"external_data": {…}}`): filas nuevas de los datos externos, que se suman a las de la configuración.
+  Va en un hilo por motor para que uno atascado no retenga la descarga, y el watchdog se lanza **antes** de enviar la configuración:
+  con el histórico externo no cabe en el buffer del pipe y un motor que no lea la dejaría bloqueada.
 - Los motores leen stdin sin buffer (`open_raw_stdin`): con el normal, un hilo bloqueado leyendo aborta Python al salir.
 
 Reglas: **siempre** `flush=True` al emitir; nunca escribir texto suelto en stdout dentro de
@@ -233,6 +236,9 @@ Puntos que suelen malinterpretarse:
 - El capital usa `Decimal`, no `float`.
 - `get_stop_loss` es **obligatorio y válido** (positivo y por debajo de la entrada): de él sale el tamaño
   de la posición. Una señal de compra sin stop válido se descarta, no se opera con tamaño fijo.
+- `EXTERNAL_DATA = ("miedo_codicia", "funding")` pide datos externos: el motor pone las columnas `ext_<nombre>` antes de
+  `populate_indicators` (ver «Datos externos»). Entran solas en las features del modelo, salvo que la estrategia escriba su propia lista en
+  `get_feature_columns`: entonces hay que añadirlas a mano.
 - Las features de contexto (ATR, ROC, Bollinger) alimentan al modelo aunque no las use
   `should_buy` — dan señales ortogonales.
 
@@ -398,7 +404,18 @@ Límites:
 Miedo y codicia, visitas, funding, métricas on-chain, stablecoins, VIX, dólar y titulares (CoinDesk, Cointelegraph, /biz/).
 `scripts/external_data.py` es el único que habla con las fuentes. La app los guarda en `dato_externo` y `titular` con
 `CRYPTOAPP_EXTERNAL_DATA=true` (activado en el compose): las series a la 01:10 UTC y los titulares cada 4 horas. Se consultan con
-`GET /api/v1/external` o la herramienta `datos_externos` del MCP. Todavía no los usa nada en vivo.
+`GET /api/v1/external` o la herramienta `datos_externos` del MCP. En el PC, sin esa variable, los pone al día cada `fetch`, entrenamiento u
+optimización, como mucho una vez por hora; si una fuente falla se avisa y las velas se guardan igual.
+
+Una estrategia los usa declarando `EXTERNAL_DATA` (en `external_data.RETRASO_DIAS` están los nombres). La regla de qué valor se ve en cada vela
+es una sola, `external_features.py`, y la usan backtest, entrenamiento, optimización, motores en vivo y banco:
+- El dato de un día vale desde que acaba su retraso más dos horas (la descarga es a las 01:10 UTC) y hasta 7 días después si no llega otro más nuevo.
+- Sin un dato válido la estrategia **no abre posiciones** pero sí vende por su señal; un modelo no predice. Stop y objetivo se vigilan siempre.
+  El backtest hace lo mismo y cuenta esas velas en `velas_sin_externos`.
+- Si de una serie no hay ni un dato, backtest, entrenamiento y optimización fallan y piden `fetch`; en vivo la estrategia arranca sin
+  comprar y `/status` lo dice en `sinExternos`, sin pasar a DOWN.
+- Una serie mal escrita, o funding de una moneda que no lo tiene, se rechaza al lanzar, antes de reservar fondos.
+- `replay_check.py` y `consistency_check.py` los reciben con `--externos datos.csv --symbol BTCUSDT`.
 
 Decisiones que no deben deshacerse:
 - Los métodos `@Scheduled` solo encargan la descarga a un hilo propio (`ExternalDataSchedule`). Spring tiene un solo hilo para
@@ -407,8 +424,8 @@ Decisiones que no deben deshacerse:
 - El texto de los titulares lo escribe cualquiera: no sale por la API, el MCP ni los logs.
 - Una fuente caída no afecta a las demás ni pone la app en DOWN.
 
-Límite: se pide todo el histórico mientras alguna serie no tenga ninguna fila; después, solo los últimos 10 días. Una moneda del
-funding que falle la primera vez, o un corte de más de 10 días, deja un hueco que no se rellena solo.
+- Cada serie, y en el funding cada moneda, se pide desde 10 días antes de su última fila, o desde 2017 si no tiene ninguna: una que falle
+  la primera vez o un corte largo se rellenan solos. Nunca hay dos descargas a la vez.
 
 ## Conexión con Binance (REST y WebSocket)
 
