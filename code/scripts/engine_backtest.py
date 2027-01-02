@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
+from external_features import DatosExternos, series_de
 from ipc_protocol import read_request_payload, write_error, write_response
 from shared_utils import (
     CODE_DIR,
@@ -164,6 +165,8 @@ def main() -> None:
         logger.info("Loading strategy from: %s", strategy_path)
         strategy = load_strategy_by_path(strategy_path, capital=capital, risk_per_trade=risk_per_trade)
         strategy.timeframe = timeframe
+        # Sin EXTERNAL_DATA ni se leen: lo que mande Java no cambia nada.
+        datos = DatosExternos(payload.get("external_data") if series_de(strategy) else None)
 
         # Los modelos son por símbolo: se cargan (y cachean) dentro del bucle
         models: dict[str, tuple] = {}
@@ -185,6 +188,7 @@ def main() -> None:
             if candles is None or len(candles) == 0:
                 skipped_symbols.append(symbol)
                 continue
+            datos.exigir(strategy, symbol)  # aquí no se omite la moneda: falla el backtest entero
             df = pd.DataFrame(candles)
             for col in ("open", "high", "low", "close", "volume"):
                 if col in df.columns:
@@ -211,9 +215,10 @@ def main() -> None:
                         continue
                 model, model_type, label_classes = models[symbol]
                 df = _evaluation_window(
-                    strategy.populate_indicators(df.copy()), model, strategy, include_train, symbol)
+                    datos.enriquecer(strategy, df.copy(), symbol, timeframe),
+                    model, strategy, include_train, symbol)
             else:
-                df = strategy.populate_indicators(df)
+                df = datos.enriquecer(strategy, df, symbol, timeframe)
             # Después de los indicadores: así usan las velas anteriores a `desde`, pero no se opera con ellas.
             if desde is not None:
                 df = df[df["timestamp"] >= desde].reset_index(drop=True)

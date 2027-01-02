@@ -8,6 +8,7 @@ import optuna
 import pytest
 import shared_utils
 from engine_optimize import _SUGGEST_FN, _prepare_optuna_sklearn_params
+from externos_de_prueba import EstrategiaConMiedo, miedo_desde
 from shared_utils import _is_gpu_runtime_error, build_sklearn_model, fit_sklearn_model
 
 
@@ -599,3 +600,37 @@ def test_el_resultado_de_optimizar_trae_f1_de_train_y_baseline(optimizar):
 
     assert {"f1", "f1_train", "f1_baseline"} <= finales.keys()
     assert finales["f1_train"] > finales["f1_baseline"]
+
+
+# ── Datos externos (#192) ────────────────────────────────────────────────────
+
+@pytest.fixture
+def con_miedo(monkeypatch):
+    import engine_optimize
+    monkeypatch.setattr(engine_optimize, "load_strategy", lambda nombre: EstrategiaConMiedo())
+    _referencia(monkeypatch, 0.0)
+
+
+def test_optimizar_usa_la_columna_externa_en_features_folds_y_backtest_final(optimizar, con_miedo, monkeypatch):
+    import engine_optimize
+    original = engine_optimize.run_backtest_with_predictions
+    columnas = []
+
+    def espia(strategy, df, *args, **kwargs):
+        columnas.append(bool(df["ext_miedo_codicia"].notna().all()))
+        return original(strategy, df, *args, **kwargs)
+
+    monkeypatch.setattr(engine_optimize, "run_backtest_with_predictions", espia)
+
+    salida = optimizar(_optimize_payload(n_trials=1, external_data=miedo_desde("2023-11-20")))
+
+    assert salida["tipo"] == "OPTIMIZE_RESPONSE", salida.get("error")
+    assert sorted(salida["body"]["feature_cols"]) == ["ext_miedo_codicia", "ret_1"]
+    assert columnas == [True] * 3  # los dos folds y el test, sin ninguna vela sin dato
+    assert salida["body"]["data_info"]["total_filas"] < 900 - 150  # sin las velas anteriores al primer dato
+
+
+def test_optimizar_sin_ningun_dato_de_la_serie_falla_y_dice_que_haga_fetch(optimizar, con_miedo):
+    salida = optimizar(_optimize_payload())
+
+    assert salida["exit"] == 1 and "miedo_codicia" in salida["error"] and "haz fetch" in salida["error"]

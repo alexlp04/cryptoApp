@@ -107,6 +107,19 @@ class DatosExternos:
                 df[f"ext_{nombre}"] = self.valores(nombre, _moneda_de_la_serie(nombre, symbol), cierres)
         return strategy.populate_indicators(df)
 
+    def exigir(self, strategy, symbol: str) -> None:
+        """Error si de una serie de la estrategia no hay ni un dato: si no, se vería como que no quiso comprar.
+
+        Es para backtest, entrenamiento y optimización. En vivo no: allí solo se deja de comprar.
+        """
+        faltan = []
+        for nombre in series_de(strategy):
+            moneda = _moneda_de_la_serie(nombre, symbol)
+            if (nombre, moneda) not in self._series:
+                faltan.append(f"{nombre} de {moneda}" if moneda else nombre)
+        if faltan:
+            raise ValueError(f"No hay ningún dato de {', '.join(faltan)}: haz fetch")
+
     def sin_dato(self, strategy, symbol: str, momento_ms: int) -> list[str]:
         """Las series de la estrategia que en ese momento no tienen un valor válido."""
         momento = np.array([momento_ms])
