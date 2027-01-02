@@ -208,17 +208,30 @@ def senales_del_modelo(
     La usan el backtest y el motor RT: así los dos deciden igual.
     """
     if model_type == "deep_learning":
-        raw = np.asarray(model.predict(x, verbose=0))
-        clases = decode_deep_learning(raw, label_classes)
-        if label_classes is not None:
-            tres_clases = -1 in label_classes
-        else:
-            tres_clases = raw.ndim == 2 and raw.shape[1] > 2
-        senales = np.where(clases == NEUTRAL, 0, clases)
-        if not tres_clases:
-            senales = np.where(clases == 0, -1, senales)
-        return senales.astype(int), raw
+        return _senales_de_red(model, x, label_classes)
+    return _senales_de_modelo_clasico(model, x, label_classes)
 
+
+def _senales_de_red(
+    model: Any, x: np.ndarray, label_classes: list[int] | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Modelos TensorFlow/Keras."""
+    raw = np.asarray(model.predict(x, verbose=0))
+    clases = decode_deep_learning(raw, label_classes)
+    if label_classes is not None:
+        tres_clases = -1 in label_classes
+    else:
+        tres_clases = raw.ndim == 2 and raw.shape[1] > 2
+    senales = np.where(clases == NEUTRAL, 0, clases)
+    if not tres_clases:
+        senales = np.where(clases == 0, -1, senales)
+    return senales.astype(int), raw
+
+
+def _senales_de_modelo_clasico(
+    model: Any, x: np.ndarray, label_classes: list[int] | None,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Modelos scikit-learn, XGBoost y LightGBM."""
     def a_originales(codificadas) -> np.ndarray:
         # El modelo se entrena con etiquetas codificadas (LabelEncoder).
         codificadas = np.asarray(codificadas).astype(int)

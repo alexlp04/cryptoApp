@@ -158,6 +158,7 @@ def main() -> None:
 
         # Entrenamiento
         if is_deep_learning:
+            familia = "deep_learning"
             logger.info(
                 "Seleccionado: Red Neuronal Profunda (Deep Learning) - n_clases=%d", n_classes
             )
@@ -179,6 +180,7 @@ def main() -> None:
             }
 
         else:
+            familia = "ml_standard"
             logger.info("Seleccionado: Modelo ML clasico (%s)", model_type.upper())
             fit_params = hyperparams
             if model_type == "svm":
@@ -241,8 +243,7 @@ def main() -> None:
             logger.info("Modelo guardado en: %s", model_path)
 
         # Backtest real sobre test set con predicciones del modelo (P1.1)
-        senales_test, _ = senales_del_modelo(
-            model, "deep_learning" if is_deep_learning else "ml_standard", X_test, label_encoder.classes_.tolist())
+        senales_test, _ = senales_del_modelo(model, familia, X_test, label_encoder.classes_.tolist())
         df_test = df_enriched_full[
             df_enriched_full["timestamp"].isin(timestamps_test)
         ].sort_values("timestamp").reset_index(drop=True)

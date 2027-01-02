@@ -176,7 +176,8 @@ def test_un_modelo_binario_que_duda_opera_igual_en_el_backtest_y_en_vivo():
     r = replay_vs_backtest(_EstrategiaIA, _velas_ia(), window=100, candles=250, ai_model=(_ModeloDudoso(), [0, 1]))
 
     assert r["backtest"] >= 6, "el escenario debe operar para que la comparación valga"
-    assert not r["only_backtest"] and not r["only_rt"]
+    assert not r["only_backtest"]
+    assert not r["only_rt"]
 
 
 def test_la_comparacion_detecta_un_backtest_que_decide_sin_umbral(monkeypatch):

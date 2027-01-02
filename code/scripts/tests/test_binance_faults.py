@@ -244,8 +244,9 @@ def test_si_se_agota_el_tiempo_al_conectar_la_espera_crece_y_no_se_confunde_con_
     # acepta la conexión TCP pero nunca contesta al saludo del WebSocket
     with socket.create_server(("127.0.0.1", 0)) as mudo:
         monkeypatch.setattr(shared_utils, "WS_BASE_URL", f"ws://127.0.0.1:{mudo.getsockname()[1]}/ws")
+        recogida = _collect(1, None)
         with _rest(monkeypatch), pytest.raises(asyncio.CancelledError):
-            asyncio.run(_collect(1, None))
+            asyncio.run(recogida)
 
     assert esperas == [0.02, 0.04, 0.08]
     assert "Sin conexión con Binance" in caplog.text
@@ -254,9 +255,10 @@ def test_si_se_agota_el_tiempo_al_conectar_la_espera_crece_y_no_se_confunde_con_
 
 def test_varios_silencios_seguidos_reconectan_siempre_con_la_espera_inicial(monkeypatch):
     esperas = _anotar_esperas(monkeypatch, 3)
+    sesiones = [[Hang()], [Hang()], [Hang()]]
 
     with pytest.raises(asyncio.CancelledError):
-        _stream(monkeypatch, [[Hang()], [Hang()], [Hang()]], 1)
+        _stream(monkeypatch, sesiones, 1)
 
     assert esperas == [0.02, 0.02, 0.02]
 
