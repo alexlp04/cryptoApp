@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 
 import com.bottrading.shared.exceptions.EnvironmentConfigException;
 import com.bottrading.shared.exceptions.ExchangeException;
@@ -33,6 +34,11 @@ import com.bottrading.trading.application.port.out.ExchangePort;
 import com.bottrading.trading.application.port.out.ExchangePort.Estado;
 import com.bottrading.trading.application.port.out.ExchangePort.Orden;
 import com.sun.net.httpserver.HttpServer;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 
 /**
  * Los mismos casos contra los dos exchanges: si uno se comporta distinto, cambiar de claves cambiaría lo que hace
@@ -42,17 +48,24 @@ import com.sun.net.httpserver.HttpServer;
 class ExchangeTest {
 
     private static final String BITVAVO = "bitvavo";
+    private static final String CLAVE = "CLAVE-QUE-NO-SE-VE";
+    private static final String SECRETO = "SECRETO-QUE-NO-SE-VE";
     private static final UUID ID = UUID.fromString("11111111-2222-3333-4444-555555555555");
 
     private record Peticion(String metodo, String ruta, String cuerpo) {
     }
 
     private final List<Peticion> peticiones = new CopyOnWriteArrayList<>();
+    private final List<String> firmas = new CopyOnWriteArrayList<>();
+    private final ListAppender<ILoggingEvent> log = new ListAppender<>();
+    private final Logger registro = (Logger) LoggerFactory.getLogger(ExchangeRest.class);
     private HttpServer servidor;
     private boolean bitvavo;
     private boolean existe;
     private String estadoOrden;
     private int falloAlEnviar;
+    private int falloAlConsultar;
+    private boolean cuerpoIlegible;
     /** Campos de más en la orden que devuelve el servidor, con la coma delante. */
     private String campoHora;
 
@@ -60,12 +73,21 @@ class ExchangeTest {
     void arrancar() throws IOException {
         existe = true;
         falloAlEnviar = 0;
+        falloAlConsultar = 0;
+        cuerpoIlegible = false;
+        log.start();
+        registro.addAppender(log);
         campoHora = "";
         servidor = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         servidor.createContext("/", intercambio -> {
             String cuerpo = new String(intercambio.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             String ruta = intercambio.getRequestURI().toString();
             peticiones.add(new Peticion(intercambio.getRequestMethod(), ruta, cuerpo));
+            String firma = intercambio.getRequestHeaders()
+                    .getFirst(bitvavo ? "Bitvavo-Access-Signature" : "api-signature");
+            if (firma != null) {
+                firmas.add(firma);
+            }
             boolean envio = "POST".equals(intercambio.getRequestMethod());
             int estado = envio && falloAlEnviar > 0 ? falloAlEnviar : 200;
             String respuesta = estado == 200 ? responder(ruta) : error();
@@ -76,6 +98,13 @@ class ExchangeTest {
             if (ruta.contains("ZZZ")) { // par que no existe
                 estado = bitvavo ? 400 : 200;
                 respuesta = bitvavo ? "{\"errorCode\":205,\"error\":\"market parameter is invalid.\"}" : "[]";
+            }
+            if (!envio && falloAlConsultar > 0 && ruta.contains("clientOrderId")) {
+                estado = falloAlConsultar;
+                respuesta = error();
+            }
+            if (envio && cuerpoIlegible) {
+                respuesta = "<html>mantenimiento</html>";
             }
             byte[] bytes = respuesta.getBytes(StandardCharsets.UTF_8);
             intercambio.sendResponseHeaders(estado, bytes.length);
@@ -88,6 +117,7 @@ class ExchangeTest {
     @AfterEach
     void parar() {
         servidor.stop(0);
+        registro.detachAppender(log);
     }
 
     private String error() {
@@ -131,7 +161,7 @@ class ExchangeTest {
         bitvavo = BITVAVO.equals(nombre);
         estadoOrden = "filled";
         String url = "http://127.0.0.1:" + servidor.getAddress().getPort();
-        return bitvavo ? new BitvavoExchange(url, "clave", "secreto") : new Bit2MeExchange(url, "clave", "secreto");
+        return bitvavo ? new BitvavoExchange(url, CLAVE, SECRETO) : new Bit2MeExchange(url, CLAVE, SECRETO);
     }
 
     private List<Peticion> envios() {
@@ -236,6 +266,104 @@ class ExchangeTest {
 
         campoHora = bitvavo ? ",\"updated\":\"ayer\"" : ",\"updatedAt\":\"ayer\"";
         assertNull(exchange.buscar("BTC", ID).orElseThrow().hora());
+    }
+
+    private List<String> lineas() {
+        return log.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {BITVAVO, "bit2me"})
+    @DisplayName("Cada orden enviada queda en el log con la respuesta en bruto, sin claves ni firma")
+    void logDeEnvios(String nombre) {
+        ExchangePort exchange = conectar(nombre);
+
+        exchange.comprar("BTC", BigDecimal.TEN, ID);
+
+        Peticion envio = envios().get(0);
+        String[] lineas = lineas().toArray(String[]::new);
+        assertEquals(2, lineas.length, () -> String.join("\n", lineas));
+        assertTrue(lineas[0].contains("POST " + envio.ruta() + " " + envio.cuerpo()), lineas[0]);
+        assertTrue(lineas[1].contains("HTTP 200") && lineas[1].contains(responder(envio.ruta())), lineas[1]);
+        assertTrue(log.list.stream().allMatch(e -> e.getLevel() == Level.INFO));
+
+        exchange.cancelar("BTC", ID);
+        assertTrue(lineas().get(2).contains("DELETE " + peticiones.get(peticiones.size() - 1).ruta()),
+                () -> lineas().toString());
+        assertTrue(lineas().get(3).contains("HTTP 200"), () -> lineas().toString());
+
+        String todo = String.join("\n", lineas());
+        assertFalse(firmas.isEmpty());
+        assertFalse(todo.contains(CLAVE) || todo.contains(SECRETO), todo);
+        assertTrue(firmas.stream().noneMatch(todo::contains), todo);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {BITVAVO, "bit2me"})
+    @DisplayName("Un rechazo queda en el log con el código y el mensaje del exchange")
+    void logDeRechazos(String nombre) {
+        ExchangePort exchange = conectar(nombre);
+        falloAlEnviar = bitvavo ? 400 : 412;
+
+        assertThrows(ExchangeException.class, () -> exchange.comprar("BTC", BigDecimal.TEN, ID));
+
+        String respuesta = lineas().get(1);
+        assertTrue(respuesta.contains("HTTP " + falloAlEnviar) && respuesta.contains(error()), respuesta);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {BITVAVO, "bit2me"})
+    @DisplayName("Una respuesta perdida a un envío queda en el log como tal")
+    void logDeRespuestasPerdidas(String nombre) {
+        ExchangePort exchange = conectar(nombre);
+        existe = false;
+
+        falloAlEnviar = 503;
+        assertThrows(ExchangeException.class, () -> exchange.comprar("BTC", BigDecimal.TEN, ID));
+        assertTrue(lineas().stream().anyMatch(l -> l.contains("HTTP 503")), () -> lineas().toString());
+
+        falloAlEnviar = 0;
+        cuerpoIlegible = true;
+        assertThrows(ExchangeException.class, () -> exchange.comprar("BTC", BigDecimal.TEN, ID));
+        assertTrue(lineas().stream().anyMatch(l -> l.contains("<html>mantenimiento</html>")),
+                () -> lineas().toString());
+
+        assertEquals(2, lineas().stream().filter(l -> l.contains("no se sabe si se hizo")).count(),
+                () -> lineas().toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {BITVAVO, "bit2me"})
+    @DisplayName("Consultar deja en el log la orden que ya no está abierta, y nada más")
+    void logDeConsultas(String nombre) {
+        ExchangePort exchange = conectar(nombre);
+
+        exchange.saldos();
+        exchange.precio("BTC");
+        exchange.reglas("BTC");
+        estadoOrden = bitvavo ? "awaitingTrigger" : "inactive";
+        exchange.buscar("BTC", ID);
+        assertTrue(lineas().isEmpty(), () -> lineas().toString());
+
+        estadoOrden = "filled";
+        exchange.buscar("BTC", ID);
+        assertEquals(1, lineas().size(), () -> lineas().toString());
+        assertTrue(lineas().get(0).contains("\"status\":\"filled\""), lineas().get(0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {BITVAVO, "bit2me"})
+    @DisplayName("Con el límite de peticiones, la compra es un rechazo seguro y la búsqueda no da por no existente")
+    void limiteDePeticiones(String nombre) {
+        ExchangePort exchange = conectar(nombre);
+        falloAlEnviar = 429;
+
+        ExchangeException e = assertThrows(ExchangeException.class, () -> exchange.comprar("BTC", BigDecimal.TEN, ID));
+        assertFalse(e.isIncierta(), "no compró");
+        assertEquals(1, envios().size());
+
+        falloAlConsultar = 429;
+        assertThrows(ExchangeException.class, () -> exchange.buscar("BTC", ID));
     }
 
     @Test
