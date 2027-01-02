@@ -19,13 +19,11 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -41,7 +39,6 @@ class ExternalDataServiceTest {
 
     private static final Instant AHORA = Instant.parse("2026-12-29T01:10:00Z");
     private static final LocalDate HOY = LocalDate.of(2026, 12, 29);
-    private static final LocalDate DESDE_EL_PRINCIPIO = LocalDate.of(2017, 1, 1);
 
     private final ExternalDataEnginePort motor = mock(ExternalDataEnginePort.class);
     private final ExternalDataRepository repositorio = mock(ExternalDataRepository.class);
@@ -51,10 +48,6 @@ class ExternalDataServiceTest {
 
     private ExternalDataService servicio(boolean activo) {
         return new ExternalDataService(motor, repositorio, activo, reloj, eventos);
-    }
-
-    private static Map<String, LocalDate> todasEn(LocalDate fecha) {
-        return ExternalDataService.SERIES.stream().collect(Collectors.toMap(s -> s, s -> fecha));
     }
 
     private static final class Reloj extends Clock {
@@ -85,27 +78,15 @@ class ExternalDataServiceTest {
     }
 
     @Test
-    @DisplayName("Sin nada guardado, o si falta alguna serie, se pide todo el histórico (#183)")
-    void pide_todo_si_falta_una_serie() {
-        Map<String, LocalDate> sinDolar = new HashMap<>(todasEn(HOY));
-        sinDolar.remove("dolar");
-        when(repositorio.ultimaFechaPorSerie()).thenReturn(sinDolar);
+    @DisplayName("Le pasa al motor el último día de cada serie y moneda, y guarda lo que llega (#192)")
+    void pide_desde_lo_ultimo_guardado() {
+        Map<String, Map<String, LocalDate>> ultimas = Map.of("funding", Map.of("BTC", HOY, "SOL", HOY.minusDays(20)));
+        when(repositorio.ultimasFechas()).thenReturn(ultimas);
         when(motor.descargarSeries(any(), any())).thenReturn(descarga(Map.of()));
 
         servicio.descargarSeries();
 
-        verify(motor).descargarSeries(DESDE_EL_PRINCIPIO, HOY);
-    }
-
-    @Test
-    @DisplayName("Con todas las series al día, solo los últimos 10 días, y se guarda lo que llega (#183)")
-    void pide_los_ultimos_diez_dias() {
-        when(repositorio.ultimaFechaPorSerie()).thenReturn(todasEn(HOY));
-        when(motor.descargarSeries(any(), any())).thenReturn(descarga(Map.of()));
-
-        servicio.descargarSeries();
-
-        verify(motor).descargarSeries(LocalDate.of(2026, 12, 19), HOY);
+        verify(motor).descargarSeries(ultimas, HOY);
         verify(repositorio).guardarValores(descarga(Map.of()).valores(), AHORA.toEpochMilli());
     }
 
@@ -139,30 +120,6 @@ class ExternalDataServiceTest {
         assertDoesNotThrow(servicio::descargarTitulares);
 
         assertEquals(Map.of("titulares", "no se pudo guardar en la base de datos"), servicio.errores());
-    }
-
-    @Test
-    @DisplayName("Tras 40 días apagada se pide desde 10 días antes de lo último guardado: no queda hueco (#192)")
-    void apagada_cuarenta_dias() {
-        when(repositorio.ultimaFechaPorSerie()).thenReturn(todasEn(HOY.minusDays(40)));
-        when(motor.descargarSeries(any(), any())).thenReturn(descarga(Map.of()));
-
-        servicio.descargarSeries();
-
-        verify(motor).descargarSeries(HOY.minusDays(50), HOY);
-    }
-
-    @Test
-    @DisplayName("Manda la serie más atrasada (#192)")
-    void manda_la_serie_atrasada() {
-        Map<String, LocalDate> ultimas = new HashMap<>(todasEn(HOY));
-        ultimas.put("vix", HOY.minusDays(25));
-        when(repositorio.ultimaFechaPorSerie()).thenReturn(ultimas);
-        when(motor.descargarSeries(any(), any())).thenReturn(descarga(Map.of()));
-
-        servicio.descargarSeries();
-
-        verify(motor).descargarSeries(HOY.minusDays(35), HOY);
     }
 
     @Test

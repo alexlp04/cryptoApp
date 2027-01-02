@@ -7,7 +7,6 @@ import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -35,15 +34,10 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 public class ExternalDataService implements ActualizarDatosExternosUseCase {
 
-    private static final LocalDate PRIMER_DIA = LocalDate.of(2017, 1, 1);
-    private static final int DIAS_A_REPASAR = 10;
     /** Lo que, como mínimo, se vuelve a mandar a los motores en marcha tras guardar algo. */
     private static final int DIAS_DE_AVISO = 30;
     private static final Duration SIN_REPETIR = Duration.ofHours(1);
     private static final int LARGO_MOTIVO = 200;
-    /** Los nombres de {@code RETRASO_DIAS} en external_data.py. */
-    static final Set<String> SERIES = Set.of("miedo_codicia", "visitas_wikipedia", "funding", "mvrv",
-            "direcciones_activas", "entradas_exchanges", "salidas_exchanges", "stablecoins", "vix", "dolar");
 
     private final ExternalDataEnginePort motor;
     private final ExternalDataRepository repositorio;
@@ -72,8 +66,8 @@ public class ExternalDataService implements ActualizarDatosExternosUseCase {
     }
 
     /**
-     * Desde 10 días antes del último valor de la serie más atrasada, o todo el histórico si alguna no tiene ni una
-     * fila. Nunca hay dos a la vez: la que llega con otra en marcha espera.
+     * Cada serie y moneda se pide desde donde se quedó (lo decide el motor). Nunca hay dos a la vez: la que llega con
+     * otra en marcha espera.
      */
     public synchronized void descargarSeries() {
         AtomicReference<LocalDate> nuevosDesde = new AtomicReference<>();
@@ -126,16 +120,7 @@ public class ExternalDataService implements ActualizarDatosExternosUseCase {
     }
 
     private Descarga pedirSeries() {
-        return motor.descargarSeries(primerDiaAPedir(), LocalDate.now(reloj));
-    }
-
-    private LocalDate primerDiaAPedir() {
-        Map<String, LocalDate> ultimas = repositorio.ultimaFechaPorSerie();
-        if (!ultimas.keySet().containsAll(SERIES)) {
-            return PRIMER_DIA;
-        }
-        LocalDate masAtrasada = SERIES.stream().map(ultimas::get).min(LocalDate::compareTo).orElseThrow();
-        return masAtrasada.minusDays(DIAS_A_REPASAR);
+        return motor.descargarSeries(repositorio.ultimasFechas(), LocalDate.now(reloj));
     }
 
     /** Devuelve los errores que quedan vigentes tras esta pasada. */

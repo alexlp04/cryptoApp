@@ -17,7 +17,11 @@ public interface ExternalDataEnginePort {
     record Descarga(List<Valor> valores, List<Titular> titulares, Map<String, String> errores) {
     }
 
-    Descarga descargarSeries(LocalDate desde, LocalDate hasta);
+    /**
+     * @param ultimas nombre, moneda ({@code ""} en las series comunes) y último día guardado; cada una se pide desde
+     *                unos días antes, y entera la que no esté
+     */
+    Descarga descargarSeries(Map<String, Map<String, LocalDate>> ultimas, LocalDate hasta);
 
     Descarga descargarTitulares();
 }

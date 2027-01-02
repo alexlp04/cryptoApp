@@ -89,7 +89,16 @@ class ExternalDataRepositoryTest {
                 new ResumenSerie("funding", DIA, 0.25, 2, Instant.ofEpochMilli(5)),
                 new ResumenSerie("vix", DIA.plusDays(1), 18, 0, Instant.ofEpochMilli(9))),
                 repositorio.resumenSeries());
-        assertEquals(Map.of("funding", DIA, "vix", DIA.plusDays(1)), repositorio.ultimaFechaPorSerie());
+    }
+
+    @Test
+    @DisplayName("El último día guardado va por serie y moneda (#192)")
+    void ultimas_fechas() {
+        repositorio.guardarValores(List.of(vix(15), new Valor("vix", "", DIA.plusDays(1), 17),
+                new Valor("funding", "BTC", DIA.plusDays(3), 0.25), new Valor("funding", "SOL", DIA, 0.5)), 5);
+
+        assertEquals(Map.of("vix", Map.of("", DIA.plusDays(1)),
+                "funding", Map.of("BTC", DIA.plusDays(3), "SOL", DIA)), repositorio.ultimasFechas());
     }
 
     @Test

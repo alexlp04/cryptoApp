@@ -44,10 +44,12 @@ public class ExternalDataRepository {
     private record Clave(String nombre, String moneda, LocalDate fecha) {
     }
 
-    public Map<String, LocalDate> ultimaFechaPorSerie() {
-        Map<String, LocalDate> ultimas = new HashMap<>();
-        RowCallbackHandler fila = rs -> ultimas.put(rs.getString("nombre"), rs.getDate("ultima").toLocalDate());
-        jdbc.query("SELECT nombre, MAX(fecha) AS ultima FROM dato_externo GROUP BY nombre", fila);
+    /** El último día guardado de cada serie y moneda: nombre, moneda ({@code ""} en las comunes) y fecha. */
+    public Map<String, Map<String, LocalDate>> ultimasFechas() {
+        Map<String, Map<String, LocalDate>> ultimas = new HashMap<>();
+        RowCallbackHandler fila = rs -> ultimas.computeIfAbsent(rs.getString("nombre"), nombre -> new HashMap<>())
+                .put(rs.getString("moneda"), rs.getDate("ultima").toLocalDate());
+        jdbc.query("SELECT nombre, moneda, MAX(fecha) AS ultima FROM dato_externo GROUP BY nombre, moneda", fila);
         return ultimas;
     }
 
