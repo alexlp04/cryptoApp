@@ -28,6 +28,7 @@ import com.bottrading.strategy.domain.EstadoEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
 import com.bottrading.strategy.domain.InstanciaEstrategiaRepository;
 import com.bottrading.trading.application.port.out.ExchangePort;
+import com.bottrading.trading.application.port.out.ExchangePort.Estado;
 
 /** La prueba con orden real, contra un exchange en memoria: lo que importa es acabar sin monedas de la prueba. */
 class PruebaExchangeTest {
@@ -388,6 +389,66 @@ class PruebaExchangeTest {
         assertEquals(1, banco.lecturasAlComprar);
     }
 
+    @Test
+    @DisplayName("entran monedas del usuario durante la prueba: se vende solo lo comprado")
+    void llegan_monedas_al_cancelar() {
+        banco.ingresoAlCancelar = BigDecimal.ONE;
+
+        assertFalse(probar());
+
+        igual("1", banco.libre.get("BTC"));
+    }
+
+    @Test
+    @DisplayName("compra invisible y a la vez entran monedas: no se vende más de lo que daban esos euros")
+    void compra_invisible_con_ingreso() {
+        banco.pierdeCompra = true;
+        banco.compraInvisible = true;
+        banco.ingresoAlComprar = BigDecimal.ONE;
+
+        assertFalse(probar());
+
+        // 6,50 EUR a 50000 con el 2 % de margen son 0.0001326; se compraron 0.00013.
+        BigDecimal vendidas = new BigDecimal("1.00013").subtract(banco.libre.get("BTC"));
+        assertTrue(vendidas.compareTo(new BigDecimal("0.0001326")) <= 0, () -> "vendidas " + vendidas);
+        assertTrue(vendidas.compareTo(new BigDecimal("0.00013")) >= 0, () -> "vendidas " + vendidas);
+    }
+
+    @Test
+    @DisplayName("comprado un 3 % más caro de lo que daba el exchange: REVISAR, y se vende")
+    void precio_peor() {
+        banco.sobreprecio = new BigDecimal("1.03");
+
+        assertFalse(probar());
+
+        contiene("REVISAR  el precio");
+        assertEquals("vender", banco.envios.get(banco.envios.size() - 1));
+        acabaSinMonedasDeLaPrueba("0");
+    }
+
+    @Test
+    @DisplayName("compra que sigue abierta sin llenarse: se cancela, y no se vende nada")
+    void compra_abierta() {
+        banco.compraSinLlenar = true;
+
+        assertFalse(probar());
+
+        assertEquals(List.of("comprar", "cancelar"), banco.envios);
+        assertTrue(banco.ordenes.values().stream().allMatch(o -> o.estado() == Estado.CANCELADA));
+    }
+
+    @Test
+    @DisplayName("la venta se queda a medias las tres veces: dice cuánto queda de verdad")
+    void venta_a_medias() {
+        banco.ventasAMedias = true;
+
+        assertFalse(probar());
+
+        assertEquals(3, banco.envios.stream().filter("vender"::equals).count());
+        igual("0.00001625", banco.libre.get("BTC"));
+        contiene("QUEDAN 0.00001625 BTC");
+    }
+
     /** Exchange en memoria. Los ids deben estar en pantalla antes de que llegue la orden. */
     private static final class Banco implements ExchangePort {
 
@@ -426,6 +487,11 @@ class PruebaExchangeTest {
         private boolean eurosAlCentimo;
         private int lecturas;
         private int lecturasAlComprar;
+        private BigDecimal ingresoAlComprar = BigDecimal.ZERO;
+        private BigDecimal ingresoAlCancelar = BigDecimal.ZERO;
+        private BigDecimal sobreprecio = BigDecimal.ONE;
+        private boolean compraSinLlenar;
+        private boolean ventasAMedias;
         private int lecturasViejas;
         private Map<String, BigDecimal> viejo;
         private UUID invisible;
@@ -475,7 +541,12 @@ class PruebaExchangeTest {
             lecturasAlComprar = lecturas;
             enviar("comprar", id, rechazaCompra, compraNoLlega);
             anotarSaldo();
-            BigDecimal unidades = euros.divide(precio, 8, RoundingMode.DOWN);
+            if (compraSinLlenar) {
+                return responder(new Orden(id, Estado.ABIERTA, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, "EUR",
+                        null), false);
+            }
+            mover(base, ingresoAlComprar);
+            BigDecimal unidades = euros.divide(precio.multiply(sobreprecio), 8, RoundingMode.DOWN);
             boolean enBase = base.equals(comisionDeVerdad == null ? monedaComision : comisionDeVerdad);
             mover(base, enBase ? unidades.subtract(comision(unidades)) : unidades);
             mover("EUR", (enBase ? euros : euros.add(comision(euros))).negate());
@@ -492,11 +563,17 @@ class PruebaExchangeTest {
         public Orden vender(String base, BigDecimal unidades, UUID id) {
             enviar("vender", id, rechazosVenta-- > 0, ventaNoLlega);
             anotarSaldo();
-            mover(base, unidades.negate());
+            BigDecimal vendidas = ventasAMedias ? unidades.divide(BigDecimal.valueOf(2), 8, RoundingMode.DOWN)
+                    : unidades;
+            mover(base, vendidas.negate());
             if (ventaInvisible) {
                 invisible = id;
             }
-            return responder(cobrar(id, unidades, precio), pierdeVenta);
+            Orden venta = cobrar(id, vendidas, precio);
+            if (ventasAMedias) {
+                venta = new Orden(id, Estado.CANCELADA, venta.unidades(), venta.euros(), venta.comision(), "EUR", null);
+            }
+            return responder(venta, pierdeVenta);
         }
 
         @Override
@@ -533,7 +610,8 @@ class PruebaExchangeTest {
             if (fallosCancelar-- > 0) {
                 throw new ExchangeException("no se pudo cancelar");
             }
-            mover(base, retenido.remove(id));
+            mover(base, Optional.ofNullable(retenido.remove(id)).orElse(BigDecimal.ZERO));
+            mover(base, ingresoAlCancelar);
             ordenes.put(id,
                     new Orden(id, Estado.CANCELADA, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, "EUR", null));
         }

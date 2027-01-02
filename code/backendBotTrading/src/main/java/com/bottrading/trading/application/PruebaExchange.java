@@ -406,7 +406,7 @@ public final class PruebaExchange {
     private Orden enviar(String tipo, UUID id, Supplier<Orden> envio) {
         enviadas.add(tipo + " " + id);
         salida.accept("  orden de " + tipo + ": " + id);
-        log.info("Prueba del exchange: se envía la {} {} de {} en {}", tipo, id, base, exchange.nombre());
+        log.info("Prueba del exchange: se envía la orden de {} {} de {} en {}", tipo, id, base, exchange.nombre());
         return llamar(envio);
     }
 
