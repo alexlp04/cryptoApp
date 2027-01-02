@@ -5,6 +5,7 @@ import java.util.Map;
 
 import org.springframework.stereotype.Service;
 
+import com.bottrading.external.application.port.in.ActualizarDatosExternosUseCase;
 import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
 import com.bottrading.market.domain.Timeframe;
 import com.bottrading.market.domain.Vela;
@@ -33,6 +34,7 @@ public class AIOptimizationService implements OptimizeModelUseCase {
     private final FetchMarketDataUseCase fetchMarketDataUseCase;
     private final VelaRepository velaRepo;
     private final OptimizationEnginePort optimizationEnginePort;
+    private final ActualizarDatosExternosUseCase datosExternos;
 
     @Override
     public String optimizarHiperparametros(String nombreModelo, String timeframe, String symbol,
@@ -85,6 +87,9 @@ public class AIOptimizationService implements OptimizeModelUseCase {
 
         log.info("Modo estrategia dinámica: strategy='{}', warmup={}, dias_efectivos={}",
                 strategyName, warmupCandles, daysForPreparation);
+
+        loader.updateMessage("Actualizando datos externos...");
+        datosExternos.ponerAlDia();
 
         loader.updateMessage("Descargando y actualizando velas históricas...");
         fetchMarketDataUseCase.fetchIncremental(symbol, timeframe, daysForPreparation, now);
