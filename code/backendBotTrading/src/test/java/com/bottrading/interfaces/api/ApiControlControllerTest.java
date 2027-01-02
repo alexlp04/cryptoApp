@@ -59,6 +59,7 @@ import com.bottrading.shared.exceptions.EnvironmentConfigException;
 import com.bottrading.shared.exceptions.ExchangeException;
 import com.bottrading.shared.exceptions.StrategyExecutionException;
 import com.bottrading.shared.exceptions.ValidationException;
+import com.bottrading.external.application.port.in.ActualizarDatosExternosUseCase;
 import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
 import com.bottrading.strategy.application.port.in.StrategyCatalogUseCase;
 import com.bottrading.strategy.application.port.in.StrategyLifecycleUseCase;
@@ -89,7 +90,8 @@ class ApiControlControllerTest {
     private final ExecuteBacktestUseCase backtest = mock(ExecuteBacktestUseCase.class);
     private final TrainModelUseCase training = mock(TrainModelUseCase.class);
     private final OptimizeModelUseCase optimization = mock(OptimizeModelUseCase.class);
-    private final ApiJobService jobs = new ApiJobService(fetch, backtest, training, optimization);
+    private final ActualizarDatosExternosUseCase externos = mock(ActualizarDatosExternosUseCase.class);
+    private final ApiJobService jobs = new ApiJobService(fetch, backtest, training, optimization, externos);
 
     @BeforeEach
     void setUp() {
@@ -410,6 +412,20 @@ class ApiControlControllerTest {
         assertTrue(interrumpido.await(5, TimeUnit.SECONDS));
         assertEquals(JobState.CANCELADO, jobs.trabajo(1L).orElseThrow().estado());
         verify(fetch, times(1)).fetchIncremental(any(), any(), anyInt(), anyLong());
+    }
+
+    @Test
+    @DisplayName("El trabajo de velas pone al día los datos externos una vez y cuenta lo que falló (#192)")
+    void candles_job_updates_external_data() throws Exception {
+        when(externos.ponerAlDia()).thenReturn(Map.of("fred", "HTTP 500"));
+
+        jobs.descargar(new NewFetch(List.of("BTCUSDT", "ETHUSDT"), "1h", 30));
+        esperar(1);
+
+        assertEquals(JobState.TERMINADO, jobs.trabajo(1L).orElseThrow().estado());
+        assertEquals("Velas al día: [BTCUSDT, ETHUSDT] en 1h. Datos externos sin actualizar: fred: HTTP 500",
+                jobs.trabajo(1L).orElseThrow().resultado());
+        verify(externos, times(1)).ponerAlDia();
     }
 
     @Test

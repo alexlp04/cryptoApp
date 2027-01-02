@@ -16,12 +16,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.stereotype.Service;
 
 import com.bottrading.backtesting.application.port.in.ExecuteBacktestUseCase;
 import com.bottrading.backtesting.application.port.in.PeticionBacktest;
+import com.bottrading.external.application.port.in.ActualizarDatosExternosUseCase;
 import com.bottrading.interfaces.api.ApiControlController.NewBacktest;
 import com.bottrading.interfaces.api.ApiControlController.NewFetch;
 import com.bottrading.interfaces.api.ApiControlController.NewOptimization;
@@ -64,6 +66,7 @@ public class ApiJobService {
     private final ExecuteBacktestUseCase backtest;
     private final TrainModelUseCase training;
     private final OptimizeModelUseCase optimization;
+    private final ActualizarDatosExternosUseCase datosExternos;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final AtomicLong ids = new AtomicLong();
@@ -77,7 +80,13 @@ public class ApiJobService {
             for (String simbolo : simbolos) {
                 fetch.fetchIncremental(simbolo, f.timeframe(), dias, System.currentTimeMillis());
             }
-            return "Velas al día: " + simbolos + " en " + f.timeframe();
+            String velas = "Velas al día: " + simbolos + " en " + f.timeframe();
+            Map<String, String> fallos = datosExternos.ponerAlDia();
+            if (fallos.isEmpty()) {
+                return velas;
+            }
+            return velas + ". Datos externos sin actualizar: " + fallos.entrySet().stream()
+                    .map(e -> e.getKey() + ": " + e.getValue()).sorted().collect(Collectors.joining(", "));
         });
     }
 

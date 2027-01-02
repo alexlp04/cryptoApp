@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -51,15 +50,24 @@ class ExternalDataScheduleTest {
 
     @Test
     @DisplayName("Dos descargas pedidas a la vez se hacen las dos (#183)")
-    void dos_a_la_vez() {
+    void dos_a_la_vez() throws InterruptedException {
+        // Con latch y no con verify(timeout()): descargarSeries es synchronized y verify esperaría con su monitor cogido.
+        CountDownLatch hechas = new CountDownLatch(2);
         when(datos.activo()).thenReturn(true);
+        doAnswer(invocation -> {
+            hechas.countDown();
+            return null;
+        }).when(datos).descargarSeries();
+        doAnswer(invocation -> {
+            hechas.countDown();
+            return null;
+        }).when(datos).descargarTitulares();
         ExternalDataSchedule horario = new ExternalDataSchedule(datos);
 
         horario.seriesCadaNoche();
         horario.titulares();
 
-        verify(datos, timeout(1000)).descargarSeries();
-        verify(datos, timeout(1000)).descargarTitulares();
+        assertTrue(hechas.await(1, TimeUnit.SECONDS));
         horario.apagar();
     }
 

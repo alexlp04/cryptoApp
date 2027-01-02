@@ -6,6 +6,7 @@ import java.util.Map;
 
 import org.springframework.stereotype.Service;
 
+import com.bottrading.external.application.port.in.ActualizarDatosExternosUseCase;
 import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
 import com.bottrading.market.domain.Timeframe;
 import com.bottrading.market.domain.Vela;
@@ -32,6 +33,7 @@ public class AITrainingService implements TrainModelUseCase {
     private final FetchMarketDataUseCase fetchMarketDataUseCase;
     private final VelaRepository velaRepository;
     private final TrainingEnginePort trainingEnginePort;
+    private final ActualizarDatosExternosUseCase datosExternos;
 
     @Override
     public String entrenarModelo(String nombreModelo, String timeframe, String symbol, int dias,
@@ -64,6 +66,9 @@ public class AITrainingService implements TrainModelUseCase {
 
         long now = System.currentTimeMillis();
         TrainingWindow trainingWindow = resolverVentanaEntrenamiento(strategyName, timeframe, dias);
+
+        loader.updateMessage("Actualizando datos externos...");
+        datosExternos.ponerAlDia();
 
         loader.updateMessage("Descargando y actualizando velas históricas...");
         log.info("[train] Ventana resuelta: dias_efectivos={} strategy_path={}",

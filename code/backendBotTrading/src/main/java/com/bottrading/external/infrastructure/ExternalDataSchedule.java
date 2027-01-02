@@ -17,7 +17,7 @@ import lombok.extern.slf4j.Slf4j;
  *
  * <p>Spring tiene un solo hilo para todos los {@code @Scheduled}, y de él dependen los reintentos de ventas y la
  * reanudación de estrategias: estos métodos solo encargan el trabajo a un hilo propio y vuelven. Al ser uno
- * solo, nunca hay dos descargas a la vez: la que llega con otra en marcha espera su turno.
+ * solo, las descargas programadas van de una en una; con las de {@code fetch} las ordena el servicio.
  */
 @Slf4j
 @Component

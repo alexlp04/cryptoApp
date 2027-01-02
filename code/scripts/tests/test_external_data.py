@@ -170,6 +170,84 @@ def test_las_peticiones_se_identifican_sin_datos_del_proyecto_y_con_espera_maxim
         assert kwargs["timeout"] == 20
 
 
+# ── Desde dónde se pide cada serie ──────────────────────────────────────────
+
+INICIO = date(2017, 1, 1)
+
+
+def ultimas_en(fecha: date) -> dict[str, dict[str, date]]:
+    """Todas las series y monedas guardadas hasta `fecha`."""
+    ultimas = {nombre: {"": fecha} for nombre in NOMBRES - {"funding"}}
+    ultimas["funding"] = dict.fromkeys(external_data.MONEDAS, fecha)
+    return ultimas
+
+
+def inicios_del_funding(red) -> dict[str, date]:
+    return {params["symbol"].removesuffix("USDT"): datetime.fromtimestamp(params["startTime"] / 1000, UTC).date()
+            for url, params, _ in red.pedidas if "fundingRate" in url}
+
+
+def url_de(red, trozo: str) -> str:
+    return next(url for url, _, _ in red.pedidas if trozo in url)
+
+
+def test_una_moneda_sin_historia_se_pide_entera_y_las_demas_diez_dias(red):
+    ultimas = ultimas_en(HASTA)
+    del ultimas["funding"]["SOL"]
+
+    external_data.descargar_series(INICIO, HASTA, ultimas)
+
+    inicios = inicios_del_funding(red)
+    assert inicios.pop("SOL") == INICIO
+    assert set(inicios.values()) == {date(2024, 1, 2)}
+
+
+def test_una_moneda_atrasada_se_pide_desde_donde_se_quedo(red):
+    ultimas = ultimas_en(HASTA)
+    ultimas["funding"]["ETH"] = HASTA - timedelta(days=20)
+
+    external_data.descargar_series(INICIO, HASTA, ultimas)
+
+    assert inicios_del_funding(red)["ETH"] == HASTA - timedelta(days=30)
+    assert inicios_del_funding(red)["BTC"] == date(2024, 1, 2)
+
+
+def test_en_coinmetrics_manda_la_metrica_atrasada(red):
+    ultimas = ultimas_en(HASTA)
+    ultimas["mvrv"][""] = date(2023, 12, 20)
+
+    external_data.descargar_series(INICIO, HASTA, ultimas)
+
+    assert "start_time=2023-12-10" in url_de(red, "coinmetrics")
+
+
+def test_si_falta_una_metrica_de_coinmetrics_se_pide_entero(red):
+    ultimas = ultimas_en(HASTA)
+    del ultimas["salidas_exchanges"]
+
+    external_data.descargar_series(INICIO, HASTA, ultimas)
+
+    assert "start_time=2017-01-01" in url_de(red, "coinmetrics")
+
+
+def test_solo_entra_lo_que_toca_a_cada_serie(red):
+    """Lo que la fuente manda de más (el miedo y codicia llega entero) no se devuelve."""
+    ultimas = ultimas_en(HASTA)
+    ultimas["miedo_codicia"][""] = date(2024, 1, 21)  # se pide desde el 11
+
+    valores, _ = external_data.descargar_series(INICIO, date(2024, 1, 21), ultimas)
+
+    assert sorted(de(valores, "miedo_codicia")) == [date(2024, 1, 11), date(2024, 1, 12), date(2024, 1, 13)]
+
+
+def test_con_el_reloj_atrasado_se_piden_los_diez_dias_anteriores_a_hoy(red):
+    valores, errores = external_data.descargar_series(INICIO, HASTA, ultimas_en(date(2024, 3, 1)))
+
+    assert errores == {}
+    assert set(inicios_del_funding(red).values()) == {date(2024, 1, 2)}
+    assert max(v.fecha for v in valores) == HASTA
+
+
 # ── Fallos ──────────────────────────────────────────────────────────────────
 
 def test_una_fuente_mala_no_se_lleva_a_las_demas(red):

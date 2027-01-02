@@ -14,6 +14,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -21,6 +22,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -28,6 +30,7 @@ import org.junit.jupiter.api.Test;
 
 import com.bottrading.backtesting.application.port.in.ExecuteBacktestUseCase;
 import com.bottrading.backtesting.application.port.in.PeticionBacktest;
+import com.bottrading.external.application.port.in.ActualizarDatosExternosUseCase;
 import com.bottrading.interfaces.cli.CliCommandContext;
 import com.bottrading.shared.domain.ExchangeSimulado;
 import com.bottrading.shared.exceptions.ValidationException;
@@ -42,6 +45,7 @@ import com.bottrading.user.infrastructure.SessionManager;
 class CliDataCommandsTest {
 
     private final List<String> out = new ArrayList<>();
+    private final ActualizarDatosExternosUseCase externos = mock(ActualizarDatosExternosUseCase.class);
     private final SessionManager session = mock(SessionManager.class);
     private final FetchMarketDataUseCase fetch = mock(FetchMarketDataUseCase.class);
     private final TrainModelUseCase train = mock(TrainModelUseCase.class);
@@ -57,7 +61,8 @@ class CliDataCommandsTest {
     }
 
     private CliCommandContext context(String input) throws Exception {
-        return CliTestContexts.create(input, out::add, 4, session, 5, lifecycle, 8, backtest, 10, train, 13, fetch);
+        return CliTestContexts.create(input, out::add, 4, session, 5, lifecycle, 8, backtest, 10, train, 13, fetch,
+                15, externos);
     }
 
     private boolean said(String fragment) {
@@ -78,6 +83,35 @@ class CliDataCommandsTest {
     }
 
     @Test
+    @DisplayName("fetch: pone al día los datos externos una sola vez, también con dos monedas (#192)")
+    void fetch_updates_external_data_once() throws Exception {
+        new FetchCommand().execute(cmd("fetch -tf 1h -coins BTCUSDT ETHUSDT"), context(""));
+
+        verify(externos, times(1)).ponerAlDia();
+        assertTrue(said("Actualizando datos externos"));
+    }
+
+    @Test
+    @DisplayName("fetch --detect-gaps también los pone al día (#192)")
+    void fetch_gap_mode_updates_external_data() throws Exception {
+        new FetchCommand().execute(cmd("fetch BTCUSDT 1h --detect-gaps"), context(""));
+
+        verify(externos, times(1)).ponerAlDia();
+    }
+
+    @Test
+    @DisplayName("fetch: el fallo de una fuente se dice y las velas se descargan igual (#192)")
+    void fetch_reports_external_failures() throws Exception {
+        when(externos.ponerAlDia()).thenReturn(Map.of("fred", "HTTP 500", "coinmetrics", "sin respuesta"));
+
+        new FetchCommand().execute(cmd("fetch BTCUSDT 4h"), context(""));
+
+        verify(fetch).fullRefresh(eq("BTCUSDT"), eq("4h"), isNull());
+        assertTrue(said("fred: HTTP 500"));
+        assertTrue(said("coinmetrics: sin respuesta"));
+    }
+
+    @Test
     @DisplayName("fetch: la forma posicional <moneda> <timeframe> equivale a la de opciones")
     void fetch_positional_form() throws Exception {
         new FetchCommand().execute(cmd("fetch BTCUSDT 4h"), context(""));
@@ -94,6 +128,7 @@ class CliDataCommandsTest {
         new FetchCommand().execute(cmd("fetch -tf 1h -coins BTCUSDT -d 0"), context(""));
         assertTrue(said("-days debe ser un entero positivo"));
         verify(fetch, never()).fullRefresh(anyString(), anyString(), any());
+        verify(externos, never()).ponerAlDia();
     }
 
     @Test
