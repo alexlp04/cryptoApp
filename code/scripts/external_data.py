@@ -37,6 +37,8 @@ RETRASO_DIAS: dict[str, int] = {
     "miedo_codicia": 1, "visitas_wikipedia": 2, "funding": 0, "mvrv": 2, "direcciones_activas": 2,
     "entradas_exchanges": 2, "salidas_exchanges": 2, "stablecoins": 2, "vix": 2, "dolar": 8,
 }
+#: Margen sobre el fin del retraso: la descarga nocturna es a las 01:10 UTC y antes el dato aún no está.
+MARGEN_DESCARGA = timedelta(hours=2)
 
 CABECERAS = {"User-Agent": "research-client/1.0"}
 #: FRED deja colgada la petición si no conoce al cliente: se usa el nombre real de la librería (python-requests).
@@ -75,7 +77,7 @@ class Titular(NamedTuple):
 def disponible_desde(nombre: str, fecha: date) -> datetime:
     """Primer momento en que se puede usar el dato de `fecha`."""
     inicio = datetime(fecha.year, fecha.month, fecha.day, tzinfo=UTC)
-    return inicio + timedelta(days=1 + RETRASO_DIAS[nombre])
+    return inicio + timedelta(days=1 + RETRASO_DIAS[nombre]) + MARGEN_DESCARGA
 
 
 # ── Red ──────────────────────────────────────────────────────────────────────

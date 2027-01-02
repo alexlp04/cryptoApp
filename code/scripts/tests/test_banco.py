@@ -5,7 +5,7 @@ import csv
 import shutil
 import sys
 import types
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import banco
 import numpy as np
@@ -318,10 +318,6 @@ def _fuentes_falsas(monkeypatch, valores, errores=None):
     falso.MONEDAS = ("BTC", "ETH")
     falso.RETRASO_DIAS = dict.fromkeys(("miedo_codicia", "vix", "funding"), 1) | {"funding": 0}
     falso.descargas = []
-    falso.disponible_desde = lambda nombre, fecha: (
-        datetime(fecha.year, fecha.month, fecha.day, tzinfo=UTC)
-        + timedelta(days=1 + falso.RETRASO_DIAS[nombre]))
-
     def descargar(desde, hasta):
         falso.descargas.append((desde, hasta))
         return valores, errores or {}
@@ -347,11 +343,11 @@ def test_un_dato_externo_no_aparece_antes_de_conocerse(monkeypatch, tmp_path):
 
     panel = banco.cargar_panel(2024, tmp_path)
 
-    # retraso 1: desde el 31; funding (retraso 0): desde el 30
+    # retraso 1: desde el 31 a las 02:00; funding (retraso 0): desde el 30. No llegan a la vela de las 00:00
     miedo = panel.externos["miedo_codicia"].dropna()
-    assert miedo.index[0] == pd.Timestamp("2024-12-31", tz="UTC")
+    assert miedo.index[0] == pd.Timestamp("2024-12-31 12:00", tz="UTC")
     funding = panel.funding["ETH"].dropna()
-    assert funding.index[0] == pd.Timestamp("2024-12-30", tz="UTC")
+    assert funding.index[0] == pd.Timestamp("2024-12-30 12:00", tz="UTC")
     assert panel.funding["BTC"].isna().all()
     assert panel.externos["vix"].isna().all()
 
