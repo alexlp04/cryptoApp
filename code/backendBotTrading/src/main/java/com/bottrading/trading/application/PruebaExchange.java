@@ -350,10 +350,23 @@ public final class PruebaExchange {
         if (libres == null) {
             comprobar("se puede leer el saldo al acabar", false, "el saldo de " + base, "sin respuesta");
         }
+        // De la prueba no puede sobrar más de lo que se compró.
+        if (sobran.compareTo(recibidas.add(restos())) > 0) {
+            avisarDeMonedasAjenas(sobran.subtract(pendiente()));
+            return pendiente();
+        }
         boolean vendidoCasiTodo = pendiente().compareTo(recibidas.multiply(BigDecimal.ONE.subtract(CASI_TODO))) <= 0;
         boolean stopSinCerrar = idStop != null && stopCerrado == null;
         // El saldo solo vale si se ha vendido casi todo: si no, puede estar retenido o sin actualizar.
         return libres != null && vendidoCasiTodo && !stopSinCerrar ? sobran : sobran.max(pendiente());
+    }
+
+    private void avisarDeMonedasAjenas(BigDecimal cantidad) {
+        todoBien = false;
+        String linea = "  REVISAR  el saldo de " + base + " ha subido " + unidades(cantidad) + " " + base
+                + " por algo ajeno a la prueba: no vendas esas monedas por la prueba";
+        salida.accept(linea);
+        log.warn("Prueba del exchange: {}", linea.strip());
     }
 
     // ---------------------------------------------------------------- resumen

@@ -397,6 +397,24 @@ class PruebaExchangeTest {
         assertFalse(probar());
 
         igual("1", banco.libre.get("BTC"));
+        avisaDeMonedasAjenas("1");
+    }
+
+    @Test
+    @DisplayName("entran monedas del usuario y la venta falla: solo queda de la prueba lo comprado")
+    void llegan_monedas_y_la_venta_falla() {
+        banco.ingresoAlCancelar = BigDecimal.ONE;
+        banco.rechazosVenta = 99;
+
+        assertFalse(probar());
+
+        contiene("QUEDAN 0.00013 BTC");
+        contiene("el saldo de BTC ha subido 1 BTC por algo ajeno a la prueba");
+    }
+
+    private void avisaDeMonedasAjenas(String cantidad) {
+        contiene("REVISAR  el saldo de BTC ha subido " + cantidad + " BTC por algo ajeno a la prueba");
+        assertFalse(pantalla().contains("QUEDAN"), pantalla());
     }
 
     @Test
@@ -412,6 +430,7 @@ class PruebaExchangeTest {
         BigDecimal vendidas = new BigDecimal("1.00013").subtract(banco.libre.get("BTC"));
         assertTrue(vendidas.compareTo(new BigDecimal("0.0001326")) <= 0, () -> "vendidas " + vendidas);
         assertTrue(vendidas.compareTo(new BigDecimal("0.00013")) >= 0, () -> "vendidas " + vendidas);
+        avisaDeMonedasAjenas("0.9999974");
     }
 
     @Test
