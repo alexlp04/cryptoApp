@@ -47,7 +47,6 @@ public class BacktestingService implements ExecuteBacktestUseCase {
     private final BacktestPersistencePort backtestPersistencePort;
     private final StatsCsvRepository statsCsvRepository;
     private final PythonBridgeFacade pythonBridgeFacade;
-
     private final LeerDatosExternosUseCase datosExternos;
 
     public BacktestingService(VelaRepositoryPort velaRepository,
