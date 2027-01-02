@@ -564,13 +564,12 @@ def moneda_con_predicciones(
         df = df.iloc[:min_len].copy()
 
     preds = np.asarray(predictions).astype(int)
-    # NEUTRAL (la banda neutra de una sigmoide) no entra ni cierra, como en engine_ai_rt.
-    long_exit = (lambda i: preds[i] == -1) if hold_on_neutral else (lambda i: preds[i] not in (1, NEUTRAL))
-    short_exit = (lambda i: preds[i] == 1) if hold_on_neutral else (lambda i: preds[i] != -1)
     sin_dato = filas_sin_dato(strategy, df)
     if sin_dato is not None:  # should_close sigue: es el stop y el objetivo de la estrategia, no una predicción
-        long_exit = _solo_con_datos(long_exit, sin_dato)
-        short_exit = _solo_con_datos(short_exit, sin_dato)
+        preds = np.where(sin_dato, NEUTRAL, preds)
+    # NEUTRAL (la banda neutra de una sigmoide) no entra ni cierra, como en engine_ai_rt.
+    long_exit = (lambda i: preds[i] == -1) if hold_on_neutral else (lambda i: preds[i] not in (1, NEUTRAL))
+    short_exit = (lambda i: preds[i] == 1) if hold_on_neutral else (lambda i: preds[i] not in (-1, NEUTRAL))
     moneda = Moneda(
         symbol, df,
         entry_signal=lambda i, row: preds[i] == 1,
@@ -581,9 +580,6 @@ def moneda_con_predicciones(
         moneda.short_exit_signal = lambda i, row, entry: bool(short_exit(i))
     if sin_dato is not None:
         moneda.velas_sin_externos = int(sin_dato.sum())
-        moneda.entry_signal = _solo_con_datos(moneda.entry_signal, sin_dato)
-        if moneda.short_entry_signal is not None:
-            moneda.short_entry_signal = _solo_con_datos(moneda.short_entry_signal, sin_dato)
     return moneda
 
 
