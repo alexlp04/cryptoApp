@@ -356,6 +356,38 @@ class PruebaExchangeTest {
         assertTrue(real.hayEstrategiasReales());
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {0, 2})
+    @DisplayName("la venta ingresa sin descontar la comisión, o descontándola dos veces: REVISAR aunque sobre saldo")
+    void euros_de_la_venta(int vecesLaComision) {
+        banco.comisionesAlVender = vecesLaComision;
+
+        assertFalse(probar(), this::pantalla);
+
+        contiene("REVISAR  los euros de la venta");
+    }
+
+    @Test
+    @DisplayName("el exchange da los euros al céntimo: todo bien")
+    void euros_al_centimo() {
+        banco.libre.put("EUR", new BigDecimal("50.007"));
+        banco.eurosAlCentimo = true;
+
+        assertTrue(probar(), this::pantalla);
+    }
+
+    @Test
+    @DisplayName("antes de la primera orden los saldos se leen una sola vez")
+    void una_lectura_antes_de_comprar() {
+        PruebaExchange prueba = new PruebaExchange(banco, "BTC", out::add, 0);
+        PruebaExchange.Plan plan = prueba.preparar();
+        banco.lecturas = 0;
+
+        prueba.ejecutar(plan);
+
+        assertEquals(1, banco.lecturasAlComprar);
+    }
+
     /** Exchange en memoria. Los ids deben estar en pantalla antes de que llegue la orden. */
     private static final class Banco implements ExchangePort {
 
@@ -390,6 +422,10 @@ class PruebaExchangeTest {
         private boolean saldosCaenAlComprar;
         private boolean saldosCaidos;
         private int retrasoSaldo;
+        private int comisionesAlVender = 1;
+        private boolean eurosAlCentimo;
+        private int lecturas;
+        private int lecturasAlComprar;
         private int lecturasViejas;
         private Map<String, BigDecimal> viejo;
         private UUID invisible;
@@ -419,6 +455,7 @@ class PruebaExchangeTest {
         @Override
         public Map<String, BigDecimal> saldos() {
             sinInterrupcion();
+            lecturas++;
             if (saldosCaidos) {
                 throw new ExchangeException("sin saldos");
             }
@@ -426,11 +463,16 @@ class PruebaExchangeTest {
                 lecturasViejas--;
                 return viejo;
             }
-            return Map.copyOf(libre);
+            Map<String, BigDecimal> saldos = new HashMap<>(libre);
+            if (eurosAlCentimo) {
+                saldos.computeIfPresent("EUR", (moneda, euros) -> euros.setScale(2, RoundingMode.DOWN));
+            }
+            return saldos;
         }
 
         @Override
         public Orden comprar(String base, BigDecimal euros, UUID id) {
+            lecturasAlComprar = lecturas;
             enviar("comprar", id, rechazaCompra, compraNoLlega);
             anotarSaldo();
             BigDecimal unidades = euros.divide(precio, 8, RoundingMode.DOWN);
@@ -519,7 +561,7 @@ class PruebaExchangeTest {
 
         private Orden cobrar(UUID id, BigDecimal unidades, BigDecimal a) {
             BigDecimal euros = unidades.multiply(a);
-            mover("EUR", euros.subtract(comision(euros)));
+            mover("EUR", euros.subtract(comision(euros).multiply(BigDecimal.valueOf(comisionesAlVender))));
             return new Orden(id, Estado.EJECUTADA, unidades, euros, comision(euros), "EUR", null);
         }
 

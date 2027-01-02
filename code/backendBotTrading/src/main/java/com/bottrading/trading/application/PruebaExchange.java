@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -39,7 +40,7 @@ public final class PruebaExchange {
     private static final BigDecimal PRECIO_STOP = new BigDecimal("0.90");
     private static final BigDecimal MARGEN_PRECIO = new BigDecimal("0.02");
     private static final BigDecimal MARGEN_UNIDADES = new BigDecimal("0.0005");
-    private static final BigDecimal MARGEN_EUROS = new BigDecimal("0.005");
+    private static final BigDecimal MARGEN_EUROS = new BigDecimal("0.01");
     private static final BigDecimal CASI_TODO = new BigDecimal("0.9");
 
     public record Plan(BigDecimal euros, BigDecimal costeAproximado) {
@@ -56,6 +57,8 @@ public final class PruebaExchange {
     private boolean interrumpida;
     private ExchangePort.Reglas reglas;
     private BigDecimal eurosAntes;
+    /** Lo leído de verdad tras confirmar la compra; nulo si no se confirmó o no se pudo leer. */
+    private BigDecimal eurosTrasCompra;
     private BigDecimal monedasAntes;
     /** Lo que ha entrado en la cuenta por la compra de la prueba: el tope de lo que se puede vender. */
     private BigDecimal recibidas = BigDecimal.ZERO;
@@ -107,8 +110,9 @@ public final class PruebaExchange {
         try {
             reglas = exchange.reglas(base);
             precio = exchange.precio(base);
-            eurosAntes = exchange.saldos().getOrDefault(EURO, BigDecimal.ZERO);
-            monedasAntes = exchange.saldos().getOrDefault(base, BigDecimal.ZERO);
+            Map<String, BigDecimal> saldos = exchange.saldos();
+            eurosAntes = saldos.getOrDefault(EURO, BigDecimal.ZERO);
+            monedasAntes = saldos.getOrDefault(base, BigDecimal.ZERO);
         } catch (RuntimeException e) {
             log.error("Prueba del exchange: no se pudo empezar", e);
             salida.accept("No se pudo empezar (" + e.getMessage() + "). No se ha enviado ninguna orden.");
@@ -191,7 +195,8 @@ public final class PruebaExchange {
         comprobarSaldo("las monedas suben lo que calcula la app", base, monedasAntes.add(recibidas),
                 compra.unidades().multiply(MARGEN_UNIDADES));
         BigDecimal pagado = EURO.equalsIgnoreCase(moneda) ? compra.euros().add(compra.comision()) : compra.euros();
-        comprobarSaldo("los euros bajan lo que calcula la app", EURO, eurosAntes.subtract(pagado), MARGEN_EUROS);
+        eurosTrasCompra = comprobarSaldo("los euros bajan lo que calcula la app", EURO,
+                eurosAntes.subtract(pagado), MARGEN_EUROS);
     }
 
     private void probarStop() {
@@ -384,17 +389,15 @@ public final class PruebaExchange {
 
     /** Los euros tienen que haber cambiado como dicen las órdenes, con las cuentas del modo real. */
     private void comprobarVentaEnEuros() {
-        if (ventas.isEmpty()) {
+        if (ventas.isEmpty() || eurosTrasCompra == null) {
             return;
         }
         BigDecimal cobrado = BigDecimal.ZERO;
         for (Orden venta : ventas) {
             cobrado = cobrado.add(venta.euros()).subtract(RealTradingService.comisionEnEuros(base, venta));
         }
-        BigDecimal minimo = cobrado.subtract(MARGEN_EUROS);
-        BigDecimal libres = esperarSaldo(EURO, saldo -> saldo.compareTo(minimo) >= 0);
-        comprobar("los euros de la venta llegan a la cuenta", libres != null && libres.compareTo(minimo) >= 0,
-                "al menos " + euros(cobrado) + " EUR libres", libres == null ? "sin saldo" : euros(libres));
+        comprobarSaldo("los euros de la venta son los que calcula la app", EURO, eurosTrasCompra.add(cobrado),
+                MARGEN_EUROS);
     }
 
     // ---------------------------------------------------------------- hablar con el exchange
@@ -466,11 +469,13 @@ public final class PruebaExchange {
 
     // ---------------------------------------------------------------- comprobaciones y formato
 
-    private void comprobarSaldo(String que, String moneda, BigDecimal esperado, BigDecimal margen) {
+    /** @return el saldo leído; nulo si no se puede consultar */
+    private BigDecimal comprobarSaldo(String que, String moneda, BigDecimal esperado, BigDecimal margen) {
         Predicate<BigDecimal> cuadra = saldo -> saldo.subtract(esperado).abs().compareTo(margen) <= 0;
         BigDecimal leido = esperarSaldo(moneda, cuadra);
         comprobar(que, leido != null && cuadra.test(leido), unidades(esperado) + " " + moneda,
                 leido == null ? "sin saldo" : unidades(leido) + " " + moneda);
+        return leido;
     }
 
     private void comprobar(String que, boolean bien, Object esperado, Object real) {
