@@ -410,10 +410,8 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
             anularCompra(p, "el exchange la canceló");
             return false;
         }
-        // Si cobra la comisión en la moneda comprada, se reciben menos unidades y no hay más euros que pagar.
         boolean enMoneda = base(p.getSimbolo()).equalsIgnoreCase(compra.monedaComision());
-        BigDecimal unidades = (enMoneda ? compra.unidades().subtract(compra.comision()) : compra.unidades())
-                .setScale(SCALE, RoundingMode.DOWN);
+        BigDecimal unidades = unidadesRecibidas(base(p.getSimbolo()), compra);
         BigDecimal comision = enMoneda ? BigDecimal.ZERO : comisionEnEuros(base(p.getSimbolo()), compra);
         p.setUnidades(unidades);
         p.setUnidadesVendidas(BigDecimal.ZERO);
@@ -424,6 +422,13 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
         log.info("[{}] Compra real {} {} u. @ {} (comisión {} {})", p.getInstancia().getId(), p.getSimbolo(), unidades,
                 p.getPrecioEntrada(), compra.comision(), compra.monedaComision());
         return true;
+    }
+
+    /** Si cobra la comisión en la moneda comprada, se reciben menos unidades y no hay más euros que pagar. */
+    static BigDecimal unidadesRecibidas(String base, Orden compra) {
+        boolean enMoneda = base.equalsIgnoreCase(compra.monedaComision());
+        return (enMoneda ? compra.unidades().subtract(compra.comision()) : compra.unidades())
+                .setScale(SCALE, RoundingMode.DOWN);
     }
 
     private void anularCompra(Posicion p, String motivo) {
@@ -448,7 +453,7 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
         }
     }
 
-    private static BigDecimal comisionEnEuros(String base, Orden orden) {
+    static BigDecimal comisionEnEuros(String base, Orden orden) {
         if (EURO.equalsIgnoreCase(orden.monedaComision())) {
             return orden.comision();
         }
@@ -511,6 +516,11 @@ public class RealTradingService implements ProcessSignalUseCase, RealModeUseCase
 
     private List<InstanciaEstrategia> reales() {
         return instanciaRepo.findByEsRealTrueAndEstadoNot(EstadoEstrategia.TERMINADA);
+    }
+
+    @Override
+    public boolean hayEstrategiasReales() {
+        return !reales().isEmpty();
     }
 
     @Override
