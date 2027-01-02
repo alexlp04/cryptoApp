@@ -8,11 +8,10 @@ import warnings
 from collections import deque
 from decimal import Decimal
 
-import numpy as np
 import pandas as pd
 from external_features import DatosExternos, filas_sin_dato
 from ipc_protocol import listen_java_messages, open_raw_stdin, read_request_payload
-from model_loader import NEUTRAL, decode_deep_learning, load_model
+from model_loader import load_model, senales_del_modelo
 from risk_management import PositionTracker, strategy_levels
 from rt_stream import apply_position_update, kline_events, strategy_candle_start
 from shared_utils import (
@@ -43,10 +42,6 @@ if sys.platform == "win32" and "posix" not in sys.modules:
 # =========================
 # SUBFUNCIONES DE PREDICCIÓN
 # =========================
-#: Probabilidad mínima de la clase predicha para operar con un modelo binario de scikit-learn.
-#: shortcut: umbral único para todos los modelos; si hace falta uno por modelo, guardarlo en su metadata.
-BINARY_MIN_PROB = 0.52
-
 def _prepare_feature_row(
     df_buffer: deque,
     strategy,
@@ -95,90 +90,19 @@ def _prepare_feature_row(
     return ultima_fila.to_numpy(dtype="float32", copy=False)
 
 
-def _decode(value, label_classes: list[int] | None):
-    """Pasa una clase codificada (0..n-1) del modelo al espacio original (-1/0/1)."""
-    return int(label_classes[int(value)]) if label_classes is not None else value
-
-
-def _predict_ml_standard(
-    model, x_pred, model_name: str, symbol: str, label_classes: list[int] | None = None,
+def _predict(
+    model, model_type: str, x_pred, model_name: str, symbol: str, label_classes: list[int] | None,
 ) -> str | None:
-    """Ejecuta predicción con modelos sklearn/XGBoost/LightGBM y devuelve la acción.
-
-    El modelo se entrena con etiquetas codificadas (LabelEncoder); label_classes las devuelve
-    al espacio original antes de decidir. Sin label_classes se asume que ya lo están.
-    """
-    prediccion = _decode(model.predict(x_pred)[0], label_classes)
-    clases_modelo = [_decode(c, label_classes) for c in getattr(model, "classes_", [])]
-    try:
-        probabilidades = model.predict_proba(x_pred)[0]
-        prob_por_clase = (
-            {clase: float(p) for clase, p in zip(clases_modelo, probabilidades)}
-            if clases_modelo and len(clases_modelo) == len(probabilidades)
-            else {idx: float(p) for idx, p in enumerate(probabilidades)}
-        )
-
-        if -1 in prob_por_clase or len(prob_por_clase) > 2:
-            prob_buy = prob_por_clase.get(1, 0.0)
-            prob_hold = prob_por_clase.get(0, 0.0)
-            prob_sell = prob_por_clase.get(-1, 0.0)
-            logger.info(
-                "[%s] %s Predice: %s (BUY: %.1f%%, HOLD: %.1f%%, SELL: %.1f%%)",
-                symbol, model_name.upper(), prediccion,
-                prob_buy * 100, prob_hold * 100, prob_sell * 100,
-            )
-            if int(prediccion) == 1:
-                return "BUY"
-            if int(prediccion) == -1:
-                return "SELL"
-        else:
-            prob_baja = prob_por_clase.get(0, probabilidades[0])
-            prob_sube = prob_por_clase.get(1, probabilidades[1] if len(probabilidades) > 1 else 0.0)
-            logger.info(
-                "[%s] %s Predice: %s (Sube: %.1f%%, Baja: %.1f%%)",
-                symbol, model_name.upper(), prediccion, prob_sube * 100, prob_baja * 100,
-            )
-            if int(prediccion) == 1 and prob_sube >= BINARY_MIN_PROB:
-                return "BUY"
-            if int(prediccion) == 0 and prob_baja >= BINARY_MIN_PROB:
-                return "SELL"
-
-    except AttributeError:
-        logger.info("[%s] %s Predice: %s (Binario)", symbol, model_name.upper(), prediccion)
-        if int(prediccion) == 1:
-            return "BUY"
-        if int(prediccion) == -1:
-            return "SELL"
-        if int(prediccion) == 0 and len(clases_modelo) <= 2:
-            return "SELL"
-
-    return None
-
-
-def _predict_deep_learning(
-    model,
-    x_pred,
-    model_name: str,
-    symbol: str,
-    label_classes: list[int] | None = None,
-) -> str | None:
-    """Ejecuta predicción con modelos TensorFlow/Keras y devuelve la acción.
-
-    Decodifica con `decode_deep_learning`, la misma función que usa el backtest. Un modelo de 3 clases
-    (-1/0/1) hace hold con 0; uno binario (0/1, o sigmoide) vende con 0.
-    """
-    raw = model.predict(x_pred, verbose=0)
-    label = int(decode_deep_learning(raw, label_classes)[0])
-    three_classes = (-1 in label_classes) if label_classes is not None else raw.ndim == 2 and raw.shape[1] > 2
-    logger.info("[%s] RED NEURONAL Predice: %d (salida %s)", symbol, label,
-                ", ".join(f"{p:.1%}" for p in np.asarray(raw)[0]))
-    if label == NEUTRAL:
-        return None
-    if label == 1:
-        return "BUY"
-    if label == -1 or (label == 0 and not three_classes):
-        return "SELL"
-    return None
+    """Acción de la última vela según el modelo. La regla es la misma que usa el backtest."""
+    senales, probabilidades = senales_del_modelo(model, model_type, x_pred, label_classes)
+    senal = int(senales[0])
+    detalle = "sin probabilidades"
+    if probabilidades is not None:
+        detalle = "probabilidades " + ", ".join(f"{p:.1%}" for p in probabilidades[0])
+        if label_classes is not None:
+            detalle += f" de las clases {[int(c) for c in label_classes]}"
+    logger.info("[%s] %s Señal: %d (%s)", symbol, model_name.upper(), senal, detalle)
+    return {1: "BUY", -1: "SELL"}.get(senal)
 
 
 def _emit_signal(
@@ -240,11 +164,7 @@ def _decide_action(df_buffer: deque, strategy, symbol, model, model_type, model_
     x_pred = _prepare_feature_row(df_buffer, strategy, symbol, model_name, model, datos, timeframe)
     if x_pred is None:
         return None
-    if model_type == "ml_standard":
-        return _predict_ml_standard(model, x_pred, model_name, symbol, label_classes)
-    if model_type == "deep_learning":
-        return _predict_deep_learning(model, x_pred, model_name, symbol, label_classes)
-    return None
+    return _predict(model, model_type, x_pred, model_name, symbol, label_classes)
 
 
 async def run_symbol(

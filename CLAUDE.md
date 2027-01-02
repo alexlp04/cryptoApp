@@ -75,11 +75,11 @@ Cada dominio sigue arquitectura hexagonal: `domain` no depende de `infrastructur
 ```bash
 # Backend
 cd code/backendBotTrading && mvn spring-boot:run
-mvn test          # JUnit + H2 (879 tests)
+mvn test          # JUnit + H2 (904 tests)
 mvn verify        # incluye Checkstyle y PMD
 
 # Python
-pytest code/scripts/tests -q   # 753 tests
+pytest code/scripts/tests -q   # 765 tests
 ruff check code/               # config en ruff.toml
 mypy code/scripts              # config en mypy.ini
 
@@ -360,12 +360,15 @@ de velas) lo comprueban antes de confiar en una estrategia:
 Regla de decisión de la IA (backtest = vivo): con un modelo de 3 clases, 1 abre un largo, -1 lo cierra (y abre un
 corto si la estrategia los permite) y la predicción neutral no hace nada (también en las simulaciones de `train` y
 `optimize`). Antes el backtest cerraba con cualquier
-predicción distinta de 1. Diferencias conocidas que quedan: el motor RT exige probabilidad >= 0,52 en modelos
-binarios de scikit-learn y el backtest usa el argmax; el RT omite la predicción si algún feature es NaN y el
-backtest los rellena con 0; el SVM final se guarda sin `predict_proba` (`probability=False`), así que en RT decide
-sin umbral de confianza, igual que el backtest. La banda neutra de la sigmoide no entra ni cierra, en backtest y en vivo.
-Los modelos Keras decodifican su salida con una sola función
-(`model_loader.decode_deep_learning`) en backtest y RT; los modelos se cargan desde `model_loader.py`.
+predicción distinta de 1. Un modelo binario compra con 1 y vende (o abre un corto) con 0, solo si la probabilidad es >= 0,52
+(`BINARY_MIN_PROB`) o la sigmoide sale de su banda neutra; el SVM final se guarda sin `predict_proba` y decide sin umbral.
+Todo esto lo decide una sola función, `model_loader.senales_del_modelo`, que usan el motor en vivo, el backtest y las
+simulaciones de `train` y `optimize`: no dupliques la regla. Una vela con algún feature vacío o infinito no da señal en ningún
+lado (el stop y el objetivo se siguen mirando).
+
+Un modelo solo sirve para la moneda, la temporalidad y la estrategia con las que se entrenó, aunque se renombre: lo comprueban
+`model_loader.load_model` (al cargar) y `PathConfig.motivoParaNoUsarModelo` (antes de lanzar o de encolar un backtest por la API).
+Un modelo antiguo que no lo dice se acepta con un aviso.
 
 El SVM y la regresión logística se guardan como `Pipeline` con su `StandardScaler`, ajustado solo con el train, así que
 backtest y vivo escalan igual sin código aparte. Ojo al añadir otro modelo en `Pipeline`: los pesos de clase solo llegan
@@ -436,7 +439,8 @@ El stream de velas de los dos motores RT lo lleva `rt_stream.kline_events`; el R
   son una lista; un 4xx (símbolo inválido) falla a la primera. Más de 1000 velas se piden por páginas hacia atrás.
 - **WebSocket:** reconecta siempre (1 s al principio, doblando hasta 5 min; se reinicia con datos válidos). Cubre el
   corte de las 24 h de Binance, cierres con error, cortes bruscos y servidor caído. Un stream conectado que no manda
-  nada en 120 s se da por muerto. JSON roto, mensajes que no son velas, velas incompletas y velas retrasadas se
+  nada en 120 s se da por muerto y se reconecta siempre en 1 s: en un par con poco movimiento es normal (los de EUR lo
+  hacen decenas de veces al día), no un fallo de red. JSON roto, mensajes que no son velas, velas incompletas y velas retrasadas se
   descartan sin reconectar.
 - **Volver de un corte** (de red, del motor, de la aplicación o un `stop` a mano; decidido por el usuario: el paper hace lo que
   haría el dinero real). El motor lleva por moneda hasta qué hora ha vigilado el precio (`watched`), la manda en cada latido y

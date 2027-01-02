@@ -58,6 +58,7 @@ import pandas as pd
 from backtest_engine import run_backtest_with_predictions
 from external_features import datos_de
 from ipc_protocol import read_request_payload, write_error, write_response
+from model_loader import senales_del_modelo
 from optuna.pruners import MedianPruner
 from shared_utils import (
     PROJECT_ROOT,
@@ -370,13 +371,12 @@ def _build_and_eval_neural_network(
 
         # Backtest de cada fold: un solo fold daba pocas operaciones y un score ruidoso.
         if has_backtest_data:
-            y_pred_original = label_encoder.inverse_transform(y_pred_fold)
+            senales_val, _ = senales_del_modelo(model, "deep_learning", x_val, label_encoder.classes_.tolist())
             val_timestamps = timestamps[val_idx]  # type: ignore[index]
             df_val = df_enriched[
                 df_enriched["timestamp"].isin(set(val_timestamps.tolist()))  # type: ignore[index]
             ].sort_values("timestamp").reset_index(drop=True)
-            sim = run_backtest_with_predictions(strategy, df_val, y_pred_original, symbol,
-                                                hold_on_neutral=-1 in label_encoder.classes_)
+            sim = run_backtest_with_predictions(strategy, df_val, senales_val, symbol)
             cv_win_rates.append(sim["win_rate"] / 100.0)
             cv_pf_norms.append(min(sim["profit_factor"], 5.0) / 5.0)
             cv_sharpes.append(sim["sharpe"])
@@ -568,10 +568,9 @@ def _make_objective(
                     cv_train_acc_scores.append(float(accuracy_score(y_tr, model_fold.predict(x_tr))))
 
                     # Backtest de cada fold: un solo fold daba pocas operaciones y un score ruidoso.
-                    sim = run_backtest_with_predictions(
-                        strategy, df_val_por_fold[fold_idx],
-                        label_encoder.inverse_transform(y_pred_val), symbol,
-                        hold_on_neutral=-1 in label_encoder.classes_)
+                    senales_val, _ = senales_del_modelo(
+                        model_fold, "ml_standard", x_val, label_encoder.classes_.tolist())
+                    sim = run_backtest_with_predictions(strategy, df_val_por_fold[fold_idx], senales_val, symbol)
                     cv_win_rates.append(sim["win_rate"] / 100.0)
                     cv_pf_norms.append(min(sim["profit_factor"], 5.0) / 5.0)
                     cv_sharpes.append(sim["sharpe"])
@@ -737,6 +736,8 @@ def _train_sklearn_final(
 
     model.feature_cols = feature_cols
     model.strategy_name = strategy_name
+    model.trained_symbol = symbol
+    model.trained_timeframe = timeframe
     model.warmup_candles = warmup_candles
     model.train_end_ts = train_end_ts
     model.best_params = best_params
@@ -1222,17 +1223,13 @@ def main() -> None:
 
         logger.info("Ejecutando backtest real sobre el conjunto de TEST (20%%)...")
         is_neural_final = model_type in ("neural_network", "deep_learning", "keras")
-        if is_neural_final:
-            y_test_pred_final = _predict_labels(final_model, X_test)
-        else:
-            y_test_pred_final = final_model.predict(X_test)
-
-        y_test_pred_original = label_encoder.inverse_transform(y_test_pred_final)
+        senales_test, _ = senales_del_modelo(
+            final_model, "deep_learning" if is_neural_final else "ml_standard",
+            X_test, label_encoder.classes_.tolist())
         df_test = df_enriched_full[
             df_enriched_full["timestamp"].isin(timestamps_test)
         ].sort_values("timestamp").reset_index(drop=True)
-        test_stats = run_backtest_with_predictions(strategy, df_test, y_test_pred_original, symbol,
-                                                   hold_on_neutral=-1 in label_encoder.classes_)
+        test_stats = run_backtest_with_predictions(strategy, df_test, senales_test, symbol)
         del df_enriched_full, df_test
         gc.collect()
 

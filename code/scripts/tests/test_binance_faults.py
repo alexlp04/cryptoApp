@@ -6,8 +6,10 @@ mocks de requests ni de websockets. Cada test es un fallo que en producción aca
 from __future__ import annotations
 
 import asyncio
+import functools
 import itertools
 import json
+import socket
 from collections import deque
 
 import engine_ai_rt
@@ -206,22 +208,59 @@ def test_una_vela_retrasada_de_otra_anterior_se_descarta(monkeypatch):
     assert [c["timestamp"] for c in buf] == [BASE + 5 * MINUTE]
 
 
-def test_sin_servidor_reintenta_con_espera_creciente_y_sin_caerse(monkeypatch):
+def _anotar_esperas(monkeypatch, cuantas: int) -> list[float]:
+    """Apunta las esperas entre reconexiones, sin esperarlas, y corta el stream al llegar a `cuantas`."""
     esperas: list[float] = []
     real_sleep = asyncio.sleep
 
-    async def sleep(delay):
+    async def sleep(delay, result=None):
+        if delay > rt_stream.MAX_RETRY_DELAY:  # no es del stream (el keepalive de websockets)
+            return await real_sleep(delay, result)
         esperas.append(delay)
-        if len(esperas) >= 4:
+        if len(esperas) >= cuantas:
             raise asyncio.CancelledError
         await real_sleep(0)
+        return result
 
-    monkeypatch.setattr(shared_utils, "WS_BASE_URL", "ws://127.0.0.1:1/ws")  # puerto cerrado
     monkeypatch.setattr(rt_stream.asyncio, "sleep", sleep)
+    return esperas
+
+
+def test_sin_servidor_reintenta_con_espera_creciente_y_sin_caerse(monkeypatch):
+    monkeypatch.setattr(shared_utils, "WS_BASE_URL", "ws://127.0.0.1:1/ws")  # puerto cerrado
+    esperas = _anotar_esperas(monkeypatch, 4)
+
     with _rest(monkeypatch), pytest.raises(asyncio.CancelledError):
         asyncio.run(_collect(1, None))
 
     assert esperas == [0.02, 0.04, 0.08, 0.1]  # dobla hasta el tope
+
+
+def test_si_se_agota_el_tiempo_al_conectar_la_espera_crece_y_no_se_confunde_con_silencio(monkeypatch, caplog):
+    connect = functools.partial(rt_stream.websockets.connect, open_timeout=0.05)
+    monkeypatch.setattr(rt_stream.websockets, "connect", connect)
+    esperas = _anotar_esperas(monkeypatch, 3)
+
+    # acepta la conexión TCP pero nunca contesta al saludo del WebSocket
+    with socket.create_server(("127.0.0.1", 0)) as mudo:
+        monkeypatch.setattr(shared_utils, "WS_BASE_URL", f"ws://127.0.0.1:{mudo.getsockname()[1]}/ws")
+        recogida = _collect(1, None)
+        with _rest(monkeypatch), pytest.raises(asyncio.CancelledError):
+            asyncio.run(recogida)
+
+    assert esperas == [0.02, 0.04, 0.08]
+    assert "Sin conexión con Binance" in caplog.text
+    assert "sin datos" not in caplog.text
+
+
+def test_varios_silencios_seguidos_reconectan_siempre_con_la_espera_inicial(monkeypatch):
+    esperas = _anotar_esperas(monkeypatch, 3)
+    sesiones = [[Hang()], [Hang()], [Hang()]]
+
+    with pytest.raises(asyncio.CancelledError):
+        _stream(monkeypatch, sesiones, 1)
+
+    assert esperas == [0.02, 0.02, 0.02]
 
 
 def test_al_reconectar_se_resiembra_y_se_entregan_las_velas_que_se_perdieron(monkeypatch):

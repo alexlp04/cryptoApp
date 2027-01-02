@@ -8,17 +8,7 @@ import model_loader
 import numpy as np
 import pytest
 import rt_stream
-from engine_ai_rt import _predict_deep_learning
-
-
-def test_numpy_esta_importado_en_el_modulo():
-    """Regresión directa del bug #40: el módulo debe exponer `np`.
-
-    Redundante a propósito con los tests de comportamiento: si alguien vuelve a
-    mover el import a un scope local, este falla primero y señala la causa exacta
-    en lugar de un `NameError` a mitad de una predicción.
-    """
-    assert hasattr(engine_ai_rt, "np")
+from engine_ai_rt import _predict
 
 
 class _FakeKerasModel:
@@ -46,7 +36,7 @@ def test_prediccion_multiclase_decodifica_la_clase(probs, label_classes, esperad
     """
     model = _FakeKerasModel(np.array(probs, dtype="float32"))
 
-    accion = _predict_deep_learning(model, None, "neural_network", "BTCUSDT", label_classes)
+    accion = _predict(model, "deep_learning", None, "neural_network", "BTCUSDT", label_classes)
 
     assert accion == esperado
 
@@ -55,7 +45,7 @@ def test_prediccion_multiclase_sin_label_classes_usa_fallback():
     """Sin label_classes, el índice se centra alrededor de 0: {0→-1, 1→0, 2→1}."""
     model = _FakeKerasModel(np.array([[0.10, 0.20, 0.70]], dtype="float32"))
 
-    assert _predict_deep_learning(model, None, "neural_network", "BTCUSDT", None) == "BUY"
+    assert _predict(model, "deep_learning", None, "neural_network", "BTCUSDT", None) == "BUY"
 
 
 # ── Rama binaria (sigmoid) ───────────────────────────────────────────────────
@@ -69,7 +59,7 @@ def test_prediccion_binaria_aplica_umbrales(prob, esperado):
     """La rama sigmoid escalar mantiene los umbrales 0.55 / 0.45."""
     model = _FakeKerasModel(np.array([[prob]], dtype="float32"))
 
-    assert _predict_deep_learning(model, None, "neural_network", "BTCUSDT", None) == esperado
+    assert _predict(model, "deep_learning", None, "neural_network", "BTCUSDT", None) == esperado
 
 
 # ── ml_standard decodifica las clases codificadas (#59) ─────────────────────
@@ -91,10 +81,16 @@ class _FakeSklearnModel:
 
 @pytest.mark.parametrize("encoded, esperado", [(0, "SELL"), (1, None), (2, "BUY")])
 def test_ml_standard_decodifica_clases_codificadas(encoded, esperado):
-    from engine_ai_rt import _predict_ml_standard
-
     model = _FakeSklearnModel(encoded, [0.2, 0.3, 0.5])
-    assert _predict_ml_standard(model, None, "xgb", "BTCUSDT", [-1, 0, 1]) == esperado
+    assert _predict(model, "ml_standard", None, "xgb", "BTCUSDT", [-1, 0, 1]) == esperado
+
+
+def test_un_modelo_que_solo_vio_dos_de_las_tres_clases_decide_como_binario():
+    """Mandan las clases del modelo, no las del codificador: sin -1 entre las suyas, el 0 vende (#194)."""
+    model = _FakeSklearnModel(1, [0.9, 0.1])
+    model.classes_ = (1, 2)  # codificadas: solo vio las originales 0 y 1
+
+    assert _predict(model, "ml_standard", None, "svm", "BTCUSDT", [-1, 0, 1]) == "SELL"
 
 
 # ── Features sin NaN→0, backfill REST y fallos del modelo (#72 #96) ──────────
@@ -275,6 +271,46 @@ def test_load_model_aborta_si_el_modelo_es_de_otra_estrategia(models_dir):
 
     with pytest.raises(ValueError, match="entrenó con 'A'"):
         engine_ai_rt.load_model("xgb", "1h", "BTCUSDT", "B")
+
+
+# ── Un modelo de otra moneda o temporalidad se rechaza (#194) ────────────────
+
+def _dump_renombrado(models_dir, en_el_pkl=None, en_la_procedencia=None):
+    """Modelo con nombre libre: su moneda y temporalidad no se ven en el nombre del fichero."""
+    ruta = str(models_dir / "mio.pkl")
+    modelo = types.SimpleNamespace(strategy_name="A", **(en_el_pkl or {}))
+    shared_utils.save_model(ruta, lambda tmp: joblib.dump(modelo, tmp))
+    if en_la_procedencia:
+        shared_utils.write_provenance(ruta, en_la_procedencia)
+
+
+@pytest.mark.parametrize(("pedidos", "texto"), [
+    (("1h", "ETHUSDT"), "ETHUSDT en 1h"),
+    (("12h", "BTCUSDT"), "BTCUSDT en 12h"),
+])
+@pytest.mark.parametrize("origen", ["en_el_pkl", "en_la_procedencia"])
+def test_load_model_rechaza_un_modelo_de_otra_moneda_o_temporalidad(models_dir, origen, pedidos, texto):
+    claves = ("trained_symbol", "trained_timeframe") if origen == "en_el_pkl" else ("symbol", "timeframe")
+    _dump_renombrado(models_dir, **{origen: dict(zip(claves, ("BTCUSDT", "1h")))})
+
+    with pytest.raises(ValueError) as error:
+        model_loader.load_model("mio", *pedidos, "A")
+
+    assert str(error.value) == f"El modelo mio.pkl se entrenó para BTCUSDT en 1h, no para {texto}."
+
+
+def test_load_model_acepta_un_modelo_de_la_misma_moneda_y_temporalidad(models_dir, caplog):
+    _dump_renombrado(models_dir, en_el_pkl={"trained_symbol": "BTCUSDT", "trained_timeframe": "1h"})
+
+    assert model_loader.load_model("mio", "1h", "BTCUSDT", "A")[0].strategy_name == "A"
+    assert "no dice para qué moneda" not in caplog.text
+
+
+def test_load_model_acepta_con_aviso_un_modelo_que_no_dice_su_moneda(models_dir, caplog):
+    _dump_renombrado(models_dir)
+
+    assert model_loader.load_model("mio", "1h", "BTCUSDT", "A")[0].strategy_name == "A"
+    assert "no dice para qué moneda" in caplog.text
 
 
 def test_atomic_save_conserva_el_modelo_anterior_si_falla(tmp_path):
@@ -574,9 +610,9 @@ def test_decode_deep_learning_cubre_softmax_3_clases_binaria_y_sigmoide():
 
 def test_un_softmax_binario_vende_con_la_clase_0_pero_uno_de_3_clases_hace_hold():
     binario = _FakeKerasModel(np.array([[0.9, 0.1]], dtype="float32"))
-    assert _predict_deep_learning(binario, None, "nn", "BTCUSDT", [0, 1]) == "SELL"
+    assert _predict(binario, "deep_learning", None, "nn", "BTCUSDT", [0, 1]) == "SELL"
     tres = _FakeKerasModel(np.array([[0.1, 0.8, 0.1]], dtype="float32"))
-    assert _predict_deep_learning(tres, None, "nn", "BTCUSDT", [-1, 0, 1]) is None
+    assert _predict(tres, "deep_learning", None, "nn", "BTCUSDT", [-1, 0, 1]) is None
 
 
 def test_la_senal_emite_el_precio_como_texto(capsys):
