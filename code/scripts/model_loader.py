@@ -91,6 +91,28 @@ def _trained_strategy(model: Any, path: str) -> str | None:
     return None
 
 
+def _comprobar_moneda_y_temporalidad(model: Any, path: str, symbol: str, timeframe: str) -> None:
+    """Rechaza un modelo entrenado para otra moneda o temporalidad (un nombre libre no lo dice)."""
+    procedencia: dict = {}
+    metadata_path = os.path.splitext(path)[0] + ".metadata.json"
+    if os.path.exists(metadata_path):
+        with open(metadata_path, encoding="utf-8") as f:
+            procedencia = json.load(f).get("provenance", {})
+    suyo_symbol = getattr(model, "trained_symbol", None) or procedencia.get("symbol")
+    suyo_timeframe = getattr(model, "trained_timeframe", None) or procedencia.get("timeframe")
+
+    otra_moneda = suyo_symbol and suyo_symbol != symbol
+    otra_temporalidad = suyo_timeframe and suyo_timeframe != timeframe
+    if otra_moneda or otra_temporalidad:
+        raise ValueError(
+            f"El modelo {os.path.basename(path)} se entrenó para {suyo_symbol or symbol} en "
+            f"{suyo_timeframe or timeframe}, no para {symbol} en {timeframe}."
+        )
+    if not suyo_symbol or not suyo_timeframe:
+        logger.warning("El modelo %s no dice para qué moneda y temporalidad se entrenó; se acepta.",
+                       os.path.basename(path))
+
+
 def _attach_training_metadata(model: Any, path: str) -> None:
     """Expone warmup_candles y train_end_ts también en los .keras (viven en su .metadata.json)."""
     metadata_path = os.path.splitext(path)[0] + ".metadata.json"
@@ -147,6 +169,7 @@ def load_model(
             f"El modelo {os.path.basename(path)} se entrenó con '{trained_with}' "
             f"pero el motor usa '{strategy_name}': las features no coinciden."
         )
+    _comprobar_moneda_y_temporalidad(loaded[0], path, symbol, timeframe)
     return loaded
 
 

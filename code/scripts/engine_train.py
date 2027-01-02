@@ -199,6 +199,8 @@ def main() -> None:
 
             model.feature_cols = feature_cols
             model.strategy_name = strategy_name
+            model.trained_symbol = symbol
+            model.trained_timeframe = timeframe
             model.warmup_candles = warmup_candles
             model.train_end_ts = train_end_ts
             model.label_encoder = label_encoder

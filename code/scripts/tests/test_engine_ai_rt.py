@@ -277,6 +277,46 @@ def test_load_model_aborta_si_el_modelo_es_de_otra_estrategia(models_dir):
         engine_ai_rt.load_model("xgb", "1h", "BTCUSDT", "B")
 
 
+# ── Un modelo de otra moneda o temporalidad se rechaza (#194) ────────────────
+
+def _dump_renombrado(models_dir, en_el_pkl=None, en_la_procedencia=None):
+    """Modelo con nombre libre: su moneda y temporalidad no se ven en el nombre del fichero."""
+    ruta = str(models_dir / "mio.pkl")
+    modelo = types.SimpleNamespace(strategy_name="A", **(en_el_pkl or {}))
+    shared_utils.save_model(ruta, lambda tmp: joblib.dump(modelo, tmp))
+    if en_la_procedencia:
+        shared_utils.write_provenance(ruta, en_la_procedencia)
+
+
+@pytest.mark.parametrize(("pedidos", "texto"), [
+    (("1h", "ETHUSDT"), "ETHUSDT en 1h"),
+    (("12h", "BTCUSDT"), "BTCUSDT en 12h"),
+])
+@pytest.mark.parametrize("origen", ["en_el_pkl", "en_la_procedencia"])
+def test_load_model_rechaza_un_modelo_de_otra_moneda_o_temporalidad(models_dir, origen, pedidos, texto):
+    claves = ("trained_symbol", "trained_timeframe") if origen == "en_el_pkl" else ("symbol", "timeframe")
+    _dump_renombrado(models_dir, **{origen: dict(zip(claves, ("BTCUSDT", "1h")))})
+
+    with pytest.raises(ValueError) as error:
+        model_loader.load_model("mio", *pedidos, "A")
+
+    assert str(error.value) == f"El modelo mio.pkl se entrenó para BTCUSDT en 1h, no para {texto}."
+
+
+def test_load_model_acepta_un_modelo_de_la_misma_moneda_y_temporalidad(models_dir, caplog):
+    _dump_renombrado(models_dir, en_el_pkl={"trained_symbol": "BTCUSDT", "trained_timeframe": "1h"})
+
+    assert model_loader.load_model("mio", "1h", "BTCUSDT", "A")[0].strategy_name == "A"
+    assert "no dice para qué moneda" not in caplog.text
+
+
+def test_load_model_acepta_con_aviso_un_modelo_que_no_dice_su_moneda(models_dir, caplog):
+    _dump_renombrado(models_dir)
+
+    assert model_loader.load_model("mio", "1h", "BTCUSDT", "A")[0].strategy_name == "A"
+    assert "no dice para qué moneda" in caplog.text
+
+
 def test_atomic_save_conserva_el_modelo_anterior_si_falla(tmp_path):
     target = tmp_path / "m.pkl"
     target.write_text("viejo")

@@ -488,10 +488,11 @@ def test_el_svm_final_usa_las_mismas_filas_que_optuna(monkeypatch):
     monkeypatch.setattr(eo, "fit_sklearn_model", fake_fit)
     x, y = _datos(2, n=200)
 
-    eo._train_sklearn_final("svm", {"C": 1.0, "kernel": "rbf"}, x, y, x[:5], ["a"], "S", 1,
-                            "1h", "BTCUSDT", None)
+    modelo, _, _ = eo._train_sklearn_final("svm", {"C": 1.0, "kernel": "rbf"}, x, y, x[:5], ["a"], "S", 1,
+                                           "1h", "BTCUSDT", None)
 
     assert vistas["n"] == 50
+    assert (modelo.trained_symbol, modelo.trained_timeframe) == ("BTCUSDT", "1h")
 
 
 # ── Entrypoint completo (main) ───────────────────────────────────────────────

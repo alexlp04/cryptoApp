@@ -100,6 +100,14 @@ def test_entrena_guarda_modelo_firmado_y_describe_su_procedencia(entrenar, monke
     assert {"trained_at", "git_sha", "data_from_ts", "data_to_ts", "metrics"} <= meta["provenance"].keys()
 
 
+def test_el_pkl_dice_para_que_moneda_y_temporalidad_se_entreno(entrenar, monkeypatch, tmp_path):
+    _referencia(monkeypatch, 0.0)
+    salida = entrenar(_payload())["body"]
+
+    modelo = joblib.load(tmp_path / "models" / salida["model_saved_at"])
+    assert (modelo.trained_symbol, modelo.trained_timeframe) == ("BTCUSDT", "1h")
+
+
 def test_la_simulacion_de_test_recibe_las_senales_del_motor_en_vivo(entrenar, monkeypatch):
     """La simulación que se enseña sigue la misma regla que el motor en vivo (#194)."""
     original = engine_train.run_backtest_with_predictions
