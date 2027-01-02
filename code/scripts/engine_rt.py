@@ -5,7 +5,8 @@ from collections import deque
 from decimal import Decimal
 
 import pandas as pd
-from ipc_protocol import listen_position_updates, open_raw_stdin, read_request_payload
+from external_features import DatosExternos, filas_sin_dato
+from ipc_protocol import listen_java_messages, open_raw_stdin, read_request_payload
 from risk_management import PositionTracker, strategy_levels
 from rt_stream import apply_position_update, kline_events, strategy_candle_start
 from shared_utils import (
@@ -17,6 +18,7 @@ from shared_utils import (
     require_timeframe,
     setup_engine_logging,
     upsert_candle,
+    vigilar_externos,
 )
 
 logger = setup_engine_logging("engine_rt")
@@ -79,6 +81,7 @@ async def run_symbol(
     open_position: dict | None = None,
     watched: dict[str, int] | None = None,
     updates: dict[str, dict] | None = None,
+    datos: DatosExternos | None = None,
 ) -> None:
     """Procesa stream kline de un simbolo y emite senales al runtime Java.
 
@@ -97,6 +100,7 @@ async def run_symbol(
     tracker = PositionTracker(open_position)
     if watched is None:
         watched = {}
+    datos = datos or DatosExternos()
 
     def emit_exit(price: float, reason: str, timestamp: int, candle_start: int,
                   occurred_at: int | None = None) -> None:
@@ -163,14 +167,19 @@ async def run_symbol(
                 continue
 
             try:
-                df = pd.DataFrame(list(buffer))
-                df = strategy.populate_indicators(df)
+                df = datos.enriquecer(strategy, pd.DataFrame(list(buffer)), symbol, timeframe)
                 row = df.iloc[-1]
+                # Como en el backtest, sin dato no se abre nada; se filtra antes del tracker para que no dé
+                # por abierta una posición que no se ha pedido. Las salidas se evalúan igual.
+                sin_dato = filas_sin_dato(strategy, df)
+                puede_abrir = sin_dato is None or not sin_dato[-1]
 
                 shorts = bool(getattr(strategy, "allow_short", False))
                 actions = tracker.actions(
-                    open_time, bool(strategy.should_buy(row)), bool(strategy.should_sell(row)),
-                    shorts and bool(strategy.should_short(row)),
+                    open_time,
+                    puede_abrir and bool(strategy.should_buy(row)),
+                    bool(strategy.should_sell(row)),
+                    puede_abrir and shorts and bool(strategy.should_short(row)),
                     shorts and bool(strategy.should_cover(row)),
                 )
                 consecutive_errors = 0
@@ -216,9 +225,10 @@ def main() -> None:
     try:
         stdin = open_raw_stdin()
         payload = read_request_payload(stdin)
-        # stdin se queda abierto: por él llegan los avisos de Java sobre las posiciones.
+        # stdin se queda abierto: por él llegan los avisos de Java (posiciones y datos externos nuevos).
         updates: dict[str, dict] = {}
-        listen_position_updates(stdin, updates)
+        datos = DatosExternos(payload.get("external_data"))
+        listen_java_messages(stdin, updates, datos.anadir)
         logger.info("Configuracion recibida para %d simbolos", len(payload.get("symbols", [])))
         
         asyncio.run(run_all(
@@ -232,6 +242,7 @@ def main() -> None:
             watched_until=payload.get("watched_until") or {},
             last_stops=payload.get("last_stops") or {},
             updates=updates,
+            datos=datos,
         ))
     except Exception as e:
         logger.critical("Fallo catastrofico en el motor: %s", str(e), exc_info=True)
@@ -248,8 +259,13 @@ async def run_all(
     watched_until: dict | None = None,
     last_stops: dict | None = None,
     updates: dict | None = None,
+    datos: DatosExternos | None = None,
 ) -> None:
     """Lanza un task por simbolo y mantiene el proceso vivo mientras haya streams."""
+    datos = datos or DatosExternos()  # uno para todas las monedas: los avisos de Java llegan a todas
+    sin_externos = vigilar_externos(
+        datos, load_strategy_by_path(strategy_path, capital, risk_per_trade), symbols, logger)
+    sin_externos()  # una serie mal escrita o una moneda sin funding paran el motor antes de abrir los streams
     # Lo comparten los streams, que la actualizan, y el latido, que se la cuenta a Java.
     watched = {symbol: int(ms) for symbol, ms in (watched_until or {}).items()}
     # Aviso inicial: cuándo saltó el último stop. setdefault: un aviso ya llegado por stdin es más nuevo.
@@ -268,11 +284,12 @@ async def run_all(
             open_position=(open_positions or {}).get(sym),
             watched=watched,
             updates=updates,
+            datos=datos,
         )
         for sym in symbols
     ]
     # Heartbeat de liveness: mantiene vivo el canal RT aunque no haya señales.
-    tasks.append(emit_heartbeats(watched))
+    tasks.append(emit_heartbeats(watched, sin_externos))
     await asyncio.gather(*tasks)
 
 if __name__ == "__main__":
