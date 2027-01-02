@@ -9,6 +9,7 @@ import java.util.Map;
 
 import org.springframework.stereotype.Service;
 
+import com.bottrading.external.application.TablaExterna;
 import com.bottrading.strategy.domain.InstanciaEstrategia;
 import com.bottrading.shared.exceptions.PythonProcessException;
 import com.bottrading.trading.infrastructure.bridge.protocol.IpcMessagePackCodec;
@@ -68,9 +69,10 @@ public class RealtimeProcessSupervisor {
      */
     public void enviarPayload(Process process, InstanciaEstrategia instancia, List<String> symbols,
             Map<String, Map<String, Object>> posicionesAbiertas, Map<String, Long> vigiladaHasta,
-            Map<String, Long> ultimasSalidas) throws PythonProcessException {
+            Map<String, Long> ultimasSalidas, TablaExterna externos) throws PythonProcessException {
         Map<String, Object> payload = construirPayload(instancia, symbols, posicionesAbiertas, vigiladaHasta);
         payload.put("last_stops", ultimasSalidas);
+        payload.put("external_data", externos.comoPayload());
         escribir(process, IpcMessageType.RT_SIGNAL, payload);
         log.debug("Payload enviado a proceso RT: {}", instancia.getId());
     }
@@ -88,6 +90,11 @@ public class RealtimeProcessSupervisor {
         payload.put("position", posicion);
         payload.put("stopped_at", pararonEn);
         escribir(process, IpcMessageType.RT_POSITION, payload);
+    }
+
+    /** Filas nuevas de los datos externos: el motor las añade a las que ya tiene. */
+    public void enviarDatosExternos(Process process, TablaExterna externos) throws PythonProcessException {
+        escribir(process, IpcMessageType.RT_EXTERNAL, Map.of("external_data", externos.comoPayload()));
     }
 
     /** Sin cerrar el stdin: cerrarlo deja al motor sin avisos. El proceso se mata al parar la estrategia. */

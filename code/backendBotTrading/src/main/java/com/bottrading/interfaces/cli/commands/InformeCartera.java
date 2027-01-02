@@ -30,6 +30,20 @@ final class InformeCartera {
         resumen(cartera, salida);
         anios(cartera, salida);
         monedas(json, salida);
+        sinDatosExternos(json, salida);
+    }
+
+    /** Para no confundir «no compró» con «no podía comprar». */
+    private static void sinDatosExternos(JsonObject json, Consumer<String> salida) {
+        for (JsonElement elemento : json.getAsJsonArray("stats")) {
+            JsonObject moneda = elemento.getAsJsonObject();
+            long velas = moneda.has("velas_sin_externos") ? moneda.get("velas_sin_externos").getAsLong() : 0;
+            if (velas > 0) {
+                salida.accept(moneda.get("symbol").getAsString() + ": "
+                        + String.format(Locale.ROOT, "%,d", velas).replace(',', ' ')
+                        + " velas sin datos externos, sin compras posibles");
+            }
+        }
     }
 
     private static void resumen(JsonObject cartera, Consumer<String> salida) {

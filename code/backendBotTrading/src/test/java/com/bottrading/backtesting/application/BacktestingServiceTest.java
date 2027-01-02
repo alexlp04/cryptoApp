@@ -1,5 +1,8 @@
 package com.bottrading.backtesting.application;
 
+import org.junit.jupiter.api.BeforeEach;
+import com.bottrading.external.application.TablaExterna;
+import com.bottrading.external.application.port.in.LeerDatosExternosUseCase;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
@@ -76,6 +79,14 @@ class BacktestingServiceTest {
     @Mock
     private PythonBridgeFacade pythonBridgeFacade;
 
+    @Mock
+    private LeerDatosExternosUseCase datosExternos;
+
+    @BeforeEach
+    void datosExternosDeMentira() {
+        when(datosExternos.leer(any(), any())).thenReturn(new TablaExterna(List.of("funding"), List.of("BTC"), List.of("2024-01-31"), List.of(0.0003), List.of(5L)));
+    }
+
     @InjectMocks
     private BacktestingService backtestingService;
 
@@ -122,7 +133,7 @@ class BacktestingServiceTest {
         void should_accept_constructor_with_four_dependencies() {
             BacktestingService sut = new BacktestingService(
                     velaRepository, backtestPersistencePort,
-                    statsCsvRepository, pythonBridgeFacade);
+                    statsCsvRepository, pythonBridgeFacade, datosExternos);
             assertThat(sut, is(notNullValue()));
         }
     }
@@ -781,5 +792,32 @@ class BacktestingServiceTest {
 
             verifyNoInteractions(velaRepository, pythonBridgeFacade);
         }
+    }
+
+    @Test
+    @DisplayName("El payload lleva los datos externos de todos los símbolos pedidos, con todo el histórico (#192)")
+    void payload_con_datos_externos() throws Exception {
+        when(velaRepository.cargarColumnas("BTCUSDT", TIMEFRAME)).thenReturn(crearVelaTest("BTCUSDT"));
+        when(velaRepository.cargarColumnas("ETHUSDT", TIMEFRAME)).thenReturn(SIN_VELAS);
+        doReturn(FAKE_JSON_RESULTADO).when(pythonBridgeFacade).execute(any());
+
+        try (MockedStatic<ConsoleLoader> consoleStatic = mockStatic(ConsoleLoader.class);
+             MockedStatic<PathConfig> pathStatic = mockStatic(PathConfig.class)) {
+            consoleStatic.when(ConsoleLoader::getInstance).thenReturn(mock(ConsoleLoader.class));
+            pathStatic.when(() -> PathConfig.getValidStrategyPath(ESTRATEGIA)).thenReturn(FAKE_STRATEGY_PATH);
+
+            backtestingService.ejecutarBacktest(peticion(ESTRATEGIA, null, TIMEFRAME,
+                    List.of("BTCUSDT", "ETHUSDT"), CAPITAL, RISK, false, false));
+        }
+
+        org.mockito.ArgumentCaptor<com.bottrading.trading.infrastructure.bridge.PythonBridgeRequest<?>> captor =
+                org.mockito.ArgumentCaptor.forClass(com.bottrading.trading.infrastructure.bridge.PythonBridgeRequest.class);
+        verify(pythonBridgeFacade).execute(captor.capture());
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        captor.getValue().stdinWriter().accept(out);
+        java.util.Map<?, ?> payload = (java.util.Map<?, ?>) com.bottrading.trading.infrastructure.bridge.protocol
+                .IpcMessagePackCodec.readEnvelope(new java.io.ByteArrayInputStream(out.toByteArray())).get("payload");
+        assertThat(((java.util.Map<?, ?>) payload.get("external_data")).get("nombre"), is(List.of("funding")));
+        verify(datosExternos).leer(List.of("BTCUSDT", "ETHUSDT"), null);
     }
 }

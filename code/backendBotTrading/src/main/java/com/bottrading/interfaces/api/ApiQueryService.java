@@ -86,14 +86,16 @@ public class ApiQueryService {
         List<Long> sinProceso = activas.stream().filter(id -> !vivas.contains(id)).toList();
         Map<Long, List<String>> sinDatos = new HashMap<>(lifecycle.simbolosSinDatos());
         sinDatos.keySet().retainAll(activas);
+        Map<Long, List<String>> sinExternos = new HashMap<>(lifecycle.sinExternos());
+        sinExternos.keySet().retainAll(activas);
         List<Long> sinArrancar = sinArrancar();
         boolean sana = sinProceso.isEmpty() && sinDatos.isEmpty() && sinArrancar.isEmpty();
         Instant ultimaCopia = ultimaCopia();
         // Sin carpeta configurada no hay copias que esperar.
         boolean copiaAtrasada = !carpetaCopias.isBlank()
                 && (ultimaCopia == null || ultimaCopia.isBefore(Instant.now().minus(COPIA_ATRASADA)));
-        return new Status(sana ? "UP" : "DOWN", activas, sinProceso, sinDatos, sinArrancar, ultimaCopia,
-                copiaAtrasada);
+        return new Status(sana ? "UP" : "DOWN", activas, sinProceso, sinDatos, sinExternos, sinArrancar,
+                ultimaCopia, copiaAtrasada);
     }
 
     /** Fecha del fichero que deja deploy/copia-bd.sh al terminar bien; null si no hay. */

@@ -195,4 +195,20 @@ class RegistroVigilanciaTest {
         assertDoesNotThrow(() -> registro.anotarSenal(id, "BTCUSDT"));
         assertThrows(DataAccessResourceFailureException.class, () -> registro.guardada(id));
     }
+
+    @Test
+    @DisplayName("Las series que faltan se quedan en memoria hasta que llegan o se para la estrategia (#192)")
+    void series_que_faltan() {
+        RegistroVigilancia registro = new RegistroVigilancia(
+                org.mockito.Mockito.mock(org.springframework.jdbc.core.JdbcTemplate.class));
+
+        registro.anotarSinExternos(1L, java.util.List.of("funding"));
+        registro.anotarSinExternos(2L, java.util.List.of("vix"));
+        assertEquals(java.util.Map.of(1L, java.util.List.of("funding"), 2L, java.util.List.of("vix")),
+                registro.sinExternos());
+
+        registro.anotarSinExternos(1L, java.util.List.of());
+        registro.olvidar(2L);
+        assertEquals(java.util.Map.of(), registro.sinExternos());
+    }
 }

@@ -38,6 +38,7 @@ public class RegistroVigilancia {
     private final Map<Long, Lanzamiento> lanzadas = new ConcurrentHashMap<>();
     private final Map<Clave, Long> ultimaHora = new ConcurrentHashMap<>();
     private final Map<Long, Instant> ultimaEscritura = new ConcurrentHashMap<>();
+    private final Map<Long, List<String>> sinExternos = new ConcurrentHashMap<>();
 
     private record Lanzamiento(Instant momento, List<String> simbolos) {
     }
@@ -57,6 +58,7 @@ public class RegistroVigilancia {
 
     /** Al lanzar la estrategia (no en los reinicios del motor): desde aquí cuenta el margen sin datos. */
     public void iniciar(Long instanciaId, Collection<String> simbolos) {
+        sinExternos.remove(instanciaId);
         lanzadas.put(instanciaId, new Lanzamiento(reloj.instant(), List.copyOf(simbolos)));
     }
 
@@ -126,11 +128,25 @@ public class RegistroVigilancia {
         return sinDatos;
     }
 
+    /** Las series que el último latido dice no tener al día. Solo en memoria: el siguiente latido lo repite. */
+    public void anotarSinExternos(Long instanciaId, List<String> series) {
+        if (series.isEmpty()) {
+            sinExternos.remove(instanciaId);
+        } else {
+            sinExternos.put(instanciaId, List.copyOf(series));
+        }
+    }
+
+    public Map<Long, List<String>> sinExternos() {
+        return Map.copyOf(sinExternos);
+    }
+
     /** Al parar la estrategia. La fila se queda en la base para el próximo arranque. */
     public void olvidar(Long instanciaId) {
         lanzadas.remove(instanciaId);
         ultimaHora.keySet().removeIf(clave -> clave.instanciaId().equals(instanciaId));
         ultimaEscritura.remove(instanciaId);
+        sinExternos.remove(instanciaId);
     }
 
     /** No se propaga: el motor tiene que seguir leyendo. Un latido posterior lo vuelve a intentar. */
