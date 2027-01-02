@@ -30,7 +30,7 @@ from backtest_engine import (
     registro_csv,
     run_portfolio,
 )
-from model_loader import decode_deep_learning, load_model
+from model_loader import load_model, senales_del_modelo
 
 logger = setup_engine_logging("engine_backtest")
 
@@ -42,14 +42,9 @@ def _generar_predicciones(
     df: pd.DataFrame,
     label_classes: list[int] | None = None,
 ) -> np.ndarray:
-    """
-    Genera un array de predicciones en el espacio original (−1/0/1) para cada fila del df.
+    """Señal (1, -1, 0) del modelo para cada fila del df, con la regla del motor RT con IA.
 
-    Para deep_learning: el modelo tiene capa softmax → shape (n, n_clases).
-      - Se usa argmax para obtener el índice de clase predicho.
-      - Se decodifica con label_classes [{-1,0,1} → índices {0,1,2}].
-    Para ml_standard: el modelo fue entrenado con LabelEncoder; si tiene el atributo
-      label_encoder se hace inverse_transform al espacio original.
+    Una fila con un indicador vacío o infinito no pasa por el modelo y su señal es 0.
     """
     # Las columnas con las que se entrenó el modelo mandan sobre las que hoy diga la estrategia.
     saved_cols = getattr(model, "feature_cols", None)
@@ -57,33 +52,13 @@ def _generar_predicciones(
     missing = [c for c in feature_cols if c not in df.columns]
     if missing:
         raise ValueError(f"Faltan las columnas {missing} que el modelo necesita: ¿cambió la estrategia?")
-    x = (
-        df[feature_cols]
-        .replace([float("inf"), float("-inf")], float("nan"))
-        .fillna(0.0)
-        .astype("float32")
-        .to_numpy()
-    )
+    x = df[feature_cols].astype("float32").to_numpy()
 
-    if model_type == "deep_learning":
-        preds = decode_deep_learning(model.predict(x, verbose=0), label_classes)
-    else:
-        encoded_preds = model.predict(x).astype(int)
-        label_encoder = getattr(model, "label_encoder", None)
-        if label_encoder is not None:
-            preds = label_encoder.inverse_transform(encoded_preds).astype(int)
-        else:
-            preds = encoded_preds
-
-    return preds
-
-
-def _holds_on_neutral(model, label_classes: list[int] | None) -> bool:
-    """Modelo de 3 clases (-1/0/1): la predicción neutral no cierra, igual que en el motor RT con IA."""
-    if label_classes is not None:
-        return -1 in label_classes
-    classes = getattr(getattr(model, "label_encoder", None), "classes_", getattr(model, "classes_", []))
-    return -1 in list(classes)
+    senales = np.zeros(len(df), dtype=int)
+    completas = np.isfinite(x).all(axis=1)
+    if completas.any():
+        senales[completas], _ = senales_del_modelo(model, model_type, x[completas], label_classes)
+    return senales
 
 
 def _evaluation_window(
@@ -228,8 +203,7 @@ def main() -> None:
 
             if model_name:
                 predictions = _generar_predicciones(model, model_type, strategy, df, label_classes)
-                monedas.append(moneda_con_predicciones(
-                    strategy, symbol, df, predictions, _holds_on_neutral(model, label_classes)))
+                monedas.append(moneda_con_predicciones(strategy, symbol, df, predictions))
             else:
                 monedas.append(moneda_clasica(strategy, symbol, df))
 

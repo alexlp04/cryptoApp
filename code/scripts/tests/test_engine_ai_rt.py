@@ -18,7 +18,7 @@ def test_numpy_esta_importado_en_el_modulo():
     mover el import a un scope local, este falla primero y señala la causa exacta
     en lugar de un `NameError` a mitad de una predicción.
     """
-    assert hasattr(engine_ai_rt, "np")
+    assert hasattr(model_loader, "np")  # la decodificación vive ahí desde #194
 
 
 class _FakeKerasModel:

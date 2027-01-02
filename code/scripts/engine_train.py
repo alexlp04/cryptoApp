@@ -19,6 +19,7 @@ from backtest_engine import run_backtest_with_predictions
 from engine_optimize import OPTUNA_SVM_MAX_SAMPLES, _prepare_svm_fit_params
 from external_features import datos_de
 from ipc_protocol import read_request_payload, write_error, write_response
+from model_loader import senales_del_modelo
 from shared_utils import (
     PROJECT_ROOT,
     _predict_labels,
@@ -238,7 +239,8 @@ def main() -> None:
             logger.info("Modelo guardado en: %s", model_path)
 
         # Backtest real sobre test set con predicciones del modelo (P1.1)
-        y_pred_original = label_encoder.inverse_transform(y_pred)
+        senales_test, _ = senales_del_modelo(
+            model, "deep_learning" if is_deep_learning else "ml_standard", X_test, label_encoder.classes_.tolist())
         df_test = df_enriched_full[
             df_enriched_full["timestamp"].isin(timestamps_test)
         ].sort_values("timestamp").reset_index(drop=True)
@@ -246,10 +248,7 @@ def main() -> None:
         gc.collect()
 
         logger.info("Ejecutando backtest real sobre test set (%d velas)...", len(df_test))
-        test_stats = run_backtest_with_predictions(
-            strategy, df_test, y_pred_original, symbol,
-            hold_on_neutral=-1 in label_encoder.classes_,  # como en vivo: la predicción neutral no cierra
-        )
+        test_stats = run_backtest_with_predictions(strategy, df_test, senales_test, symbol)
         logger.info(
             "Backtest test: op_totales=%d win_rate=%.2f%% pf=%.4f sharpe=%.4f retorno=%.2f%%",
             test_stats["op_totales"], test_stats["win_rate"],

@@ -401,22 +401,25 @@ def test_el_sharpe_se_promedia_sin_recortar_y_las_operaciones_se_suman(monkeypat
     assert log[0]["win_rate_cv"] == 0.5 and log[0]["composite_score"] != 0  # con 12 operaciones puntúa
 
 
-def _simulacion_que_anota(reglas):
-    def simular(*args, hold_on_neutral=False, **kwargs):
-        reglas.append(bool(hold_on_neutral))
+def _anotar_senales(monkeypatch, eo, recibidas):
+    """Señales falsas (7) y una simulación que anota lo que le llega."""
+    def simular(strategy, df, predicciones, *args, **kwargs):
+        recibidas.append(set(predicciones.tolist()))
         return {"win_rate": 50.0, "profit_factor": 1.0, "sharpe": 0.5, "op_totales": 20}
-    return simular
+
+    monkeypatch.setattr(eo, "senales_del_modelo", lambda model, tipo, x, clases: (np.full(len(x), 7), None))
+    monkeypatch.setattr(eo, "run_backtest_with_predictions", simular)
 
 
-def test_los_folds_no_cierran_con_la_prediccion_neutral(monkeypatch):
-    """Optuna debe elegir con la regla del motor en vivo: con 3 clases el 0 no cierra (#180)."""
+def test_los_folds_simulan_las_senales_del_motor_en_vivo(monkeypatch):
+    """Optuna debe elegir con la regla del motor en vivo (#194)."""
     eo, objective, _ = _objective_fixture(monkeypatch)
-    reglas: list[bool] = []
-    monkeypatch.setattr(eo, "run_backtest_with_predictions", _simulacion_que_anota(reglas))
+    recibidas: list[set] = []
+    _anotar_senales(monkeypatch, eo, recibidas)
 
     optuna.create_study(direction="maximize").optimize(objective, n_trials=1, catch=(Exception,))
 
-    assert reglas == [True, True, True]
+    assert recibidas == [{7}] * 3
 
 
 def test_los_folds_de_la_red_tampoco(monkeypatch):
@@ -427,14 +430,14 @@ def test_los_folds_de_la_red_tampoco(monkeypatch):
 
     x, y = _datos(3, n=150)
     ts = np.arange(150, dtype=np.int64)
-    reglas: list[bool] = []
-    monkeypatch.setattr(eo, "run_backtest_with_predictions", _simulacion_que_anota(reglas))
+    recibidas: list[set] = []
+    _anotar_senales(monkeypatch, eo, recibidas)
 
     eo._build_and_eval_neural_network(
         x, y, _PARAMS_RAPIDOS, cv_folds=2, df_enriched=pd.DataFrame({"timestamp": ts, "close": 1.0}),
         strategy=object(), timestamps=ts, symbol="BTCUSDT", label_encoder=LabelEncoder().fit([-1, 0, 1]))
 
-    assert reglas == [True, True]
+    assert recibidas == [{7}] * 2
 
 
 def test_la_red_se_poda_tras_el_primer_fold_si_el_pruner_lo_pide():

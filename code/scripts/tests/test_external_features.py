@@ -241,17 +241,16 @@ def _simular(estrategia, df, eventos):
                   on_trade=lambda _s, lado, precio, *_: eventos.append((lado, precio)))
 
 
-@pytest.mark.parametrize("neutral_mantiene", [False, True])
-def test_la_ia_sin_dato_no_entra_ni_sale(neutral_mantiene):
+def test_la_ia_sin_dato_no_entra_ni_sale():
     estrategia = _Estrategia()
-    # con dato compra; sin dato la predicción pide vender (y en 2 clases el 0 también cerraría)
+    # con dato compra; sin dato la predicción pide vender
     df = _datos_hasta_el_19().enriquecer(
         estrategia, velas(100, 100, 100, 100, inicio="2024-01-18 00:00"), "BTCUSDT", "12h")
     predicciones = np.array([1, 1, -1, 0])
     eventos: list[tuple] = []
 
     stats = run_backtest_with_predictions(
-        estrategia, df, predicciones, "BTCUSDT", fee_rate=0, slippage=0, hold_on_neutral=neutral_mantiene,
+        estrategia, df, predicciones, "BTCUSDT", fee_rate=0, slippage=0,
         on_trade=lambda lado, precio, marca, *_: eventos.append((lado, marca)))
 
     # solo el cierre forzado al acabar las velas
@@ -270,8 +269,7 @@ def test_la_ia_sin_dato_no_se_pone_corta():
     assert eventos == []
 
 
-@pytest.mark.parametrize("neutral_mantiene", [False, True])
-def test_la_ia_sin_dato_no_cubre_el_corto_abierto(neutral_mantiene):
+def test_la_ia_sin_dato_no_cubre_el_corto_abierto():
     estrategia = _Estrategia(corta=True)
     df = _datos_hasta_el_19().enriquecer(
         estrategia, velas(100, 100, 100, 100, 100, inicio="2024-01-18 00:00"), "BTCUSDT", "12h")
@@ -279,7 +277,7 @@ def test_la_ia_sin_dato_no_cubre_el_corto_abierto(neutral_mantiene):
     eventos: list[tuple] = []
 
     run_backtest_with_predictions(
-        estrategia, df, predicciones, "BTCUSDT", fee_rate=0, slippage=0, hold_on_neutral=neutral_mantiene,
+        estrategia, df, predicciones, "BTCUSDT", fee_rate=0, slippage=0,
         on_trade=lambda lado, precio, marca, *_: eventos.append((lado, marca)))
 
     # solo el cierre forzado al acabar las velas

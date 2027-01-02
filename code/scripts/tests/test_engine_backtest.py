@@ -5,7 +5,7 @@ import engine_backtest
 import numpy as np
 import pandas as pd
 import pytest
-from model_loader import NEUTRAL
+from backtest_engine import run_backtest_with_predictions
 
 
 class _Strategy:
@@ -114,7 +114,7 @@ def test_softmax_binario_sin_label_classes_puede_predecir_compra():
 
     preds = engine_backtest._generar_predicciones(_FakeNet(probs), "deep_learning", _Strategy(), _df(2), None)
 
-    assert preds.tolist() == [1, 0]
+    assert preds.tolist() == [1, -1]  # señales: la clase 0 de un modelo binario vende
 
 
 def test_sigmoide_con_banda_neutra_no_genera_valores_basura():
@@ -122,7 +122,7 @@ def test_sigmoide_con_banda_neutra_no_genera_valores_basura():
 
     preds = engine_backtest._generar_predicciones(_FakeNet(probs), "deep_learning", _Strategy(), _df(3), None)
 
-    assert preds.tolist() == [1, NEUTRAL, 0]  # 0.5 cae en la banda neutra: ni entra ni cierra (antes -100)
+    assert preds.tolist() == [1, 0, -1]  # 0.5 cae en la banda neutra: ni entra ni cierra (antes -100)
 
 
 def test_velas_con_close_cero_se_descartan_en_vez_de_dividir_por_cero(monkeypatch, tmp_path):
@@ -174,20 +174,80 @@ def test_si_falta_una_columna_del_modelo_el_backtest_falla_en_alto():
         engine_backtest._generar_predicciones(net, "deep_learning", _Strategy(), _df(1), None)
 
 
-def test_un_modelo_de_tres_clases_mantiene_la_posicion_con_la_prediccion_neutral():
-    from engine_backtest import _holds_on_neutral
+# ── El backtest decide como el motor en vivo (#194) ──────────────────────────
 
-    class _Encoder:
-        classes_ = (-1, 0, 1)
+class _Binario:
+    """Modelo de subir/bajar: la clase y su seguridad salen de dos columnas de la vela."""
+    classes_ = (0, 1)
+    feature_cols = ("clase", "confianza")
 
-    class _Binario:
-        classes_ = (0, 1)
+    def predict(self, x):
+        return x[:, 0].astype(int)
 
-    class _Tres:
-        label_encoder = _Encoder()
+    def predict_proba(self, x):
+        confianza = x[:, 1].astype(float).round(4)  # x llega en float32, que no guarda un 0.52 exacto
+        sube = np.where(x[:, 0] == 1, confianza, 1 - confianza)
+        return np.column_stack([1 - sube, sube])
 
-    assert _holds_on_neutral(_Tres(), None) and _holds_on_neutral(object(), [-1, 0, 1])
-    assert not _holds_on_neutral(_Binario(), None) and not _holds_on_neutral(object(), [0, 1])
+
+class _Cortos(_Strategy):
+    allow_short = True
+
+    def get_stop_loss(self, entry_price, row):
+        return entry_price * 0.5
+
+    def get_take_profit(self, entry_price, row):
+        return entry_price * 10
+
+    def get_short_stop_loss(self, entry_price, row):
+        return entry_price * 1.5
+
+    def get_short_take_profit(self, entry_price, row):
+        return entry_price * 0.1
+
+
+class _Largos(_Cortos):
+    allow_short = False
+
+
+def _operaciones(strategy, clases, confianzas, minimos=None):
+    """Lados de las operaciones del backtest con las señales de _Binario (precio plano a 100)."""
+    n = len(clases)
+    df = pd.DataFrame({"timestamp": np.arange(n) * 1000, "open": 100.0, "high": 100.0,
+                       "low": minimos or [100.0] * n, "close": 100.0,
+                       "clase": clases, "confianza": confianzas})
+    senales = engine_backtest._generar_predicciones(_Binario(), "ml_standard", strategy, df, [0, 1])
+    eventos: list[tuple] = []
+    run_backtest_with_predictions(strategy, df, senales, "X", fee_rate=0, slippage=0,
+                                  on_trade=lambda lado, _precio, marca, *_: eventos.append((lado, marca)))
+    return eventos
+
+
+@pytest.mark.parametrize(("confianza", "esperado"), [
+    (0.51, []),
+    (0.52, [("BUY", 0), ("SELL", 1000)]),
+])
+def test_un_modelo_binario_solo_opera_desde_el_umbral_del_motor_en_vivo(confianza, esperado):
+    assert _operaciones(_Largos(), [1, 1], [confianza, confianza]) == esperado
+
+
+def test_una_vela_con_un_indicador_vacio_no_llega_al_modelo():
+    # rellenando con 0.0 la segunda vela sería "baja" y cerraría la posición
+    eventos = _operaciones(_Largos(), [1, np.nan, 1, 1], [0.9, 0.0, 0.9, 0.9])
+
+    assert eventos == [("BUY", 0), ("SELL", 3000)]  # solo el cierre forzado al final
+
+
+def test_en_una_vela_con_un_indicador_vacio_el_stop_si_salta():
+    eventos = _operaciones(_Largos(), [1, np.nan, 1], [0.9, np.nan, 0.0], minimos=[100.0, 40.0, 100.0])
+
+    assert eventos == [("BUY", 0), ("SELL", 1000)]
+
+
+def test_un_modelo_binario_abre_y_cubre_cortos_como_en_vivo():
+    eventos = _operaciones(_Cortos(), [0, 1], [0.9, 0.9])
+
+    assert eventos[:2] == [("SHORT", 0), ("COVER", 1000)]
 
 
 # ── Toda moneda que no se prueba se dice (#185) ──────────────────────────────
@@ -409,10 +469,14 @@ def _miedo_del_2_de_enero() -> dict:
 
 @pytest.mark.parametrize("modelo", [None, "nn"])
 def test_solo_se_compra_en_las_velas_con_dato(monkeypatch, tmp_path, modelo):
-    net = _FakeNet([[0.9]] * 5)  # predice compra en todas, también donde no hay dato
+    class _CompraSiempre:  # una predicción por fila recibida, también donde no hay dato si le llega
+        def predict(self, x, verbose=0):
+            return np.full((len(x), 1), 0.9)
+
+    net = _CompraSiempre()
     net.warmup_candles, net.train_end_ts = 1, None
     monkeypatch.setattr(engine_backtest, "load_model", lambda *a, **k: (net, "deep_learning", None))
-    if modelo:  # con la columna entre sus features: el hueco se rellena con 0 y esa señal se descarta
+    if modelo:  # con la columna entre sus features: las filas con el hueco no llegan al modelo
         net.feature_cols = ["close", "ext_miedo_codicia"]
     velas = {"BTCUSDT": _velas_diarias([100, 101, 102, 103, 104, 105])}
 
