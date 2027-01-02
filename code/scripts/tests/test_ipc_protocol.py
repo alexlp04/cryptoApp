@@ -11,7 +11,7 @@ import msgpack
 import pytest
 from ipc_protocol import (
     _to_text_keys,
-    listen_position_updates,
+    listen_java_messages,
     read_request_payload,
     write_error,
     write_response,
@@ -231,8 +231,9 @@ class TestCanalAbierto:
         avisos = [{"symbol": "BTCUSDT", "stopped_at": 1}, {"symbol": "ETHUSDT", "stopped_at": 2},
                   {"symbol": "BTCUSDT", "stopped_at": 3}]
         updates: dict = {}
+        stream = io.BytesIO(b"".join(_build_framed(a, "RT_POSITION") for a in avisos))
 
-        hilo = listen_position_updates(io.BytesIO(b"".join(map(_build_framed, avisos))), updates)
+        hilo = listen_java_messages(stream, updates, lambda tabla: None)
         hilo.join(5)
 
         assert not hilo.is_alive()
@@ -240,11 +241,38 @@ class TestCanalAbierto:
         assert updates == {"BTCUSDT": avisos[2], "ETHUSDT": avisos[1]}
         assert caplog.records == []
 
-    @pytest.mark.parametrize("basura", [b"esto no es un frame", b"\x00\x00", _build_framed({"sin": "moneda"})])
-    def test_con_basura_deja_de_escuchar_sin_lanzar(self, caplog, basura):
+    def test_mezcla_posiciones_y_datos_externos_y_un_dato_roto_no_corta_los_avisos(self, caplog):
+        externos: list = []
+
+        def anadir(tabla):
+            if tabla == "roto":
+                raise ValueError("tabla rota")
+            externos.append(tabla)
+
+        stream = io.BytesIO(
+            _build_framed({"symbol": "BTCUSDT", "stopped_at": 1}, "RT_POSITION")
+            + _build_framed({"external_data": {"n": 1}}, "RT_EXTERNAL")
+            + _build_framed({"external_data": "roto"}, "RT_EXTERNAL")
+            + _build_framed({}, "RT_EXTERNAL")
+            + _build_framed({"x": 1}, "RT_DESCONOCIDO")
+            + _build_framed({"symbol": "ETHUSDT", "stopped_at": 2}, "RT_POSITION")
+            + _build_framed({"external_data": {"n": 2}}, "RT_EXTERNAL"))
         updates: dict = {}
 
-        hilo = listen_position_updates(io.BytesIO(basura + _build_framed({"symbol": "BTCUSDT"})), updates)
+        hilo = listen_java_messages(stream, updates, anadir)
+        hilo.join(5)
+
+        assert externos == [{"n": 1}, {"n": 2}]
+        assert set(updates) == {"BTCUSDT", "ETHUSDT"}
+        assert [r.levelname for r in caplog.records] == ["ERROR", "ERROR", "WARNING"]
+
+    @pytest.mark.parametrize("basura", [b"esto no es un frame", b"\x00\x00",
+                                        _build_framed({"sin": "moneda"}, "RT_POSITION")])
+    def test_con_basura_deja_de_escuchar_sin_lanzar(self, caplog, basura):
+        updates: dict = {}
+        stream = io.BytesIO(basura + _build_framed({"symbol": "BTCUSDT"}, "RT_POSITION"))
+
+        hilo = listen_java_messages(stream, updates, lambda tabla: None)
         hilo.join(5)
 
         assert not hilo.is_alive()
@@ -254,10 +282,10 @@ class TestCanalAbierto:
     def test_el_motor_sale_con_su_codigo_con_stdin_aun_abierto(self):
         hijo = """
 import sys, time
-from ipc_protocol import listen_position_updates, open_raw_stdin, read_request_payload
+from ipc_protocol import listen_java_messages, open_raw_stdin, read_request_payload
 stdin = open_raw_stdin()
 read_request_payload(stdin)
-listen_position_updates(stdin, {})
+listen_java_messages(stdin, {}, lambda tabla: None)
 time.sleep(0.2)  # que el hilo llegue a bloquearse leyendo
 sys.exit(3)
 """

@@ -1,5 +1,9 @@
 package com.bottrading.training.infrastructure.bridge;
 
+import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.isNull;
+import com.bottrading.external.application.TablaExterna;
+import com.bottrading.external.application.port.in.LeerDatosExternosUseCase;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -43,6 +47,12 @@ class PythonAdaptersPayloadTest {
         return m;
     }
 
+    private static LeerDatosExternosUseCase datos() {
+        LeerDatosExternosUseCase datos = mock(LeerDatosExternosUseCase.class);
+        when(datos.leer(any(), isNull())).thenReturn(new TablaExterna(List.of("funding"), List.of("BTC"), List.of("2024-01-31"), List.of(0.0003), List.of(5L)));
+        return datos;
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<String, Object> payloadEnviado(PythonBridgeFacade bridge) throws Exception {
         ArgumentCaptor<PythonBridgeRequest<?>> captor = ArgumentCaptor.forClass(PythonBridgeRequest.class);
@@ -58,7 +68,7 @@ class PythonAdaptersPayloadTest {
     void training_payload() throws Exception {
         PythonBridgeFacade bridge = mock(PythonBridgeFacade.class);
 
-        new PythonTrainingAdapter(bridge).ejecutarEntrenamiento("random_forest", Map.of("n_estimators", 10),
+        new PythonTrainingAdapter(bridge, datos()).ejecutarEntrenamiento("random_forest", Map.of("n_estimators", 10),
                 "/x/strategies/StressTestStrategy.py", velas(), "1h", 42);
 
         Map<String, Object> p = payloadEnviado(bridge);
@@ -67,6 +77,7 @@ class PythonAdaptersPayloadTest {
         assertEquals("StressTestStrategy", p.get("strategy_name"));
         assertEquals(3, ((List<?>) p.get("dataset")).size());
         assertEquals(Map.of("n_estimators", 10), p.get("hyperparameters"));
+        assertEquals(List.of("funding"), ((Map<?, ?>) p.get("external_data")).get("nombre"));
     }
 
     @Test
@@ -74,8 +85,8 @@ class PythonAdaptersPayloadTest {
     void no_total_timeout() throws Exception {
         PythonBridgeFacade entreno = mock(PythonBridgeFacade.class);
         PythonBridgeFacade optimizacion = mock(PythonBridgeFacade.class);
-        new PythonTrainingAdapter(entreno).ejecutarEntrenamiento("svm", Map.of(), "/x/S.py", velas(), "1h", 1);
-        new PythonOptimizationAdapter(optimizacion).ejecutarOptimizacion("svm", "/x/S.py", velas(), "1h", 0.5, null, 1, 3);
+        new PythonTrainingAdapter(entreno, datos()).ejecutarEntrenamiento("svm", Map.of(), "/x/S.py", velas(), "1h", 1);
+        new PythonOptimizationAdapter(optimizacion, datos()).ejecutarOptimizacion("svm", "/x/S.py", velas(), "1h", 0.5, null, 1, 3);
 
         for (PythonBridgeFacade bridge : List.of(entreno, optimizacion)) {
             ArgumentCaptor<PythonBridgeRequest<?>> captor = ArgumentCaptor.forClass(PythonBridgeRequest.class);
@@ -90,7 +101,7 @@ class PythonAdaptersPayloadTest {
     void optimization_payload() throws Exception {
         PythonBridgeFacade bridge = mock(PythonBridgeFacade.class);
 
-        new PythonOptimizationAdapter(bridge).ejecutarOptimizacion("svm", "/x/EmaCross.py", velas(), "4h", 0.5,
+        new PythonOptimizationAdapter(bridge, datos()).ejecutarOptimizacion("svm", "/x/EmaCross.py", velas(), "4h", 0.5,
                 null, 20, 3);
 
         Map<String, Object> p = payloadEnviado(bridge);
@@ -98,6 +109,7 @@ class PythonAdaptersPayloadTest {
         assertFalse(p.containsKey("warmup_candles"));
         assertEquals(20, p.get("n_trials"));
         assertEquals(3, p.get("cv_folds"));
+        assertEquals(List.of("funding"), ((Map<?, ?>) p.get("external_data")).get("nombre"));
     }
 
     private static ByteArrayInputStream respuesta(IpcMessageType tipo, Map<String, Object> payload) throws Exception {
@@ -109,7 +121,7 @@ class PythonAdaptersPayloadTest {
     @Test
     @DisplayName("Una respuesta de entrenamiento correcta trae la ruta del modelo, métricas y simulación")
     void training_success_is_parsed() throws Exception {
-        TrainingResult r = new PythonTrainingAdapter(mock(PythonBridgeFacade.class)).leerTrainingResult(respuesta(
+        TrainingResult r = new PythonTrainingAdapter(mock(PythonBridgeFacade.class), datos()).leerTrainingResult(respuesta(
                 IpcMessageType.TRAIN_RESPONSE, Map.of("status", "success", "model_saved_at", "rf_1h_BTCUSDT_S.pkl",
                         "metrics", Map.of("F1-Score", "55%"), "trading_simulation_test", Map.of("op_totales", 4))));
 
@@ -129,7 +141,7 @@ class PythonAdaptersPayloadTest {
         payload.put("model_saved_at", null);
         payload.put("not_saved_reason", "F1 0,41 no supera la referencia sin modelo (0,45)");
 
-        TrainingResult r = new PythonTrainingAdapter(mock(PythonBridgeFacade.class))
+        TrainingResult r = new PythonTrainingAdapter(mock(PythonBridgeFacade.class), datos())
                 .leerTrainingResult(respuesta(IpcMessageType.TRAIN_RESPONSE, payload));
 
         assertTrue(r.success());
@@ -140,7 +152,7 @@ class PythonAdaptersPayloadTest {
     @Test
     @DisplayName("«warning» de optimización (no alcanzó el mínimo) cuenta como resultado utilizable")
     void optimization_warning_is_success() throws Exception {
-        OptimizationResult r = new PythonOptimizationAdapter(mock(PythonBridgeFacade.class)).leerOptimizationResult(
+        OptimizationResult r = new PythonOptimizationAdapter(mock(PythonBridgeFacade.class), datos()).leerOptimizationResult(
                 respuesta(IpcMessageType.OPTIMIZE_RESPONSE, Map.of("status", "warning")));
 
         assertTrue(r.success());
@@ -149,13 +161,13 @@ class PythonAdaptersPayloadTest {
     @Test
     @DisplayName("Una respuesta sin status se trata como error, y si falla el puente el resultado no lanza")
     void missing_status_and_bridge_failure() throws Exception {
-        TrainingResult r = new PythonTrainingAdapter(mock(PythonBridgeFacade.class))
+        TrainingResult r = new PythonTrainingAdapter(mock(PythonBridgeFacade.class), datos())
                 .leerTrainingResult(respuesta(IpcMessageType.TRAIN_RESPONSE, Map.of()));
         assertFalse(r.success());
 
         PythonBridgeFacade roto = mock(PythonBridgeFacade.class);
         org.mockito.Mockito.doThrow(new RuntimeException("boom")).when(roto).execute(any());
-        TrainingResult fallo = new PythonTrainingAdapter(roto)
+        TrainingResult fallo = new PythonTrainingAdapter(roto, datos())
                 .ejecutarEntrenamiento("rf", Map.of(), null, velas(), "1h", 1);
         assertFalse(fallo.success());
         assertEquals("boom", fallo.errorMessage());

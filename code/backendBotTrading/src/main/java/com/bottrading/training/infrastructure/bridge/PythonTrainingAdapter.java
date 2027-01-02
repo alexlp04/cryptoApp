@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import org.springframework.stereotype.Component;
 
 import com.bottrading.config.ProcessExecutorConfig;
+import com.bottrading.external.application.port.in.LeerDatosExternosUseCase;
 import com.bottrading.market.domain.Vela;
 import com.bottrading.shared.utils.PathConfig;
 import com.bottrading.trading.infrastructure.bridge.PythonBridgeExecutionException;
@@ -33,6 +34,7 @@ public class PythonTrainingAdapter implements TrainingEnginePort {
     private static final String KEY_ERROR = "error";
 
     private final PythonBridgeFacade pythonBridgeFacade;
+    private final LeerDatosExternosUseCase datosExternos;
 
     @Override
     public TrainingResult ejecutarEntrenamiento(String modelType,
@@ -82,6 +84,7 @@ public class PythonTrainingAdapter implements TrainingEnginePort {
         payload.put("symbol", primarySymbol);
         payload.put("timeframe", timeframe);
         payload.put("dataset", EnginePayloads.serializarVelas(symbolCandles));
+        payload.put("external_data", datosExternos.leer(symbolCandles.keySet(), null).comoPayload());
         payload.put("hyperparameters", hyperparameters == null ? Map.of() : hyperparameters);
         // Obligatorio: sin el, engine_train entrena sobre las velas de calentamiento,
         // cuyos indicadores aun no estan formados (engine_optimize si lo enviaba).

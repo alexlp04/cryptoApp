@@ -141,7 +141,7 @@ estrategias de todos los usuarios de la instalación.
 | Ruta | Qué devuelve |
 |---|---|
 | `/api/v1/health` | `{"status":"UP"}` o 503 `DOWN` (sin token) |
-| `/api/v1/status` | estado, estrategias ACTIVAS y por qué es DOWN: sin proceso, monedas sin datos (5 min) o sin arrancar |
+| `/api/v1/status` | estado, estrategias ACTIVAS y por qué es DOWN: sin proceso, monedas sin datos (5 min) o sin arrancar. `sinExternos`: datos externos que le faltan a cada una; mientras falten no compra, pero sigue UP |
 | `/api/v1/strategies` | estrategias: estado, exchange simulado, capital, riesgo abierto, nº de posiciones abiertas |
 | `/api/v1/strategies/{id}/positions?state=open\|closed&limit=100` | posiciones con lado, stop, objetivo, PnL y comisiones |
 | `/api/v1/strategies/{id}/pnl` | resultado neto, ganadas/perdidas, comisiones y serie acumulada para la curva |
@@ -154,7 +154,7 @@ estrategias de todos los usuarios de la instalación.
 | `POST /api/v1/strategies/{id}/stop` \| `/start` | la pausa o la reanuda |
 | `POST /api/v1/strategies/{id}/terminate` | la termina y devuelve los fondos; cierra sus posiciones a mercado (503 sin cambiar nada si Binance no da el precio); no se puede deshacer |
 | `POST /api/v1/users` | crea un usuario: `{"nombre","password"}` (12 caracteres o más) |
-| `POST /api/v1/jobs/fetch` | baja las velas que falten: `{"simbolos","timeframe","dias"?}` |
+| `POST /api/v1/jobs/fetch` | baja las velas que falten y pone al día los datos externos: `{"simbolos","timeframe","dias"?}` |
 | `POST /api/v1/jobs/backtest` | prueba las monedas juntas, con un solo capital: `{"estrategia","modelo"?,"timeframe","simbolos","capital"?,"riesgo","exchange"?,"desde"?,"hasta"?}` |
 | `POST /api/v1/jobs/train` | `{"modelo","estrategia","timeframe","simbolo","dias"?,"hiperparametros"?}` |
 | `POST /api/v1/jobs/optimize` | `{"modelo","estrategia","timeframe","simbolo","dias"?,"pruebas"?}` |
@@ -175,6 +175,7 @@ Fuera de Docker la API está apagada por defecto; se habilita con `SPRING_MAIN_W
 ### Datos externos
 El compose activa `CRYPTOAPP_EXTERNAL_DATA`: la app guarda cada noche (01:10 UTC) miedo y codicia, funding, VIX y el resto de
 series, y los titulares cada 4 horas. La primera descarga empieza a los 3 minutos de arrancar y trae desde 2017.
+Las estrategias que los usan reciben lo nuevo sin reiniciarse.
 
 ## MCP: operar desde Claude
 `code/mcp` es un servidor MCP en Rust que traduce la API a herramientas. Habla por stdio, así que no abre ningún puerto. Un

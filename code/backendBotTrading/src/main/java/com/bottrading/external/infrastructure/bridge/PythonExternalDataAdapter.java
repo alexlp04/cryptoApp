@@ -3,6 +3,7 @@ package com.bottrading.external.infrastructure.bridge;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -28,12 +29,18 @@ import lombok.extern.slf4j.Slf4j;
 public class PythonExternalDataAdapter implements ExternalDataEnginePort {
 
     private static final int TIMEOUT_MINUTES = 10;
+    /** Desde cuándo se pide lo que no tiene ni una fila. */
+    private static final LocalDate PRIMER_DIA = LocalDate.of(2017, 1, 1);
 
     private final PythonBridgeFacade pythonBridgeFacade;
 
     @Override
-    public Descarga descargarSeries(LocalDate desde, LocalDate hasta) {
-        return pedir(Map.of("tipo", "series", "desde", desde.toString(), "hasta", hasta.toString()));
+    public Descarga descargarSeries(Map<String, Map<String, LocalDate>> ultimas, LocalDate hasta) {
+        Map<String, Map<String, String>> fechas = new HashMap<>();
+        ultimas.forEach((nombre, monedas) -> monedas.forEach((moneda, fecha) ->
+                fechas.computeIfAbsent(nombre, n -> new HashMap<>()).put(moneda, fecha.toString())));
+        return pedir(Map.of("tipo", "series", "desde", PRIMER_DIA.toString(), "hasta", hasta.toString(),
+                "ultimas", fechas));
     }
 
     @Override

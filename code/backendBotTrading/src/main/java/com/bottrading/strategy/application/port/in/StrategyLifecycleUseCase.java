@@ -67,4 +67,7 @@ public interface StrategyLifecycleUseCase {
 
     /** Monedas de cada estrategia en marcha que llevan demasiado tiempo sin datos (para el estado de salud). */
     java.util.Map<Long, java.util.List<String>> simbolosSinDatos();
+
+    /** Series externas sin dato válido de cada estrategia en marcha: no puede comprar hasta que lleguen. */
+    java.util.Map<Long, java.util.List<String>> sinExternos();
 }

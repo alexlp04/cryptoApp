@@ -8,7 +8,11 @@ muchos mensajes por tramo, porque el motor vigila stop y objetivo en cada mensaj
 vela el stop nunca se tocaría. La trayectoria es una aproximación; lo que se mide es la diferencia de
 lógica y de ventana de indicadores, no el orden real de los ticks.
 
-Uso:  python replay_check.py estrategia.py velas.csv [--candles N] [--window N]
+Con una estrategia con EXTERNAL_DATA, --externos da los datos (CSV nombre,moneda,fecha,valor y, si está,
+visto_en; admite .gz) que ven los dos lados.
+
+Uso:  python replay_check.py estrategia.py velas.csv [--candles-to-replay N] [--window N]
+                             [--externos datos.csv] [--symbol BTCEUR]
 """
 from __future__ import annotations
 
@@ -24,7 +28,8 @@ from unittest import mock
 
 import numpy as np
 import pandas as pd
-from shared_utils import INTERVAL_MS
+from external_features import DatosExternos, series_de
+from shared_utils import INTERVAL_MS, require_symbol
 
 STEPS_PER_LEG = 12  # mensajes por tramo de la trayectoria de una vela
 
@@ -90,8 +95,19 @@ def _timeframe(df: pd.DataFrame) -> str:
     raise ValueError(f"Las velas van cada {step:.0f} ms, que no es un intervalo de Binance")
 
 
+def leer_externos(fichero: str | None) -> DatosExternos:
+    """Los datos externos de un CSV (o .csv.gz). Sin visto_en hay una sola versión por día, como en el banco."""
+    if fichero is None:
+        return DatosExternos()
+    tabla = pd.read_csv(fichero, keep_default_na=False)  # moneda vacía en las series comunes, no NaN
+    if "visto_en" not in tabla:
+        tabla["visto_en"] = 0
+    tabla["fecha"] = pd.to_datetime(tabla["fecha"]).dt.strftime("%Y-%m-%d")
+    return DatosExternos(tabla.to_dict("list"))
+
+
 def _rt_events(strategy_rt, seed: list[dict], candles: list[dict], window: int, timeframe: str,
-               ai_model=None) -> list[dict]:
+               ai_model=None, datos: DatosExternos | None = None, symbol: str = "TESTUSDT") -> list[dict]:
     """Señales que emite el motor RT al recibir `candles` tras sembrar su buffer con `seed`.
 
     window es el max_candles del motor; el buffer real es max(window, get_warmup_period() de la estrategia).
@@ -112,9 +128,11 @@ def _rt_events(strategy_rt, seed: list[dict], candles: list[dict], window: int, 
     async def run() -> None:
         with contextlib.suppress(_Done):
             if ai_model is not None:
-                await engine.run_symbol("TESTUSDT", timeframe, "x.py", "stub", 10_000.0, 0.01, False, max_candles=window)
+                await engine.run_symbol(symbol, timeframe, "x.py", "stub", 10_000.0, 0.01, False,
+                                        max_candles=window, datos=datos)
             else:
-                await engine.run_symbol("TESTUSDT", timeframe, "x.py", 10_000.0, 0.01, False, max_candles=window)
+                await engine.run_symbol(symbol, timeframe, "x.py", 10_000.0, 0.01, False,
+                                        max_candles=window, datos=datos)
 
     patches: list[Any] = [
         mock.patch.object(engine, "load_strategy_by_path", lambda *a, **k: strategy_rt),
@@ -135,7 +153,8 @@ def _rt_events(strategy_rt, seed: list[dict], candles: list[dict], window: int, 
     return [{**s, "price": float(s["price"])} for s in signals]  # el motor emite el precio como texto
 
 
-def _backtest_events(strategy_bt, df: pd.DataFrame, ai_model=None) -> list[dict]:
+def _backtest_events(strategy_bt, df: pd.DataFrame, timeframe: str, ai_model=None,
+                     datos: DatosExternos | None = None, symbol: str = "TESTUSDT") -> list[dict]:
     """Operaciones del backtest (clásico o, con ai_model=(modelo, clases), con predicciones del modelo)."""
     events: list[dict] = []
 
@@ -147,9 +166,10 @@ def _backtest_events(strategy_bt, df: pd.DataFrame, ai_model=None) -> list[dict]
         from engine_backtest import _generar_predicciones, _holds_on_neutral
 
         model, label_classes = ai_model
-        enriched = strategy_bt.populate_indicators(df.copy()).reset_index(drop=True)
+        enriched = (datos or DatosExternos()).enriquecer(
+            strategy_bt, df.copy(), symbol, timeframe).reset_index(drop=True)
         preds = _generar_predicciones(model, "ml_standard", strategy_bt, enriched, label_classes)
-        run_backtest_with_predictions(strategy_bt, enriched, preds, "TESTUSDT", fee_rate=0.0, slippage=0.0,
+        run_backtest_with_predictions(strategy_bt, enriched, preds, symbol, fee_rate=0.0, slippage=0.0,
                                       hold_on_neutral=_holds_on_neutral(model, label_classes), on_trade=on_trade)
         return events
 
@@ -160,10 +180,10 @@ def _backtest_events(strategy_bt, df: pd.DataFrame, ai_model=None) -> list[dict]
 
     # run_backtest no expone on_trade: se captura escribiendo los trades a un CSV temporal
     with tempfile.TemporaryDirectory() as tmp:
-        run_backtest(strategy_bt, df.copy(), "TESTUSDT", carpeta_estrategia=tmp, timeframe="1h",
-                     escribir_trades=True, fee_rate=0.0, slippage=0.0)
+        run_backtest(strategy_bt, df.copy(), symbol, carpeta_estrategia=tmp, timeframe=timeframe,
+                     escribir_trades=True, fee_rate=0.0, slippage=0.0, datos=datos)
         try:
-            with open(f"{tmp}/TESTUSDT-1h-trades_backtest.csv", newline="", encoding="utf-8") as fh:
+            with open(f"{tmp}/{symbol}-{timeframe}-trades_backtest.csv", newline="", encoding="utf-8") as fh:
                 events = [{"action": r["side"], "timestamp": int(float(r["timestamp"])), "price": float(r["price"])}
                           for r in csv.DictReader(fh)]
         except FileNotFoundError:
@@ -171,12 +191,14 @@ def _backtest_events(strategy_bt, df: pd.DataFrame, ai_model=None) -> list[dict]
     return events
 
 
-def replay_vs_backtest(make_strategy, df: pd.DataFrame, window: int, candles: int = 1000, ai_model=None) -> dict:
+def replay_vs_backtest(make_strategy, df: pd.DataFrame, window: int, candles: int = 1000, ai_model=None,
+                       datos: DatosExternos | None = None, symbol: str = "TESTUSDT") -> dict:
     """Compara las operaciones del motor RT con las del backtest sobre las últimas `candles` velas de df.
 
     make_strategy: función sin argumentos que devuelve una estrategia nueva (cada lado necesita la suya).
     El backtest recibe `window` velas de calentamiento más las del replay, como el buffer sembrado del RT.
     ai_model: (modelo, label_classes) para comparar el motor RT con IA contra el backtest con predicciones.
+    datos: los datos externos que ven los dos lados; symbol: de él sale la moneda del funding.
     """
     df = df.reset_index(drop=True)
     candles = min(candles, len(df) - window)
@@ -186,8 +208,9 @@ def replay_vs_backtest(make_strategy, df: pd.DataFrame, window: int, candles: in
     seed = df.iloc[start - window: start].to_dict("records")
     replay = df.iloc[start:].to_dict("records")
 
-    backtest = _backtest_events(make_strategy(), df.iloc[start - window:], ai_model)
-    rt = _rt_events(make_strategy(), seed, replay, window, _timeframe(df), ai_model)
+    timeframe = _timeframe(df)
+    backtest = _backtest_events(make_strategy(), df.iloc[start - window:], timeframe, ai_model, datos, symbol)
+    rt = _rt_events(make_strategy(), seed, replay, window, timeframe, ai_model, datos, symbol)
 
     # Se compara desde la primera apertura del backtest en el tramo del replay: el RT arranca sin posición.
     first_ts = int(df.iloc[start]["timestamp"])
@@ -231,6 +254,8 @@ def main() -> None:
     parser.add_argument("candles", help="CSV con timestamp,open,high,low,close,volume")
     parser.add_argument("--candles-to-replay", type=int, default=1000)
     parser.add_argument("--window", type=int)
+    parser.add_argument("--externos", help="CSV con nombre,moneda,fecha,valor[,visto_en]")
+    parser.add_argument("--symbol", type=require_symbol, default="TESTUSDT")
     args = parser.parse_args()
 
     from engine_rt import _buffer_size
@@ -239,8 +264,11 @@ def main() -> None:
     def make():
         return load_strategy_by_path(args.strategy)
 
+    if series_de(make()) and not args.externos:
+        parser.error("la estrategia usa datos externos: pásalos con --externos")
     window = args.window or _buffer_size(100, make().get_warmup_period())
-    result = replay_vs_backtest(make, pd.read_csv(args.candles), window, args.candles_to_replay)
+    result = replay_vs_backtest(make, pd.read_csv(args.candles), window, args.candles_to_replay,
+                                datos=leer_externos(args.externos), symbol=args.symbol)
     print(format_report(result))
     sys.exit(0 if not (result["only_backtest"] or result["only_rt"]) else 1)
 

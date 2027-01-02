@@ -12,6 +12,17 @@ from shared_utils import setup_engine_logging
 logger = setup_engine_logging("engine_external")
 
 
+def _leer_ultimas(crudo: Any) -> dict[str, dict[str, date]]:
+    """Último día guardado por nombre y moneda; sin la clave, nada guardado."""
+    if crudo is None:
+        return {}
+    try:
+        return {nombre: {moneda: date.fromisoformat(fecha) for moneda, fecha in monedas.items()}
+                for nombre, monedas in crudo.items()}
+    except (AttributeError, TypeError, ValueError) as error:
+        raise ValueError(f"'ultimas' mal formado: {error}") from error
+
+
 def _descargar(pedido: dict[str, Any]) -> tuple[list[Valor], list[Titular], dict[str, str]]:
     tipo = pedido.get("tipo")
     if tipo == "titulares":
@@ -24,7 +35,7 @@ def _descargar(pedido: dict[str, Any]) -> tuple[list[Valor], list[Titular], dict
     hasta = date.fromisoformat(str(pedido.get("hasta")))
     if desde > hasta:
         raise ValueError(f"'desde' ({desde}) es posterior a 'hasta' ({hasta})")
-    valores, errores = descargar_series(desde, hasta)
+    valores, errores = descargar_series(desde, hasta, _leer_ultimas(pedido.get("ultimas")))
     return valores, [], errores
 
 

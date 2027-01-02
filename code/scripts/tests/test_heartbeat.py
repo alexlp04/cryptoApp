@@ -10,21 +10,21 @@ from shared_utils import HEARTBEAT_PREFIX, build_heartbeat_line, emit_heartbeats
 
 def test_heartbeat_line_has_prefix():
     """La línea debe empezar con el prefijo HEARTBEAT + tab."""
-    line = build_heartbeat_line({})
+    line = build_heartbeat_line({}, [])
     assert line.startswith(HEARTBEAT_PREFIX)
     assert HEARTBEAT_PREFIX == "HEARTBEAT\t"
 
 
 def test_heartbeat_payload_is_valid_json():
     """El cuerpo tras el prefijo debe ser JSON válido con type=heartbeat."""
-    line = build_heartbeat_line({"BTCUSDT": 5})
+    line = build_heartbeat_line({"BTCUSDT": 5}, [])
     payload = json.loads(line[len(HEARTBEAT_PREFIX):])
-    assert payload == {"type": "heartbeat", "watched_until": {"BTCUSDT": 5}}
+    assert payload == {"type": "heartbeat", "watched_until": {"BTCUSDT": 5}, "sin_externos": []}
 
 
 def test_heartbeat_line_is_single_line():
     """No debe contener saltos de línea que rompan el framing por líneas."""
-    assert "\n" not in build_heartbeat_line({"BTCUSDT": 5})
+    assert "\n" not in build_heartbeat_line({"BTCUSDT": 5}, [])
 
 
 def test_emit_heartbeats_prints_periodically(capsys, monkeypatch):
@@ -52,7 +52,7 @@ def test_emit_heartbeats_prints_periodically(capsys, monkeypatch):
     out_lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("HEARTBEAT")]
     assert len(out_lines) == 2
     for ln in out_lines:
-        assert json.loads(ln[len(HEARTBEAT_PREFIX):]) == {"type": "heartbeat", "watched_until": {}}
+        assert json.loads(ln[len(HEARTBEAT_PREFIX):]) == {"type": "heartbeat", "watched_until": {}, "sin_externos": []}
 
     # El intervalo solicitado se respeta en cada iteración.
     assert esperas == [0.01, 0.01, 0.01]

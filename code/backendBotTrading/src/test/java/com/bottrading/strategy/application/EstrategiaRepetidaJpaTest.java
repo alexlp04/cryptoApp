@@ -67,6 +67,8 @@ class EstrategiaRepetidaJpaTest {
     private StrategyRuntimeCoordinator runtime;
     @MockBean
     private RealModeUseCase modoReal;
+    @MockBean
+    private com.bottrading.strategy.application.port.out.ComprobarDatosExternosPort datosExternos;
 
     private Long walletId;
 

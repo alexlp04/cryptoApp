@@ -16,6 +16,7 @@ import com.bottrading.backtesting.application.port.in.ExecuteBacktestUseCase;
 import com.bottrading.backtesting.application.port.in.PeticionBacktest;
 import com.bottrading.backtesting.application.port.out.BacktestPersistencePort;
 import com.bottrading.backtesting.infrastructure.StatsCsvRepository;
+import com.bottrading.external.application.port.in.LeerDatosExternosUseCase;
 import com.bottrading.market.application.port.out.VelaRepositoryPort;
 import com.bottrading.market.application.port.out.VelaRepositoryPort.ColumnasDeVelas;
 import com.bottrading.shared.exceptions.DataFetchException;
@@ -46,15 +47,18 @@ public class BacktestingService implements ExecuteBacktestUseCase {
     private final BacktestPersistencePort backtestPersistencePort;
     private final StatsCsvRepository statsCsvRepository;
     private final PythonBridgeFacade pythonBridgeFacade;
+    private final LeerDatosExternosUseCase datosExternos;
 
     public BacktestingService(VelaRepositoryPort velaRepository,
             BacktestPersistencePort backtestPersistencePort,
             StatsCsvRepository statsCsvRepository,
-            PythonBridgeFacade pythonBridgeFacade) {
+            PythonBridgeFacade pythonBridgeFacade,
+            LeerDatosExternosUseCase datosExternos) {
         this.velaRepository = velaRepository;
         this.backtestPersistencePort = backtestPersistencePort;
         this.statsCsvRepository = statsCsvRepository;
         this.pythonBridgeFacade = pythonBridgeFacade;
+        this.datosExternos = datosExternos;
     }
 
     @Override
@@ -80,11 +84,13 @@ public class BacktestingService implements ExecuteBacktestUseCase {
                     + ". Ejecuta 'fetch' antes del backtest.");
         }
 
+        Map<String, Object> payload = construirPayload(strategyPath, peticion, velasPorSimbolo);
+
         if (peticion.limpiarPrevios()) {
             backtestPersistencePort.limpiarResultadosPrevios(nombreEstra);
         }
 
-        String jsonResultado = invocarMotorPythonConRetries(construirPayload(strategyPath, peticion, velasPorSimbolo));
+        String jsonResultado = invocarMotorPythonConRetries(payload);
 
         if (jsonResultado != null && !jsonResultado.isEmpty()) {
             jsonResultado = revisarResultado(jsonResultado, coins, velasPorSimbolo.keySet());
@@ -148,6 +154,7 @@ public class BacktestingService implements ExecuteBacktestUseCase {
         payload.put("strategy_name", peticion.estrategia());
         payload.put("timeframe", peticion.timeframe());
         payload.put("velas", velas);
+        payload.put("external_data", datosExternos.leer(peticion.monedas(), null).comoPayload());
         payload.put("capital", peticion.capital().doubleValue());
         payload.put("risk_per_trade", peticion.riesgo().doubleValue());
         payload.put("escribir_trades", peticion.guardarTrades());

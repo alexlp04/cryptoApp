@@ -10,7 +10,10 @@ de velas. Esta herramienta compara, en puntos repartidos por el histórico, lo q
 
 Se comparan los indicadores, las señales (should_*) y los niveles de stop/objetivo (que dimensionan la posición).
 
+Con una estrategia con EXTERNAL_DATA, --externos da los datos (como en replay_check.py).
+
 Uso:  python consistency_check.py estrategia.py velas.csv [--window N] [--samples N] [--ai]
+                                  [--externos datos.csv] [--symbol BTCEUR]
 """
 from __future__ import annotations
 
@@ -21,16 +24,20 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from external_features import DatosExternos, series_de
+from replay_check import _timeframe, leer_externos
 from risk_management import strategy_levels
+from shared_utils import require_symbol
 
 _BASE_COLUMNS = {"timestamp", "open", "high", "low", "close", "volume"}
 _SIGNALS = ("should_buy", "should_sell", "should_short", "should_cover")
 
 
-def _last_row(strategy, candles: pd.DataFrame) -> dict | None:
+def _last_row(strategy, candles: pd.DataFrame, datos: DatosExternos, symbol: str,
+              timeframe: str | None) -> dict | None:
     """Última fila con indicadores, o None si la estrategia no puede calcularla con tan pocas velas."""
     try:
-        return strategy.populate_indicators(candles.copy()).iloc[-1].to_dict()
+        return datos.enriquecer(strategy, candles.copy(), symbol, timeframe).iloc[-1].to_dict()
     except Exception:  # noqa: BLE001 - lo que falla con una ventana corta es justo lo que se mide
         return None
 
@@ -90,7 +97,8 @@ def _empty() -> dict:
     return {"samples": 0, "not_computable": 0, "columns": {}, "signals": {}, "levels": 0}
 
 
-def check_consistency(strategy, df: pd.DataFrame, window: int, samples: int = 200, rel_tol: float = 1e-6) -> dict:
+def check_consistency(strategy, df: pd.DataFrame, window: int, samples: int = 200, rel_tol: float = 1e-6,
+                      datos: DatosExternos | None = None, symbol: str = "TESTUSDT") -> dict:
     """Compara la estrategia con el histórico completo, con el prefijo (lookahead) y con la ventana del RT.
 
     window: velas que guarda el motor en tiempo real. samples: puntos repartidos por el histórico
@@ -99,15 +107,19 @@ def check_consistency(strategy, df: pd.DataFrame, window: int, samples: int = 20
     df = df.reset_index(drop=True)
     if len(df) <= window:
         raise ValueError(f"Hacen falta más de {window} velas (hay {len(df)}) para comparar contra una ventana")
-    full = strategy.populate_indicators(df.copy()).reset_index(drop=True)
+    datos = datos or DatosExternos()
+    timeframe = _timeframe(df) if series_de(strategy) else None  # sin externos no importa el intervalo
+    full = datos.enriquecer(strategy, df.copy(), symbol, timeframe).reset_index(drop=True)
     columns = [c for c in full.columns if c not in _BASE_COLUMNS and pd.api.types.is_numeric_dtype(full[c])]
     points = np.unique(np.linspace(window, len(df) - 1, num=min(samples, len(df) - window)).astype(int))
 
     lookahead, buffer = _empty(), _empty()
     for t in points:
         reference = full.iloc[t].to_dict()
-        _compare(strategy, reference, _last_row(strategy, df.iloc[: t + 1]), columns, rel_tol, lookahead)
-        _compare(strategy, reference, _last_row(strategy, df.iloc[t + 1 - window: t + 1]), columns, rel_tol, buffer)
+        prefix = _last_row(strategy, df.iloc[: t + 1], datos, symbol, timeframe)
+        _compare(strategy, reference, prefix, columns, rel_tol, lookahead)
+        windowed = _last_row(strategy, df.iloc[t + 1 - window: t + 1], datos, symbol, timeframe)
+        _compare(strategy, reference, windowed, columns, rel_tol, buffer)
     return {"window": window, "candles": len(df), "lookahead": lookahead, "buffer": buffer}
 
 
@@ -140,11 +152,15 @@ def main() -> None:
     parser.add_argument("--window", type=int, help="velas del buffer RT (por defecto, el del motor clásico)")
     parser.add_argument("--samples", type=int, default=200)
     parser.add_argument("--ai", action="store_true", help="usa el tamaño de buffer del motor con IA")
+    parser.add_argument("--externos", help="CSV con nombre,moneda,fecha,valor[,visto_en]")
+    parser.add_argument("--symbol", type=require_symbol, default="TESTUSDT")
     args = parser.parse_args()
 
     from shared_utils import load_strategy_by_path
 
     strategy = load_strategy_by_path(args.strategy)
+    if series_de(strategy) and not args.externos:
+        parser.error("la estrategia usa datos externos: pásalos con --externos")
     window = args.window
     if window is None:
         if args.ai:
@@ -152,7 +168,8 @@ def main() -> None:
         else:
             from engine_rt import _buffer_size
             window = _buffer_size(100, strategy.get_warmup_period())
-    result = check_consistency(strategy, pd.read_csv(args.candles), window, args.samples)
+    result = check_consistency(strategy, pd.read_csv(args.candles), window, args.samples,
+                               datos=leer_externos(args.externos), symbol=args.symbol)
     print(format_report(result))
     clean = all(not (result[k]["columns"] or result[k]["signals"] or result[k]["levels"]) for k in ("lookahead", "buffer"))
     sys.exit(0 if clean else 1)

@@ -36,21 +36,28 @@ public final class FetchCommand implements CliCommand {
             return;
         }
 
-        if (args.isDetectGaps()) {
-            ejecutarModoGapFill(args, context);
-            return;
-        }
-
-        ejecutarModoFullRefresh(args, context);
-    }
-
-    private void ejecutarModoFullRefresh(CommandParser args, CliCommandContext context) {
         Integer days = args.getDays();
         if (days != null && days <= 0) {
             context.println().accept("El valor de -d/--days debe ser mayor que 0.");
             return;
         }
 
+        if (args.isDetectGaps()) {
+            ejecutarModoGapFill(args, context);
+        } else {
+            ejecutarModoFullRefresh(args, context);
+        }
+        actualizarDatosExternos(context);
+    }
+
+    private void actualizarDatosExternos(CliCommandContext context) {
+        context.println().accept("Actualizando datos externos...");
+        context.datosExternos().ponerAlDia().forEach((fuente, motivo) -> context.println()
+                .accept("No se pudo actualizar " + fuente + ": " + motivo));
+    }
+
+    private void ejecutarModoFullRefresh(CommandParser args, CliCommandContext context) {
+        Integer days = args.getDays();
         for (String symbol : args.getCoins()) {
             context.println().accept("Iniciando descarga de " + symbol + " [" + args.getTimeframe() + "]...");
             context.fetchMarketDataService().fullRefresh(symbol, args.getTimeframe(), days);
@@ -59,11 +66,6 @@ public final class FetchCommand implements CliCommand {
 
     private void ejecutarModoGapFill(CommandParser args, CliCommandContext context) {
         Integer days = args.getDays();
-        if (days != null && days <= 0) {
-            context.println().accept("El valor de -d/--days debe ser mayor que 0.");
-            return;
-        }
-
         LocalDateTime toDate = LocalDateTime.now(ZoneOffset.UTC);
 
         for (String symbol : args.getCoins()) {

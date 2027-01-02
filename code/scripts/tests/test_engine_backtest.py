@@ -379,3 +379,88 @@ def test_las_fechas_mal_puestas_se_dicen(monkeypatch, tmp_path, fechas, mensaje)
         _ejecutar(monkeypatch, tmp_path, velas, **fechas)
 
     assert mensaje in errores[0]
+
+
+# ── Datos externos (#192) ────────────────────────────────────────────────────
+
+class _ConDatos(_NoTrades):
+    """Compra siempre que puede; los datos externos los pone el motor."""
+    EXTERNAL_DATA = ("miedo_codicia",)
+
+    def should_buy(self, row):
+        return True
+
+    def get_stop_loss(self, entry_price, row):
+        return entry_price * 0.5
+
+    def get_take_profit(self, entry_price, row):
+        return entry_price * 10
+
+
+def _externos(*filas) -> dict:
+    """Filas (nombre, moneda, fecha) en el formato que manda Java."""
+    return {"nombre": [f[0] for f in filas], "moneda": [f[1] for f in filas], "fecha": [f[2] for f in filas],
+            "valor": [50.0] * len(filas), "visto_en": [0] * len(filas)}
+
+
+def _miedo_del_2_de_enero() -> dict:
+    return _externos(("miedo_codicia", "", "2024-01-02"))  # se ve desde el 4 a las 02:00
+
+
+@pytest.mark.parametrize("modelo", [None, "nn"])
+def test_solo_se_compra_en_las_velas_con_dato(monkeypatch, tmp_path, modelo):
+    net = _FakeNet([[0.9]] * 5)  # predice compra en todas, también donde no hay dato
+    net.warmup_candles, net.train_end_ts = 1, None
+    monkeypatch.setattr(engine_backtest, "load_model", lambda *a, **k: (net, "deep_learning", None))
+    if modelo:  # con la columna entre sus features: el hueco se rellena con 0 y esa señal se descarta
+        net.feature_cols = ["close", "ext_miedo_codicia"]
+    velas = {"BTCUSDT": _velas_diarias([100, 101, 102, 103, 104, 105])}
+
+    stats = _ejecutar(monkeypatch, tmp_path, velas, estrategia=_ConDatos(), timeframe="1d",
+                      external_data=_miedo_del_2_de_enero(), model_name=modelo)["stats"][0]
+
+    # La vela del día 4 cierra el 5 a las 00:00: es la primera con dato, y se compra a su cierre (103).
+    sin_dato = 2 if modelo else 3  # el modo IA descarta antes la vela de calentamiento
+    assert stats["velas_sin_externos"] == sin_dato
+    assert stats["op_totales"] == 1
+    assert stats["retorno_total"] == pytest.approx(_retorno_comprando_a(103, 105), abs=0.01)
+
+
+def _retorno_comprando_a(entrada: float, salida: float) -> float:
+    """PnL neto de un largo de 10 000 de capital, riesgo 2 % y stop a la mitad (costes por defecto)."""
+    fill = entrada * 1.0005
+    size = 10_000 * 0.02 / (fill - fill * 0.5)
+    venta = salida * 0.9995
+    return size * (venta - fill) - size * (fill + venta) * 0.006
+
+
+@pytest.mark.parametrize(("serie", "externos", "mensaje"), [
+    ("miedo_codicia", None, "miedo_codicia"),
+    ("miedo_codicia", _externos(), "miedo_codicia"),
+    ("funding", _externos(("funding", "BTC", "2024-01-02")), "funding de ETH"),
+])
+def test_una_serie_declarada_sin_ningun_dato_hace_fallar_el_backtest_entero(
+        monkeypatch, tmp_path, serie, externos, mensaje):
+    class Estrategia(_ConDatos):
+        EXTERNAL_DATA = (serie,)
+
+    errores: list = []
+    monkeypatch.setattr(engine_backtest, "write_error", lambda t, msg: errores.append(msg))
+    velas = {s: _velas_diarias([100, 101]) for s in ("BTCUSDT", "ETHUSDT")}
+    estrategia = Estrategia()
+
+    with pytest.raises(SystemExit):
+        _ejecutar(monkeypatch, tmp_path, velas, estrategia=estrategia, timeframe="1d", external_data=externos)
+
+    assert mensaje in errores[0]
+    assert "haz fetch" in errores[0]
+
+
+def test_sin_external_data_en_la_estrategia_lo_que_mande_java_no_cambia_nada(monkeypatch, tmp_path):
+    velas = {"BTCUSDT": _velas_diarias([100, 101, 102, 103, 90])}
+
+    sin = _ejecutar(monkeypatch, tmp_path, velas, estrategia=_Media(), timeframe="1d")
+    con = _ejecutar(monkeypatch, tmp_path, velas, estrategia=_Media(), timeframe="1d",
+                    external_data={"basura": 1})
+
+    assert con == sin

@@ -37,6 +37,8 @@ RETRASO_DIAS: dict[str, int] = {
     "miedo_codicia": 1, "visitas_wikipedia": 2, "funding": 0, "mvrv": 2, "direcciones_activas": 2,
     "entradas_exchanges": 2, "salidas_exchanges": 2, "stablecoins": 2, "vix": 2, "dolar": 8,
 }
+#: Margen sobre el fin del retraso: la descarga nocturna es a las 01:10 UTC y antes el dato aún no está.
+MARGEN_DESCARGA = timedelta(hours=2)
 
 CABECERAS = {"User-Agent": "research-client/1.0"}
 #: FRED deja colgada la petición si no conoce al cliente: se usa el nombre real de la librería (python-requests).
@@ -53,6 +55,8 @@ T = TypeVar("T")
 METRICAS_COINMETRICS = {"CapMVRVCur": "mvrv", "AdrActCnt": "direcciones_activas",
                         "FlowInExNtv": "entradas_exchanges", "FlowOutExNtv": "salidas_exchanges"}
 SERIES_FRED = {"VIXCLS": "vix", "DTWEXBGS": "dolar"}
+#: Lo que se vuelve a pedir por detrás del último valor guardado, por si el proveedor lo corrige.
+REPASO = timedelta(days=10)
 #: El dólar se publica por semanas: con solo los últimos 10 días la respuesta puede venir vacía.
 MARGEN_FRED = timedelta(days=30)
 
@@ -75,7 +79,7 @@ class Titular(NamedTuple):
 def disponible_desde(nombre: str, fecha: date) -> datetime:
     """Primer momento en que se puede usar el dato de `fecha`."""
     inicio = datetime(fecha.year, fecha.month, fecha.day, tzinfo=UTC)
-    return inicio + timedelta(days=1 + RETRASO_DIAS[nombre])
+    return inicio + timedelta(days=1 + RETRASO_DIAS[nombre]) + MARGEN_DESCARGA
 
 
 # ── Red ──────────────────────────────────────────────────────────────────────
@@ -214,18 +218,37 @@ def _fred(serie: str, desde: date, hasta: date) -> list[Valor]:
             for f in filas if f[serie] not in (".", "")]
 
 
-def descargar_series(desde: date, hasta: date) -> tuple[list[Valor], dict[str, str]]:
-    """Valores diarios entre `desde` y `hasta` (incluidos) y el motivo de cada fuente que falló."""
+def descargar_series(desde: date, hasta: date, ultimas: dict[str, dict[str, date]] | None = None,
+                     ) -> tuple[list[Valor], dict[str, str]]:
+    """Valores diarios hasta `hasta` (incluido) y el motivo de cada fuente que falló.
+
+    `ultimas` es el último día guardado por nombre y moneda ("" en las series comunes). Cada una se pide desde
+    10 días antes, y la que no esté, desde `desde`.
+    """
+    guardadas = ultimas or {}
+
+    def inicio(nombre: str, moneda: str = "") -> date:
+        ultima = guardadas.get(nombre, {}).get(moneda)
+        if ultima is None:
+            return desde
+        # min: con el reloj atrasado hay fechas guardadas posteriores a `hasta`
+        return max(desde, min(ultima, hasta) - REPASO)
+
+    # Coinmetrics trae sus series en una sola petición: manda la más atrasada
+    inicio_coinmetrics = min(inicio(nombre) for nombre in METRICAS_COINMETRICS.values())
     tareas: list[tuple[str, str, Callable[[], list[Valor]]]] = [
         ("miedo_codicia", "", _miedo_codicia),
-        ("wikipedia", "", partial(_wikipedia, desde, hasta)),
-        ("coinmetrics", "", partial(_coinmetrics, desde, hasta)),
+        ("wikipedia", "", partial(_wikipedia, inicio("visitas_wikipedia"), hasta)),
+        ("coinmetrics", "", partial(_coinmetrics, inicio_coinmetrics, hasta)),
         ("stablecoins", "", _stablecoins),
     ]
-    tareas += [("fred", serie, partial(_fred, serie, desde, hasta)) for serie in SERIES_FRED]
-    tareas += [("funding", moneda, partial(_funding, moneda, desde, hasta)) for moneda in MONEDAS]
+    tareas += [("fred", serie, partial(_fred, serie, inicio(nombre), hasta))
+               for serie, nombre in SERIES_FRED.items()]
+    tareas += [("funding", moneda, partial(_funding, moneda, inicio("funding", moneda), hasta))
+               for moneda in MONEDAS]
     valores, errores = _en_paralelo(tareas)
-    return [v for v in valores if desde <= v.fecha <= hasta and math.isfinite(v.valor)], errores
+    return [v for v in valores
+            if inicio(v.nombre, v.moneda) <= v.fecha <= hasta and math.isfinite(v.valor)], errores
 
 
 # ── Titulares ────────────────────────────────────────────────────────────────

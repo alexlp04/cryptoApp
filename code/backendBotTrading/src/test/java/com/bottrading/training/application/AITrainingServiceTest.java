@@ -39,6 +39,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
+import com.bottrading.external.application.port.in.ActualizarDatosExternosUseCase;
 import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
 import com.bottrading.market.domain.Vela;
 import com.bottrading.market.domain.VelaRepository;
@@ -64,6 +65,9 @@ class AITrainingServiceTest {
 
     @Mock
     private TrainingEnginePort trainingEnginePort;
+
+    @Mock
+    private ActualizarDatosExternosUseCase datosExternos;
 
     @InjectMocks
     private AITrainingService trainingService;
@@ -162,7 +166,7 @@ class AITrainingServiceTest {
         @DisplayName("✓ Debe inyectar dependencias por constructor")
         void should_inject_dependencies_by_constructor() {
             AITrainingService service = new AITrainingService(
-                    fetchMarketDataUseCase, velaRepository, trainingEnginePort);
+                    fetchMarketDataUseCase, velaRepository, trainingEnginePort, datosExternos);
             assertThat(service, is(notNullValue()));
         }
     }
@@ -322,6 +326,7 @@ class AITrainingServiceTest {
 
                 String resultado = trainingService.entrenarModelo(
                         MODELO, TIMEFRAME, SYMBOL, DIAS, null, STRATEGY);
+                verify(datosExternos).ponerAlDia();
 
                 assertThat(resultado, startsWith("Error:"));
             }

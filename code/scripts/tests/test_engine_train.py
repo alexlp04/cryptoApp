@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import shared_utils
+from externos_de_prueba import EstrategiaConMiedo, miedo_desde
 
 
 def _dataset(n: int = 700) -> list[dict]:
@@ -197,3 +198,34 @@ def test_el_svm_con_pocas_filas_usa_todas_con_los_parametros_de_optimize(entrena
     params, x, _ = llamadas[0]
     assert params == _prepare_svm_fit_params({"C": 2.0}) and len(x) == info["velas_entrenamiento"] < 12_000
     assert info["hiperparametros_aplicados"] == {"C": 2.0}
+
+
+# ── Datos externos (#192) ────────────────────────────────────────────────────
+
+@pytest.fixture
+def con_miedo(monkeypatch):
+    monkeypatch.setattr(engine_train, "load_strategy_by_name", lambda nombre: EstrategiaConMiedo())
+    _referencia(monkeypatch, 0.0)
+
+
+def test_la_columna_externa_se_guarda_entre_las_features_y_las_velas_sin_dato_no_entrenan(
+        entrenar, con_miedo, monkeypatch, tmp_path):
+    todo = entrenar(_payload(external_data=miedo_desde("2023-11-01")))["body"]
+    # desde el 2023-11-20: el primer valor se ve el 22 a las 02:00, unas 170 velas después de la primera
+    parte = entrenar(_payload(external_data=miedo_desde("2023-11-20")))["body"]
+
+    modelo = joblib.load(tmp_path / "models" / parte["model_saved_at"])
+    assert parte["feature_cols"] == modelo.feature_cols
+    assert sorted(modelo.feature_cols) == ["ext_miedo_codicia", "ret_1"]
+    assert todo["data_info"]["total_velas_usadas"] == 700 - 30 - 1
+    desde = 1_700_618_400_000  # 2023-11-22 02:00
+    velas_hasta_el_dato = sum(v["timestamp"] + 3_600_000 < desde for v in _dataset())
+    assert parte["data_info"]["total_velas_usadas"] == 700 - velas_hasta_el_dato - 1
+
+
+def test_entrenar_sin_ningun_dato_de_la_serie_falla_y_dice_que_haga_fetch(entrenar, con_miedo):
+    salida = entrenar(_payload())
+
+    assert salida["exit"] == 1
+    assert "miedo_codicia" in salida["error"]
+    assert "haz fetch" in salida["error"]

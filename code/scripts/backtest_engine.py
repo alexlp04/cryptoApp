@@ -31,6 +31,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from backtest_report import equity_metrics, informe_cartera
+from external_features import DatosExternos, filas_sin_dato
 from model_loader import NEUTRAL
 from risk_management import (
     exceeds_open_risk,
@@ -143,6 +144,12 @@ class Moneda:
     exit_signal: ExitSignal
     short_entry_signal: EntrySignal | None = None
     short_exit_signal: ExitSignal | None = None
+    velas_sin_externos: int = 0  # velas en las que no se podía comprar por falta de datos externos
+
+
+def _solo_con_datos(senal: Callable[..., Any], sin_dato: np.ndarray) -> Callable[..., bool]:
+    """La señal, callada en las velas sin datos externos."""
+    return lambda i, *resto: not sin_dato[i] and bool(senal(i, *resto))
 
 
 class _EstadoMoneda:
@@ -358,11 +365,13 @@ class _Cartera:
 
     def stats(self, m: _EstadoMoneda) -> dict[str, Any]:
         timestamps = m.moneda.df["timestamp"].to_numpy() if "timestamp" in m.cols else None
-        return _calculate_backtest_stats(
+        stats = _calculate_backtest_stats(
             self.strategy, m.capital, m.capital_history, 0.0,  # la caída sale de la curva por vela
             m.moneda.df, m.symbol, m.trade_count, m.op_ganadas, m.op_perdidas, m.pos_pnl, m.neg_pnl,
             equity=np.asarray(m.equity, dtype=float), timestamps=timestamps,
         )
+        stats["velas_sin_externos"] = m.moneda.velas_sin_externos
+        return stats
 
 
 def _instantes(estados: list[_EstadoMoneda]) -> Iterator[list[_EstadoMoneda]]:
@@ -460,7 +469,10 @@ def _simulate(
 # =============================================================================
 
 def moneda_clasica(strategy, symbol: str, df: pd.DataFrame) -> Moneda:
-    """Moneda con las señales de la estrategia. df ya enriquecido con populate_indicators."""
+    """Moneda con las señales de la estrategia. df ya enriquecido con DatosExternos.enriquecer.
+
+    En una vela sin datos externos no se entra, ni largo ni corto; las salidas se evalúan igual.
+    """
     moneda = Moneda(
         symbol, df,
         entry_signal=lambda i, row: bool(strategy.should_buy(row())),
@@ -470,6 +482,12 @@ def moneda_clasica(strategy, symbol: str, df: pd.DataFrame) -> Moneda:
     if getattr(strategy, "allow_short", False):
         moneda.short_entry_signal = lambda i, row: bool(strategy.should_short(row()))
         moneda.short_exit_signal = lambda i, row, entry: bool(strategy.should_cover(row()))
+    sin_dato = filas_sin_dato(strategy, df)
+    if sin_dato is not None:
+        moneda.velas_sin_externos = int(sin_dato.sum())
+        moneda.entry_signal = _solo_con_datos(moneda.entry_signal, sin_dato)
+        if moneda.short_entry_signal is not None:
+            moneda.short_entry_signal = _solo_con_datos(moneda.short_entry_signal, sin_dato)
     return moneda
 
 
@@ -493,12 +511,14 @@ def run_backtest(
     fee_rate: float = DEFAULT_FEE_RATE,
     slippage: float = DEFAULT_SLIPPAGE,
     execution: str = "market",
+    datos: DatosExternos | None = None,
 ) -> tuple[int, dict]:
     """
     Ejecuta la simulación de trading sobre datos históricos usando las señales
     de la estrategia (should_buy / should_sell) y su should_close (SL/TP).
 
-    Llama internamente a strategy.populate_indicators(df).
+    Llama internamente a strategy.populate_indicators(df), después de añadir las columnas de `datos` que
+    pida la estrategia (EXTERNAL_DATA, que exige timeframe).
     Si escribir_trades=True escribe trades a CSV en streaming.
     fee_rate / slippage: coste por lado (fracción). Pasar 0 para un backtest sin costes. Se cobra la misma
     comisión a mercado que con orden límite, aunque algunos exchanges, como Bit2Me, cobren algo menos por una límite.
@@ -511,7 +531,7 @@ def run_backtest(
     if df is None or df.empty:
         return 0, _generate_empty_stats(symbol, strategy)
 
-    df = strategy.populate_indicators(df)
+    df = (datos or DatosExternos()).enriquecer(strategy, df, symbol, timeframe)
     on_trade = None
     if escribir_trades and carpeta_estrategia and timeframe:
         on_trade = registro_csv(carpeta_estrategia, timeframe)
@@ -527,7 +547,10 @@ def run_backtest(
 def moneda_con_predicciones(
     strategy, symbol: str, df: pd.DataFrame, predictions: np.ndarray, hold_on_neutral: bool = False,
 ) -> Moneda:
-    """Moneda con las señales de un modelo (ver run_backtest_with_predictions)."""
+    """Moneda con las señales de un modelo (ver run_backtest_with_predictions).
+
+    En una vela sin datos externos el modelo no da ninguna señal, tampoco de salida.
+    """
     n_predictions = len(predictions)
     n_rows = len(df)
     if n_predictions != n_rows:
@@ -541,9 +564,12 @@ def moneda_con_predicciones(
         df = df.iloc[:min_len].copy()
 
     preds = np.asarray(predictions).astype(int)
+    sin_dato = filas_sin_dato(strategy, df)
+    if sin_dato is not None:  # should_close sigue: es el stop y el objetivo de la estrategia, no una predicción
+        preds = np.where(sin_dato, NEUTRAL, preds)
     # NEUTRAL (la banda neutra de una sigmoide) no entra ni cierra, como en engine_ai_rt.
     long_exit = (lambda i: preds[i] == -1) if hold_on_neutral else (lambda i: preds[i] not in (1, NEUTRAL))
-    short_exit = (lambda i: preds[i] == 1) if hold_on_neutral else (lambda i: preds[i] != -1)
+    short_exit = (lambda i: preds[i] == 1) if hold_on_neutral else (lambda i: preds[i] not in (-1, NEUTRAL))
     moneda = Moneda(
         symbol, df,
         entry_signal=lambda i, row: preds[i] == 1,
@@ -552,6 +578,8 @@ def moneda_con_predicciones(
     if getattr(strategy, "allow_short", False):
         moneda.short_entry_signal = lambda i, row: preds[i] == -1
         moneda.short_exit_signal = lambda i, row, entry: bool(short_exit(i))
+    if sin_dato is not None:
+        moneda.velas_sin_externos = int(sin_dato.sum())
     return moneda
 
 
@@ -742,4 +770,5 @@ def _generate_empty_stats(symbol: str, strategy) -> dict[str, Any]:
         "fecha_inicio": "N/A",
         "fecha_fin": "N/A",
         "resultado": RESULTADO_NEUTRO,
+        "velas_sin_externos": 0,
     }

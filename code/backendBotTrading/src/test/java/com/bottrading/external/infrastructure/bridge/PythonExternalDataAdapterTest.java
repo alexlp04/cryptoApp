@@ -41,9 +41,10 @@ class PythonExternalDataAdapterTest {
     }
 
     @Test
-    @DisplayName("Pide las series con sus fechas, con 10 minutos como mucho y un solo intento (#183)")
+    @DisplayName("Pide las series desde 2017 con lo último de cada una, con 10 minutos como mucho y un solo intento (#183)")
     void peticion() throws Exception {
-        adaptador.descargarSeries(LocalDate.of(2017, 1, 1), LocalDate.of(2026, 12, 29));
+        adaptador.descargarSeries(Map.of("funding", Map.of("BTC", LocalDate.of(2026, 12, 28)),
+                "vix", Map.of("", LocalDate.of(2026, 12, 24))), LocalDate.of(2026, 12, 29));
 
         ArgumentCaptor<PythonBridgeRequest<?>> captor = ArgumentCaptor.forClass(PythonBridgeRequest.class);
         verify(puente).execute(captor.capture());
@@ -53,7 +54,9 @@ class PythonExternalDataAdapterTest {
         Map<String, Object> envelope = IpcMessagePackCodec.readEnvelope(new ByteArrayInputStream(out.toByteArray()));
 
         assertEquals("EXTERNAL_DATA_REQUEST", envelope.get("message_type"));
-        assertEquals(Map.of("tipo", "series", "desde", "2017-01-01", "hasta", "2026-12-29"), envelope.get("payload"));
+        assertEquals(Map.of("tipo", "series", "desde", "2017-01-01", "hasta", "2026-12-29", "ultimas",
+                Map.of("funding", Map.of("BTC", "2026-12-28"), "vix", Map.of("", "2026-12-24"))),
+                envelope.get("payload"));
         assertEquals(10, peticion.timeout());
         assertEquals(TimeUnit.MINUTES, peticion.timeoutUnit());
         assertEquals(1, peticion.maxRetries());

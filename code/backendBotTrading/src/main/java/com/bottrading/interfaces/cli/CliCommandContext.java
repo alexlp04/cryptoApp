@@ -4,6 +4,7 @@ import java.util.Scanner;
 import java.util.function.Consumer;
 
 import com.bottrading.backtesting.application.port.in.ExecuteBacktestUseCase;
+import com.bottrading.external.application.port.in.ActualizarDatosExternosUseCase;
 import com.bottrading.interfaces.cli.commands.FetchGapDetector;
 import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
 import com.bottrading.market.application.port.in.MarketDataUseCase;
@@ -37,6 +38,7 @@ public record CliCommandContext(
         MarketDataUseCase marketDataService,
         FetchMarketDataUseCase fetchMarketDataService,
         FetchGapDetector fetchGapDetector,
+        ActualizarDatosExternosUseCase datosExternos,
         Consumer<String> print,
         Consumer<String> println) {
 
@@ -49,6 +51,7 @@ public record CliCommandContext(
                 nuevoScanner, createUsuarioUseCase, getUsuarioUseCase, authenticateUseCase,
                 sessionManager, strategyLifecycleUseCase, queryStrategiesUseCase, strategyCatalogUseCase,
                 executeBacktestUseCase, walletManagementUseCase, aiTrainingService, aiOptimizationService,
-                marketDataService, fetchMarketDataService, fetchGapDetector, print, println);
+                marketDataService, fetchMarketDataService, fetchGapDetector, datosExternos,
+                print, println);
     }
 }

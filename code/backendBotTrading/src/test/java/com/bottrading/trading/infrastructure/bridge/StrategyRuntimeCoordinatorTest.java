@@ -1,5 +1,9 @@
 package com.bottrading.trading.infrastructure.bridge;
 
+import java.time.LocalDate;
+import com.bottrading.external.application.DatosExternosActualizados;
+import com.bottrading.external.application.TablaExterna;
+import com.bottrading.external.application.port.in.LeerDatosExternosUseCase;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -63,7 +67,7 @@ class StrategyRuntimeCoordinatorTest {
                 mock(SignalProtocolParser.class), mock(SignalRetryQueueService.class),
                 mock(ProcessSignalUseCase.class), mock(PythonBridgeFacade.class),
                 mock(com.bottrading.trading.application.port.out.PosicionRepositoryPort.class),
-                mock(RegistroVigilancia.class));
+                mock(RegistroVigilancia.class), datos);
         InstanciaEstrategia inst = InstanciaEstrategia.inicializar("S", null, "1h", List.of("BTCUSDT"), false, 1L,
                 new BigDecimal("0.01"), new BigDecimal("100"));
         inst.setId(7L);
@@ -87,10 +91,11 @@ class StrategyRuntimeCoordinatorTest {
     private final ProcessSignalUseCase paperTrading = mock(ProcessSignalUseCase.class);
 
     private final RegistroVigilancia registro = mock(RegistroVigilancia.class);
+    private final LeerDatosExternosUseCase datos = mock(LeerDatosExternosUseCase.class);
 
     private StrategyRuntimeCoordinator coordinador() {
         return new StrategyRuntimeCoordinator(supervisor, mock(SignalProtocolParser.class), colaReintentos,
-                paperTrading, mock(PythonBridgeFacade.class), mock(PosicionRepositoryPort.class), registro);
+                paperTrading, mock(PythonBridgeFacade.class), mock(PosicionRepositoryPort.class), registro, datos);
     }
 
     private static InstanciaEstrategia instancia() {
@@ -192,7 +197,7 @@ class StrategyRuntimeCoordinatorTest {
 
             verify(supervisor, timeout(2000).atLeastOnce()).destroyProcessForcibly(proceso.process);
             verify(colaReintentos, timeout(2000)).cleanup(7L);
-            verify(supervisor, never()).enviarPayload(any(), any(), any(), any(), any(), any());
+            verify(supervisor, never()).enviarPayload(any(), any(), any(), any(), any(), any(), any());
             assertTrue(coordinator.getIdsEstrategiasActivas().isEmpty());
         } finally {
             arrancado.countDown();
@@ -292,7 +297,7 @@ class StrategyRuntimeCoordinatorTest {
                 .thenReturn(new ByteArrayInputStream(lineas.getBytes(StandardCharsets.UTF_8)));
         when(supervisor.iniciarProcesoPython(any())).thenReturn(proceso);
         return new StrategyRuntimeCoordinator(supervisor, new SignalProtocolParser(), colaReintentos,
-                paperTrading, mock(PythonBridgeFacade.class), mock(PosicionRepositoryPort.class), registro);
+                paperTrading, mock(PythonBridgeFacade.class), mock(PosicionRepositoryPort.class), registro, datos);
     }
 
     @Test
@@ -307,7 +312,7 @@ class StrategyRuntimeCoordinatorTest {
             verify(registro, timeout(2000)).anotarSenal(7L, "BTCUSDT");
             verify(registro).iniciar(7L, List.of("BTCUSDT"));
             verify(registro).anotar(7L, Map.of("BTCUSDT", 5L));
-            verify(supervisor).enviarPayload(any(), any(), any(), any(), eq(Map.of("BTCUSDT", 3L)), any());
+            verify(supervisor).enviarPayload(any(), any(), any(), any(), eq(Map.of("BTCUSDT", 3L)), any(), any());
 
             coordinator.detenerEstrategia(7L);
             verify(registro).olvidar(7L);
@@ -362,7 +367,7 @@ class StrategyRuntimeCoordinatorTest {
 
     private StrategyRuntimeCoordinator coordinadorConPosiciones() {
         return new StrategyRuntimeCoordinator(supervisor, mock(SignalProtocolParser.class), colaReintentos,
-                paperTrading, mock(PythonBridgeFacade.class), posiciones, registro);
+                paperTrading, mock(PythonBridgeFacade.class), posiciones, registro, datos);
     }
 
     private static Posicion posicion() {
@@ -426,7 +431,7 @@ class StrategyRuntimeCoordinatorTest {
         try {
             ProcesoFalso proceso = enMarcha(coordinator);
             verify(supervisor).enviarPayload(any(), any(), any(), eq(Map.of()), any(),
-                    eq(Map.of("BTCUSDT", 1_800_000_000_000L)));
+                    eq(Map.of("BTCUSDT", 1_800_000_000_000L)), any());
             proceso.cerrar.countDown();
         } finally {
             coordinator.apagarSistema();
@@ -466,7 +471,7 @@ class StrategyRuntimeCoordinatorTest {
             enviando.countDown();
             esperarSinInterrupciones(enviar);
             return null;
-        }).when(supervisor).enviarPayload(any(), any(), any(), any(), any(), any());
+        }).when(supervisor).enviarPayload(any(), any(), any(), any(), any(), any(), any());
         ProcesoFalso proceso = new ProcesoFalso();
         when(supervisor.iniciarProcesoPython(any())).thenReturn(proceso.process);
         StrategyRuntimeCoordinator coordinator = coordinadorConPosiciones();
@@ -524,7 +529,7 @@ class StrategyRuntimeCoordinatorTest {
             when(process.getInputStream()).thenReturn(new PipedInputStream(salida));
             when(supervisor.iniciarProcesoPython(any())).thenReturn(process);
             coordinator = new StrategyRuntimeCoordinator(supervisor, new SignalProtocolParser(), colaReintentos,
-                    paperTrading, mock(PythonBridgeFacade.class), posiciones, registro);
+                    paperTrading, mock(PythonBridgeFacade.class), posiciones, registro, datos);
             coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
             latido(); // ya está configurado y escuchando
         }
@@ -628,6 +633,134 @@ class StrategyRuntimeCoordinatorTest {
                 assertTrue(pararonEn.getValue() > Instant.now().minusSeconds(60).toEpochMilli(),
                         "no es la hora de ahora");
             }
+        } finally {
+            coordinator.apagarSistema();
+        }
+    }
+
+    private static final LocalDate DESDE = LocalDate.of(2026, 12, 1);
+
+    private static TablaExterna tabla() {
+        return new TablaExterna(List.of("funding"), List.of("BTC"), List.of("2024-01-31"), List.of(0.0003), List.of(5L));
+    }
+
+    @Test
+    @DisplayName("La configuración lleva todo el histórico externo de sus monedas (#192)")
+    void la_configuracion_lleva_los_datos_externos() throws Exception {
+        TablaExterna tabla = tabla();
+        when(datos.leer(List.of("BTCUSDT"), null)).thenReturn(tabla);
+        StrategyRuntimeCoordinator coordinator = coordinador();
+
+        try {
+            ProcesoFalso proceso = enMarcha(coordinator);
+            verify(supervisor).enviarPayload(any(), any(), any(), any(), any(), any(), eq(tabla));
+            proceso.cerrar.countDown();
+        } finally {
+            coordinator.apagarSistema();
+        }
+    }
+
+    @Test
+    @DisplayName("Tras una descarga cada motor recibe lo de sus monedas, y el fallo de uno no afecta al otro (#192)")
+    void el_evento_manda_los_datos_a_cada_motor() throws Exception {
+        TablaExterna deBtc = tabla();
+        TablaExterna deEth = tabla();
+        when(datos.leer(List.of("BTCUSDT"), DESDE)).thenReturn(deBtc);
+        when(datos.leer(List.of("ETHUSDT"), DESDE)).thenReturn(deEth);
+        ProcesoFalso btc = new ProcesoFalso();
+        ProcesoFalso eth = new ProcesoFalso();
+        when(supervisor.iniciarProcesoPython(any())).thenAnswer(inv ->
+                ((InstanciaEstrategia) inv.getArgument(0)).getId() == 7L ? btc.process : eth.process);
+        doThrow(new PythonProcessException("tubería rota")).when(supervisor).enviarDatosExternos(eq(btc.process), any());
+        StrategyRuntimeCoordinator coordinator = coordinador();
+        InstanciaEstrategia otra = instancia();
+        otra.setId(8L);
+
+        try (AnnotationConfigApplicationContext contexto = new AnnotationConfigApplicationContext()) {
+            contexto.registerBean(StrategyRuntimeCoordinator.class, () -> coordinator);
+            contexto.refresh();
+            coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
+            coordinator.ejecutarTradeEnTiempoReal(otra, List.of("ETHUSDT"));
+            esperar(btc.leyendo);
+            esperar(eth.leyendo);
+            try {
+                contexto.publishEvent(new DatosExternosActualizados(DESDE));
+
+                verify(supervisor, timeout(2000)).enviarDatosExternos(btc.process, deBtc);
+                verify(supervisor, timeout(2000)).enviarDatosExternos(eth.process, deEth);
+            } finally {
+                btc.cerrar.countDown();
+                eth.cerrar.countDown();
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("Un motor que no lee su stdin no retiene a quien avisa de la descarga (#192)")
+    void un_motor_atascado_no_retiene_la_descarga() throws Exception {
+        CountDownLatch enviando = new CountDownLatch(1);
+        CountDownLatch soltar = new CountDownLatch(1);
+        doAnswer(inv -> {
+            enviando.countDown();
+            esperarSinInterrupciones(soltar);
+            return null;
+        }).when(supervisor).enviarDatosExternos(any(), any());
+        StrategyRuntimeCoordinator coordinator = coordinador();
+
+        try {
+            ProcesoFalso proceso = enMarcha(coordinator);
+            Thread descarga = Thread.ofPlatform().start(
+                    () -> coordinator.enviarDatosExternos(new DatosExternosActualizados(DESDE)));
+
+            assertTrue(descarga.join(java.time.Duration.ofSeconds(2)), "la descarga se ha quedado esperando");
+            esperar(enviando);
+            proceso.cerrar.countDown();
+        } finally {
+            soltar.countDown();
+            coordinator.apagarSistema();
+        }
+    }
+
+    @Test
+    @DisplayName("Si la configuración se atasca, el watchdog de arranque mata el proceso (#192)")
+    void una_configuracion_atascada_se_corta() throws Exception {
+        CountDownLatch muerto = new CountDownLatch(1);
+        Process proceso = mock(Process.class);
+        when(proceso.isAlive()).thenReturn(true);
+        when(proceso.getInputStream()).thenReturn(InputStream.nullInputStream());
+        when(supervisor.iniciarProcesoPython(any())).thenReturn(proceso);
+        doAnswer(inv -> {
+            esperarSinInterrupciones(muerto);
+            throw new PythonProcessException("tubería rota");
+        }).when(supervisor).enviarPayload(any(), any(), any(), any(), any(), any(), any());
+        doAnswer(inv -> {
+            muerto.countDown();
+            return null;
+        }).when(supervisor).destroyProcessForcibly(proceso);
+        StrategyRuntimeCoordinator coordinator = coordinador();
+        coordinator.acortarPlazoDeArranque(100);
+
+        try {
+            coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
+
+            assertTrue(muerto.await(5, TimeUnit.SECONDS), "nadie ha matado el proceso atascado");
+        } finally {
+            muerto.countDown();
+            coordinator.apagarSistema();
+        }
+    }
+
+    @Test
+    @DisplayName("El latido apunta las series que faltan; sin la clave, ninguna (#192)")
+    void el_latido_apunta_lo_que_falta() throws Exception {
+        StrategyRuntimeCoordinator coordinator = coordinadorQueLee(
+                "HEARTBEAT\t{\"type\": \"heartbeat\", \"sin_externos\": [\"funding\"]}\n" + LATIDO);
+
+        try {
+            coordinator.ejecutarTradeEnTiempoReal(instancia(), List.of("BTCUSDT"));
+
+            verify(registro, timeout(2000)).anotarSinExternos(7L, List.of("funding"));
+            verify(registro, timeout(2000)).anotarSinExternos(7L, List.of());
         } finally {
             coordinator.apagarSistema();
         }

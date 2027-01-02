@@ -11,6 +11,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.stereotype.Component;
 
 import com.bottrading.backtesting.application.port.in.ExecuteBacktestUseCase;
+import com.bottrading.external.application.port.in.ActualizarDatosExternosUseCase;
 import com.bottrading.interfaces.cli.CliCommandContext;
 import com.bottrading.interfaces.cli.commands.BacktestCommand;
 import com.bottrading.interfaces.cli.commands.CliCommand;
@@ -74,6 +75,7 @@ public class AppBot implements CommandLineRunner {
     private final TrainModelUseCase aiTrainingService;
     private final OptimizeModelUseCase aiOptimizationService;
     private final FetchGapDetector fetchGapDetector;
+    private final ActualizarDatosExternosUseCase datosExternos;
     private final ExchangeFactory exchangeFactory;
     private final ConfigurableApplicationContext applicationContext;
 
@@ -102,6 +104,7 @@ public class AppBot implements CommandLineRunner {
                 marketDataService,
                 fetchMarketDataService,
                 fetchGapDetector,
+                datosExternos,
                 this::uiPrint,
                 this::uiPrintln);
 

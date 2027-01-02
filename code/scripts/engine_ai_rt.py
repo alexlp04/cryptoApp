@@ -10,7 +10,8 @@ from decimal import Decimal
 
 import numpy as np
 import pandas as pd
-from ipc_protocol import listen_position_updates, open_raw_stdin, read_request_payload
+from external_features import DatosExternos, filas_sin_dato
+from ipc_protocol import listen_java_messages, open_raw_stdin, read_request_payload
 from model_loader import NEUTRAL, decode_deep_learning, load_model
 from risk_management import PositionTracker, strategy_levels
 from rt_stream import apply_position_update, kline_events, strategy_candle_start
@@ -24,6 +25,7 @@ from shared_utils import (
     require_timeframe,
     setup_engine_logging,
     upsert_candle,
+    vigilar_externos,
 )
 
 # Ignorar advertencias de Pandas/Scikit-learn sobre nombres de características (Feature names)
@@ -51,14 +53,19 @@ def _prepare_feature_row(
     symbol: str,
     model_name: str,
     model=None,
+    datos: DatosExternos | None = None,
+    timeframe: str | None = None,
 ):
     """
     Construye y valida la fila de features para predicción.
-    Devuelve el array de features listo para el modelo, o None si hay problema.
+    Devuelve el array de features listo para el modelo, o None si hay problema o falta un dato externo.
     Las columnas son las guardadas con el modelo; si no las trae (modelo antiguo), las de la estrategia.
     """
     df = pd.DataFrame(list(df_buffer))
-    df_con_indicadores = strategy.populate_indicators(df.copy())
+    df_con_indicadores = (datos or DatosExternos()).enriquecer(strategy, df, symbol, timeframe)
+    sin_dato = filas_sin_dato(strategy, df_con_indicadores)
+    if sin_dato is not None and sin_dato[-1]:
+        return None  # sin sus datos el modelo no predice; el aviso lo da el latido, no cada vela
 
     saved_cols = getattr(model, "feature_cols", None)
     actual_feature_cols = list(saved_cols) if saved_cols else strategy.get_feature_columns(df_con_indicadores)
@@ -221,15 +228,16 @@ def _warmup_candles(strategy) -> int:
     return max(strategy.get_warmup_period(), MIN_WARMUP_CANDLES)
 
 
-def _indicator_row(df_buffer: deque, strategy):
+def _indicator_row(df_buffer: deque, strategy, datos: DatosExternos, symbol: str, timeframe: str):
     """Última fila con los indicadores de la estrategia: sus stops (p. ej. por ATR) los necesitan.
     Trabajo de CPU: se ejecuta fuera del event loop."""
-    return strategy.populate_indicators(pd.DataFrame(list(df_buffer)).copy()).iloc[-1]
+    return datos.enriquecer(strategy, pd.DataFrame(list(df_buffer)), symbol, timeframe).iloc[-1]
 
 
-def _decide_action(df_buffer: deque, strategy, symbol, model, model_type, model_name, label_classes):
+def _decide_action(df_buffer: deque, strategy, symbol, model, model_type, model_name, label_classes,
+                   datos, timeframe):
     """Features + predicción (trabajo de CPU, se ejecuta fuera del event loop)."""
-    x_pred = _prepare_feature_row(df_buffer, strategy, symbol, model_name, model)
+    x_pred = _prepare_feature_row(df_buffer, strategy, symbol, model_name, model, datos, timeframe)
     if x_pred is None:
         return None
     if model_type == "ml_standard":
@@ -252,6 +260,7 @@ async def run_symbol(
     open_position: dict | None = None,
     watched: dict[str, int] | None = None,
     updates: dict[str, dict] | None = None,
+    datos: DatosExternos | None = None,
 ) -> None:
     logger.info("Iniciando AI Stream para %s en %s", symbol, timeframe)
     strategy = load_strategy_by_path(strategy_path, capital, risk_per_trade)
@@ -265,6 +274,7 @@ async def run_symbol(
     tracker = PositionTracker(open_position)
     if watched is None:
         watched = {}
+    datos = datos or DatosExternos()
 
     def emit_exit(price: float, reason: str, timestamp: int, candle_start: int,
                   occurred_at: int | None = None) -> None:
@@ -338,7 +348,7 @@ async def run_symbol(
             try:
                 action = await asyncio.to_thread(
                     _decide_action, df_buffer, strategy, symbol,
-                    model, model_type, model_name, label_classes)
+                    model, model_type, model_name, label_classes, datos, timeframe)
                 consecutive_failures = 0
             except Exception:
                 # Un fallo del modelo/estrategia no es una caída de red: no reconectar.
@@ -359,7 +369,8 @@ async def run_symbol(
                 levels = None
                 if act in ("BUY", "SHORT"):
                     if row is None:
-                        row = await asyncio.to_thread(_indicator_row, df_buffer, strategy)
+                        row = await asyncio.to_thread(
+                            _indicator_row, df_buffer, strategy, datos, symbol, timeframe)
                     levels = strategy_levels(strategy, new_row["close"], row, short=act == "SHORT")
                     if levels is None:
                         logger.warning("%s de %s descartado: la estrategia no dio un stop válido "
@@ -385,9 +396,10 @@ def main() -> None:
     try:
         stdin = open_raw_stdin()
         payload = read_request_payload(stdin)
-        # stdin se queda abierto: por él llegan los avisos de Java sobre las posiciones.
+        # stdin se queda abierto: por él llegan los avisos de Java (posiciones y datos externos nuevos).
         updates: dict[str, dict] = {}
-        listen_position_updates(stdin, updates)
+        datos = DatosExternos(payload.get("external_data"))
+        listen_java_messages(stdin, updates, datos.anadir)
         high_activity_test_mode = bool(payload.get("high_activity_test", False))
         logger.info("Configuracion recibida para %d simbolos (high_activity_test=%s)",
                     len(payload.get("symbols", [])), high_activity_test_mode)
@@ -409,6 +421,7 @@ def main() -> None:
             watched_until=payload.get("watched_until") or {},
             last_stops=payload.get("last_stops") or {},
             updates=updates,
+            datos=datos,
         ))
     except Exception as e:
         logger.critical("Fallo catastrofico en el motor IA: %s", str(e), exc_info=True)
@@ -427,7 +440,12 @@ async def run_all(
     watched_until: dict | None = None,
     last_stops: dict | None = None,
     updates: dict | None = None,
+    datos: DatosExternos | None = None,
 ) -> None:
+    datos = datos or DatosExternos()  # uno para todas las monedas: los avisos de Java llegan a todas
+    sin_externos = vigilar_externos(
+        datos, load_strategy_by_path(strategy_path, capital, risk_per_trade), symbols, logger)
+    sin_externos()  # una serie mal escrita o una moneda sin funding paran el motor antes de abrir los streams
     # Lo comparten los streams, que la actualizan, y el latido, que se la cuenta a Java.
     watched = {symbol: int(ms) for symbol, ms in (watched_until or {}).items()}
     # Aviso inicial: cuándo saltó el último stop. setdefault: un aviso ya llegado por stdin es más nuevo.
@@ -438,11 +456,11 @@ async def run_all(
     tasks = [
         run_symbol(sym, timeframe, strategy_path, model_name, capital, risk_per_trade, is_real,
                    high_activity_test_mode=high_activity_test_mode,
-                   open_position=(open_positions or {}).get(sym), watched=watched, updates=updates)
+                   open_position=(open_positions or {}).get(sym), watched=watched, updates=updates, datos=datos)
         for sym in symbols
     ]
     # Heartbeat de liveness: mantiene vivo el canal RT aunque no haya señales.
-    tasks.append(emit_heartbeats(watched))
+    tasks.append(emit_heartbeats(watched, sin_externos))
     await asyncio.gather(*tasks)
 
 if __name__ == "__main__":

@@ -59,6 +59,7 @@ import com.bottrading.shared.exceptions.EnvironmentConfigException;
 import com.bottrading.shared.exceptions.ExchangeException;
 import com.bottrading.shared.exceptions.StrategyExecutionException;
 import com.bottrading.shared.exceptions.ValidationException;
+import com.bottrading.external.application.port.in.ActualizarDatosExternosUseCase;
 import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
 import com.bottrading.strategy.application.port.in.StrategyCatalogUseCase;
 import com.bottrading.strategy.application.port.in.StrategyLifecycleUseCase;
@@ -89,7 +90,8 @@ class ApiControlControllerTest {
     private final ExecuteBacktestUseCase backtest = mock(ExecuteBacktestUseCase.class);
     private final TrainModelUseCase training = mock(TrainModelUseCase.class);
     private final OptimizeModelUseCase optimization = mock(OptimizeModelUseCase.class);
-    private final ApiJobService jobs = new ApiJobService(fetch, backtest, training, optimization);
+    private final ActualizarDatosExternosUseCase externos = mock(ActualizarDatosExternosUseCase.class);
+    private final ApiJobService jobs = new ApiJobService(fetch, backtest, training, optimization, externos);
 
     @BeforeEach
     void setUp() {
@@ -413,6 +415,20 @@ class ApiControlControllerTest {
     }
 
     @Test
+    @DisplayName("El trabajo de velas pone al día los datos externos una vez y cuenta lo que falló (#192)")
+    void candles_job_updates_external_data() throws Exception {
+        when(externos.ponerAlDia()).thenReturn(Map.of("fred", "HTTP 500"));
+
+        jobs.descargar(new NewFetch(List.of("BTCUSDT", "ETHUSDT"), "1h", 30));
+        esperar(1);
+
+        assertEquals(JobState.TERMINADO, jobs.trabajo(1L).orElseThrow().estado());
+        assertEquals("Velas al día: [BTCUSDT, ETHUSDT] en 1h. Datos externos sin actualizar: fred: HTTP 500",
+                jobs.trabajo(1L).orElseThrow().resultado());
+        verify(externos, times(1)).ponerAlDia();
+    }
+
+    @Test
     @DisplayName("El exchange y las fechas llegan al caso de uso; nulos son bit2me y sin límite")
     void passes_exchange_and_dates_to_the_backtest() throws Exception {
         when(backtest.ejecutarBacktest(any())).thenReturn("{\"cartera\":{\"anual_pct\":null}}");
@@ -460,5 +476,32 @@ class ApiControlControllerTest {
             Thread.sleep(10);
         }
         return jobs.trabajo(id).orElseThrow();
+    }
+
+    @Test
+    @DisplayName("Lanzar con una serie inventada da 400 y no reserva fondos (#192)")
+    void serie_inventada_da_400_sin_reservar() throws Exception {
+        var comprobacion = mock(com.bottrading.strategy.application.port.out.ComprobarDatosExternosPort.class);
+        doThrow(new ValidationException("EXTERNAL_DATA con series desconocidas: ['inventada']"))
+                .when(comprobacion).comprobar("BreakoutStrategy", List.of("BTCUSDT"));
+        var contabilidad = mock(com.bottrading.trading.application.port.in.AccountingUseCase.class);
+        var ciclo = new com.bottrading.strategy.application.StrategyLifecycleApplicationService(
+                mock(com.bottrading.strategy.application.port.out.InstanciaEstrategiaRepositoryPort.class),
+                contabilidad, mock(com.bottrading.trading.application.port.in.ProcessSignalUseCase.class),
+                mock(com.bottrading.trading.infrastructure.bridge.StrategyRuntimeCoordinator.class),
+                mock(com.bottrading.trading.application.port.in.RealModeUseCase.class),
+                mock(org.springframework.transaction.support.TransactionTemplate.class), comprobacion);
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new ApiControlController(
+                new ApiControlService(ciclo, wallets, usuarios, alta, walletRepo, queries), jobs))
+                .setControllerAdvice(new ApiErrorHandler())
+                .addFilters(new ApiTokenFilter(LECTURA, CONTROL)).build();
+
+        mvc.perform(post("/api/v1/strategies").header("Authorization", "Bearer " + CONTROL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(LANZAR.formatted("BreakoutStrategy", "12h", "BTCUSDT", "3", "0.01")))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().string(containsString("inventada")));
+
+        verifyNoInteractions(contabilidad);
     }
 }

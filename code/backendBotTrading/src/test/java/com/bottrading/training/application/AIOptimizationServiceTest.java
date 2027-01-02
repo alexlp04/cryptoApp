@@ -41,6 +41,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
+import com.bottrading.external.application.port.in.ActualizarDatosExternosUseCase;
 import com.bottrading.market.application.port.in.FetchMarketDataUseCase;
 import com.bottrading.market.domain.Vela;
 import com.bottrading.market.domain.VelaRepository;
@@ -66,6 +67,9 @@ class AIOptimizationServiceTest {
 
     @Mock
     private OptimizationEnginePort optimizationEnginePort;
+
+    @Mock
+    private ActualizarDatosExternosUseCase datosExternos;
 
     @InjectMocks
     private AIOptimizationService optimizationService;
@@ -175,7 +179,7 @@ class AIOptimizationServiceTest {
         @DisplayName("✓ Debe inyectar dependencias por constructor")
         void should_inject_dependencies_by_constructor() {
             AIOptimizationService service = new AIOptimizationService(
-                    fetchMarketDataUseCase, velaRepo, optimizationEnginePort);
+                    fetchMarketDataUseCase, velaRepo, optimizationEnginePort, datosExternos);
             assertThat(service, is(notNullValue()));
         }
     }
@@ -868,6 +872,7 @@ class AIOptimizationServiceTest {
 
                 verify(fetchMarketDataUseCase)
                         .fetchIncremental(eq(SYMBOL), eq(TIMEFRAME), anyInt(), anyLong());
+                verify(datosExternos).ponerAlDia();
             }
         }
     }

@@ -135,7 +135,8 @@ class StrategyLifecycleHooksTest {
                 .when(runtime).ejecutarTradeEnTiempoReal(any(), any());
         StrategyLifecycleApplicationService service = new StrategyLifecycleApplicationService(repo,
                 mock(AccountingUseCase.class), mock(ProcessSignalUseCase.class), runtime,
-                mock(RealModeUseCase.class), new TransactionTemplate(mock(PlatformTransactionManager.class)));
+                mock(RealModeUseCase.class), new TransactionTemplate(mock(PlatformTransactionManager.class)),
+                mock(com.bottrading.strategy.application.port.out.ComprobarDatosExternosPort.class));
         StrategyLifecycleHooks hooks = new StrategyLifecycleHooks(service, true);
 
         hooks.alArrancar();

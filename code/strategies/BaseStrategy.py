@@ -16,6 +16,10 @@ class BaseStrategy(ABC):
     # Sobreescribir en estrategias con timeframe muy corto (1m → 0.001) o largo (1d → 0.01).
     LABEL_RETURN_THRESHOLD: float = 0.002
 
+    # Series de datos externos que usa la estrategia (p. ej. ("miedo_codicia", "funding")). Llegan como
+    # columnas ext_<nombre>, antes de populate_indicators; sin dato válido no se abren posiciones.
+    EXTERNAL_DATA: tuple[str, ...] = ()
+
     def __init__(self, capital: float | Decimal = 1000, risk_per_trade: float | Decimal = 0.02):
         self.capital = Decimal(str(capital))
         self.risk_per_trade = Decimal(str(risk_per_trade))

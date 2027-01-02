@@ -18,6 +18,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
@@ -532,15 +533,41 @@ def build_signal_line(signal: dict) -> str:
 HEARTBEAT_PREFIX: str = "HEARTBEAT\t"
 
 
-def build_heartbeat_line(watched: dict[str, int]) -> str:
+def build_heartbeat_line(watched: dict[str, int], sin_externos: list[str]) -> str:
     """Construye una línea de heartbeat para stdout (canal RT).
     Java la usa como señal de vida: mientras lleguen heartbeats, el proceso
-    está sano aunque no emita señales. `watched_until` dice hasta cuándo (ms) se ha vigilado cada moneda.
+    está sano aunque no emita señales. `watched_until` dice hasta cuándo (ms) se ha vigilado cada moneda y
+    `sin_externos`, las series que ahora mismo no tienen dato válido en alguna.
     """
-    return HEARTBEAT_PREFIX + json.dumps({"type": "heartbeat", "watched_until": watched})
+    return HEARTBEAT_PREFIX + json.dumps(
+        {"type": "heartbeat", "watched_until": watched, "sin_externos": sin_externos})
 
 
-async def emit_heartbeats(watched: dict[str, int], interval_seconds: float = 15.0) -> None:
+def vigilar_externos(datos: Any, strategy: Any, symbols: list[str], logger: logging.Logger) -> Callable[[], list[str]]:
+    """Función que dice qué series faltan ahora mismo y avisa en el log cuando empieza a faltar una y cuando vuelve.
+
+    datos: DatosExternos. Lanza ValueError si la estrategia pide una serie que no existe, o funding de una
+    moneda que no lo tiene.
+    """
+    faltaban: set[tuple[str, str]] = set()
+
+    def sin_externos() -> list[str]:
+        nonlocal faltaban
+        ahora = int(time.time() * 1000)
+        faltan = {(symbol, serie) for symbol in symbols for serie in datos.sin_dato(strategy, symbol, ahora)}
+        for symbol, serie in sorted(faltan - faltaban):
+            logger.warning("[%s] Sin dato de %s: no se abren posiciones hasta que llegue", symbol, serie)
+        for symbol, serie in sorted(faltaban - faltan):
+            logger.info("[%s] Vuelve a haber dato de %s", symbol, serie)
+        faltaban = faltan
+        return sorted({serie for _, serie in faltan})
+
+    return sin_externos
+
+
+async def emit_heartbeats(
+    watched: dict[str, int], sin_externos: Callable[[], list[str]] = list, interval_seconds: float = 15.0,
+) -> None:
     """Task asíncrona que emite un heartbeat por stdout cada ``interval_seconds``.
     Debe lanzarse junto a los streams de símbolos para que el canal RT nunca
     quede en silencio durante operación sana.
@@ -549,7 +576,7 @@ async def emit_heartbeats(watched: dict[str, int], interval_seconds: float = 15.
 
     while True:
         await asyncio.sleep(interval_seconds)
-        print(build_heartbeat_line(watched), flush=True)
+        print(build_heartbeat_line(watched, sin_externos()), flush=True)
 
 
 @lru_cache(maxsize=1)
