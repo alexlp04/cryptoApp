@@ -3,8 +3,9 @@ package com.bottrading.external.infrastructure.persistence;
 import java.sql.Date;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +16,7 @@ import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.bottrading.external.application.TablaExterna;
 import com.bottrading.external.application.port.out.ExternalDataEnginePort.Titular;
 import com.bottrading.external.application.port.out.ExternalDataEnginePort.Valor;
 
@@ -42,8 +44,35 @@ public class ExternalDataRepository {
     private record Clave(String nombre, String moneda, LocalDate fecha) {
     }
 
-    public Set<String> nombresGuardados() {
-        return new HashSet<>(jdbc.queryForList("SELECT DISTINCT nombre FROM dato_externo", String.class));
+    public Map<String, LocalDate> ultimaFechaPorSerie() {
+        Map<String, LocalDate> ultimas = new HashMap<>();
+        RowCallbackHandler fila = rs -> ultimas.put(rs.getString("nombre"), rs.getDate("ultima").toLocalDate());
+        jdbc.query("SELECT nombre, MAX(fecha) AS ultima FROM dato_externo GROUP BY nombre", fila);
+        return ultimas;
+    }
+
+    /**
+     * Todas las versiones de las series comunes y de las monedas de los símbolos pedidos.
+     *
+     * @param desde primer día que interesa; {@code null} para todo el histórico
+     */
+    public TablaExterna leer(Collection<String> simbolos, LocalDate desde) {
+        TablaExterna tabla = new TablaExterna(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(),
+                new ArrayList<>(), new ArrayList<>());
+        RowCallbackHandler fila = rs -> {
+            String moneda = rs.getString("moneda");
+            if (!moneda.isEmpty() && simbolos.stream().noneMatch(s -> s.startsWith(moneda))) {
+                return;
+            }
+            tabla.nombre().add(rs.getString("nombre"));
+            tabla.moneda().add(moneda);
+            tabla.fecha().add(rs.getDate("fecha").toLocalDate().toString());
+            tabla.valor().add(rs.getDouble("valor"));
+            tabla.vistoEn().add(rs.getLong("visto_en"));
+        };
+        jdbc.query("SELECT nombre, moneda, fecha, valor, visto_en FROM dato_externo WHERE fecha >= ?", fila,
+                Date.valueOf(desde == null ? LocalDate.EPOCH : desde));
+        return tabla;
     }
 
     /** Añade los valores que no se conocían o que han cambiado. Devuelve cuántos. */

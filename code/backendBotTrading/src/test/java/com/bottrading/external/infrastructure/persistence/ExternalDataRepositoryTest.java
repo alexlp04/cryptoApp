@@ -5,7 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -16,6 +19,7 @@ import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
+import com.bottrading.external.application.TablaExterna;
 import com.bottrading.external.application.port.out.ExternalDataEnginePort.Titular;
 import com.bottrading.external.application.port.out.ExternalDataEnginePort.Valor;
 import com.bottrading.external.infrastructure.persistence.ExternalDataRepository.ResumenSerie;
@@ -85,7 +89,7 @@ class ExternalDataRepositoryTest {
                 new ResumenSerie("funding", DIA, 0.25, 2, Instant.ofEpochMilli(5)),
                 new ResumenSerie("vix", DIA.plusDays(1), 18, 0, Instant.ofEpochMilli(9))),
                 repositorio.resumenSeries());
-        assertEquals(Set.of("funding", "vix"), repositorio.nombresGuardados());
+        assertEquals(Map.of("funding", DIA, "vix", DIA.plusDays(1)), repositorio.ultimaFechaPorSerie());
     }
 
     @Test
@@ -100,5 +104,35 @@ class ExternalDataRepositoryTest {
                 jdbc.queryForList("SELECT texto FROM titular ORDER BY id_origen", String.class));
         assertEquals(List.of(new ResumenTitulares("biz", 2, Instant.ofEpochMilli(200))),
                 repositorio.resumenTitulares());
+    }
+
+    @Test
+    @DisplayName("leer trae las series comunes y las de las monedas pedidas, con todas sus versiones (#192)")
+    void leer_filtra_por_moneda() {
+        repositorio.guardarValores(List.of(vix(15), new Valor("funding", "BTC", DIA, 0.25),
+                new Valor("funding", "ETH", DIA, 0.5)), 5);
+        repositorio.guardarValores(List.of(vix(16)), 9);
+
+        TablaExterna tabla = repositorio.leer(List.of("BTCEUR"), null);
+
+        assertEquals(Set.of("vix||2026-01-10|15.0|5", "vix||2026-01-10|16.0|9", "funding|BTC|2026-01-10|0.25|5"),
+                filas(tabla));
+        assertEquals(Map.of("nombre", tabla.nombre(), "moneda", tabla.moneda(), "fecha", tabla.fecha(), "valor",
+                tabla.valor(), "visto_en", tabla.vistoEn()), tabla.comoPayload());
+    }
+
+    @Test
+    @DisplayName("leer con fecha solo trae desde ese día (#192)")
+    void leer_desde() {
+        repositorio.guardarValores(List.of(vix(15), new Valor("vix", "", DIA.plusDays(1), 17)), 5);
+
+        assertEquals(Set.of("vix||2026-01-11|17.0|5"), filas(repositorio.leer(List.of(), DIA.plusDays(1))));
+    }
+
+    private static Set<String> filas(TablaExterna t) {
+        return IntStream.range(0, t.nombre().size())
+                .mapToObj(i -> String.join("|", t.nombre().get(i), t.moneda().get(i), t.fecha().get(i),
+                        String.valueOf(t.valor().get(i)), String.valueOf(t.vistoEn().get(i))))
+                .collect(Collectors.toSet());
     }
 }
